@@ -27,4 +27,5 @@ export 'src/style/map_theme.dart';
 export 'src/style/style_layer.dart';
 export 'src/style/zoom_value.dart';
 export 'src/tiles/tile_source.dart';
+export 'src/widgets/map_marker.dart';
 export 'src/widgets/scene_map.dart';

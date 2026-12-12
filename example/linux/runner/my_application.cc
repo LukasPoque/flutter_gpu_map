@@ -36,6 +36,8 @@ static void my_application_activate(GApplication* application) {
   gtk_window_set_title(window, "scene_map_example");
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
+  // scene_map renders with flutter_scene, which needs Flutter GPU.
+  fl_dart_project_set_enable_flutter_gpu(project, TRUE);
   fl_dart_project_set_dart_entrypoint_arguments(
       project, self->dart_entrypoint_arguments);
 

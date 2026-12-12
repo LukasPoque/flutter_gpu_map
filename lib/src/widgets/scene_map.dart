@@ -10,6 +10,7 @@ import '../geo/lat_lng.dart';
 import '../layers/map_layer.dart';
 import '../layers/vector_tile_layer.dart';
 import 'map_gestures.dart';
+import 'map_marker.dart';
 
 /// An interactive map rendered with `flutter_scene`.
 ///
@@ -98,12 +99,31 @@ class SceneMap extends StatefulWidget {
   /// Called whenever the camera moves, by gesture, animation or controller.
   final ValueChanged<MapCamera>? onCameraChanged;
 
-  /// Widgets drawn over the map, such as buttons or a search field. They
-  /// are laid out in a [Stack] that fills the map.
+  /// Widgets drawn over the map: [MapMarker]s pinned to places, buttons, a
+  /// search field. They are laid out in a [Stack] that fills the map, so
+  /// [Positioned] and [Align] work as usual.
   final List<Widget> children;
+
+  /// The controller of the map that [context] is inside of: for widgets in
+  /// [children] that follow or move the camera.
+  static MapController controllerOf(BuildContext context) {
+    final scope = context.dependOnInheritedWidgetOfExactType<_SceneMapScope>();
+    assert(scope != null, 'No SceneMap found above this widget.');
+    return scope!.controller;
+  }
 
   @override
   State<SceneMap> createState() => _SceneMapState();
+}
+
+class _SceneMapScope extends InheritedWidget {
+  const _SceneMapScope({required this.controller, required super.child});
+
+  final MapController controller;
+
+  @override
+  bool updateShouldNotify(_SceneMapScope oldWidget) =>
+      oldWidget.controller != controller;
 }
 
 class _SceneMapState extends State<SceneMap> implements MapLayerHost {
@@ -302,35 +322,38 @@ class _SceneMapState extends State<SceneMap> implements MapLayerHost {
             maxPitch: widget.maxPitch,
           );
         }
-        return ClipRect(
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              ColoredBox(color: _background),
-              MapGestures(
-                controller: _controller,
-                enabled: widget.interactive,
-                onTap: onTap == null ? null : (p) => onTap(_locate(p)),
-                onLongPress: onLongPress == null
-                    ? null
-                    : (p) => onLongPress(_locate(p)),
-                child: SceneView(
-                  _scene,
-                  cameraBuilder: (_) => _sceneCamera,
-                  onTick: _onTick,
-                  autoTick: _active,
-                  // Hold the view back until the engine's shaders are loaded.
-                  loadingBuilder: (_, _) => const SizedBox.expand(),
+        return _SceneMapScope(
+          controller: _controller,
+          child: ClipRect(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ColoredBox(color: _background),
+                MapGestures(
+                  controller: _controller,
+                  enabled: widget.interactive,
+                  onTap: onTap == null ? null : (p) => onTap(_locate(p)),
+                  onLongPress: onLongPress == null
+                      ? null
+                      : (p) => onLongPress(_locate(p)),
+                  child: SceneView(
+                    _scene,
+                    cameraBuilder: (_) => _sceneCamera,
+                    onTick: _onTick,
+                    autoTick: _active,
+                    // Hold the view back until the engine's shaders are loaded.
+                    loadingBuilder: (_, _) => const SizedBox.expand(),
+                  ),
                 ),
-              ),
-              ...widget.children,
-              if (widget.showAttribution && attributions.isNotEmpty)
-                Positioned(
-                  right: 0,
-                  bottom: 0,
-                  child: _Attribution(attributions.join(' · ')),
-                ),
-            ],
+                ...widget.children,
+                if (widget.showAttribution && attributions.isNotEmpty)
+                  Positioned(
+                    right: 0,
+                    bottom: 0,
+                    child: _Attribution(attributions.join(' · ')),
+                  ),
+              ],
+            ),
           ),
         );
       },
