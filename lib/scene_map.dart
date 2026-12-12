@@ -20,6 +20,7 @@ export 'src/geo/web_mercator.dart';
 export 'src/layers/map_layer.dart';
 export 'src/layers/tiles3d_layer.dart';
 export 'src/layers/vector_tile_layer.dart';
+export 'src/mvt/vector_tile.dart' show GeometryType, MvtFeature;
 export 'src/style/filter.dart';
 export 'src/style/map_style.dart';
 export 'src/style/map_styles.dart';

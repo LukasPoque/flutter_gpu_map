@@ -1,39 +1,341 @@
-<!--
-This README describes the package. If you publish this package to pub.dev,
-this README's contents appear on the landing page for your package.
+# scene_map
 
-For information about how to write a good package README, see the guide for
-[writing package pages](https://dart.dev/tools/pub/writing-package-pages).
+A map widget for Flutter that draws everything with the
+[flutter_scene](https://github.com/bdero/flutter_scene) 3D engine:
+OpenStreetMap vector maps, 2.5D maps with extruded buildings, and OGC 3D Tiles.
 
-For general information about developing packages, see the Dart guide for
-[creating packages](https://dart.dev/guides/libraries/create-packages)
-and the Flutter guide for
-[developing packages and plugins](https://flutter.dev/to/develop-packages).
--->
-
-TODO: Put a short description of the package here that helps potential users
-know whether this package might be useful for them.
-
-## Features
-
-TODO: List what your package can do. Maybe include images, gifs, or videos.
-
-## Getting started
-
-TODO: List prerequisites and provide or point to information on how to
-start using the package.
-
-## Usage
-
-TODO: Include short and useful examples for package users. Add longer examples
-to `/example` folder.
+| 2D vector map | 2.5D buildings | 3D Tiles |
+| --- | --- | --- |
+| ![A flat OpenStreetMap vector map of Berlin](doc/images/map_2d.jpg) | ![A tilted map of Berlin with extruded buildings](doc/images/map_25d.jpg) | ![A 3D Tiles tileset on top of the vector map](doc/images/map_3d_tiles.jpg) |
 
 ```dart
-const like = 'sample';
+import 'package:scene_map/scene_map.dart';
+
+const SceneMap(
+  initialCamera: MapCamera(center: LatLng(52.52, 13.405), zoom: 14),
+)
 ```
 
-## Additional information
+That is a complete, interactive map: OpenStreetMap data from
+[OpenFreeMap](https://openfreemap.org) (no API key), labels, 3D buildings when
+tilted, pan / pinch / rotate / tilt gestures, and the attribution line.
 
-TODO: Tell users more about the package: where to find more information, how to
-contribute to the package, how to file issues, what response they can expect
-from the package authors, and more.
+## Status
+
+Version 0.1.0, a first working version. The web build is the one that has been
+built and exercised end to end. Android, iOS, macOS, Linux and Windows run the
+same Dart code on flutter_scene's native backend, and the example carries the
+setup for each of them, but those builds have not been run yet. See
+[Limitations](#limitations).
+
+## Setup
+
+Requires Flutter 3.47 or newer.
+
+```yaml
+dependencies:
+  scene_map:
+    path: ../scene_map # or a git reference
+```
+
+flutter_scene renders through Flutter GPU, which has to be switched on once
+per native platform. The web needs nothing.
+
+| Platform | File | Add |
+| --- | --- | --- |
+| Android | `android/app/src/main/AndroidManifest.xml`, inside `<application>` | `<meta-data android:name="io.flutter.embedding.android.EnableFlutterGPU" android:value="true" />` |
+| iOS | `ios/Runner/Info.plist` | `<key>FLTEnableFlutterGPU</key><true/>` |
+| macOS | `macos/Runner/Info.plist` | `<key>FLTEnableFlutterGPU</key><true/>` |
+| Linux | `linux/runner/my_application.cc`, after `fl_dart_project_new()` | `fl_dart_project_set_enable_flutter_gpu(project, TRUE);` |
+| Windows | `windows/runner/main.cpp`, after the `DartProject` is created | `project.set_enable_flutter_gpu(true);` |
+| Web | | nothing |
+
+Map tiles come from the network, so the usual permissions apply: the
+`android.permission.INTERNET` permission on Android, and the
+`com.apple.security.network.client` entitlement on macOS.
+
+The map's shaders are compiled by a build hook when your app is built. There
+is nothing to configure for that.
+
+Where Flutter GPU is not available, `SceneMap` does not throw: it shows its
+background color, its `children` and a short note, and the controller and
+gestures keep working. That is the case in `flutter test`, so screens that
+contain a map can be widget-tested as usual, and it is what you see if a
+platform flag from the table above is missing.
+
+## Using it
+
+### Camera
+
+`MapCamera` is where the map looks: a center, a zoom level, a bearing
+(degrees clockwise from north) and a pitch (degrees of tilt).
+
+```dart
+const SceneMap(
+  initialCamera: MapCamera(
+    center: LatLng(40.7128, -74.006),
+    zoom: 15.5,
+    pitch: 55,
+    bearing: 30,
+  ),
+)
+```
+
+To move the map from code, give it a `MapController`:
+
+```dart
+final controller = MapController();
+
+SceneMap(controller: controller)
+
+controller.flyTo(center: const LatLng(48.8566, 2.3522), zoom: 13);
+controller.animateTo(bearing: 0, pitch: 0);
+controller.fitBounds(
+  const LatLngBounds(
+    southwest: LatLng(47.3, 5.9),
+    northeast: LatLng(55.1, 15.0),
+  ),
+);
+controller.zoomBy(1);
+
+controller.camera;                        // the current camera
+controller.screenToLatLng(const Offset(100, 200));
+controller.latLngToScreen(const LatLng(52.52, 13.405));
+controller.visibleBounds;
+```
+
+The controller is a `ChangeNotifier`; `SceneMap.onCameraChanged` reports the
+same changes as a callback. `onTap` and `onLongPress` report the tapped place.
+
+### Styles and themes
+
+```dart
+// Dark map.
+SceneMap(
+  layers: [VectorTileLayer(style: MapStyles.openFreeMap(theme: MapTheme.dark))],
+)
+
+// Flat map with English labels.
+SceneMap(
+  layers: [
+    VectorTileLayer(
+      style: MapStyles.openFreeMap(buildings3d: false, language: 'en'),
+    ),
+  ],
+)
+
+// Your own colors.
+MapStyles.openFreeMap(
+  theme: MapTheme.light.copyWith(water: const Color(0xFF7FC8F8)),
+)
+```
+
+| Style | Tiles |
+| --- | --- |
+| `MapStyles.openFreeMap()` | OpenFreeMap's public server (OpenMapTiles schema, with building heights). The default. |
+| `MapStyles.osm()` | The OpenStreetMap Foundation's `vector.openstreetmap.org` (Shortbread schema). Mind its [usage policy](https://operations.osmfoundation.org/policies/vector/). |
+| `MapStyles.openMapTiles(source: ...)` | Any OpenMapTiles-schema server: MapTiler, self-hosted Planetiler, ... |
+| `MapStyles.shortbread(source: ...)` | Any Shortbread-schema server: VersaTiles, Geofabrik, ... |
+
+A source is a TileJSON URL or a URL template:
+
+```dart
+MapStyles.openMapTiles(
+  source: const VectorTileSource.tileJson(
+    'https://tiles.example.com/planet.json',
+    headers: {'Authorization': 'Bearer ...'},
+  ),
+)
+
+MapStyles.shortbread(
+  source: const VectorTileSource.xyz(
+    'https://tiles.example.com/{z}/{x}/{y}.mvt',
+    maxZoom: 14,
+    attribution: '© OpenStreetMap contributors',
+  ),
+)
+```
+
+A `MapStyle` is a list of `FillStyle`, `LineStyle`, `ExtrusionStyle` and
+`SymbolStyle` layers over the source layers of a tile schema, so a style for
+another schema, or a completely different look, is plain Dart:
+
+```dart
+const MapStyle(
+  source: VectorTileSource.tileJson('https://tiles.openfreemap.org/planet'),
+  background: Color(0xFFF8F4F0),
+  layers: [
+    FillStyle(
+      id: 'water',
+      sourceLayer: 'water',
+      color: ZoomColor(Color(0xFFAAD3DF)),
+    ),
+    LineStyle(
+      id: 'roads',
+      sourceLayer: 'transportation',
+      filter: Filter.isIn('class', ['motorway', 'trunk', 'primary']),
+      color: ZoomColor(Color(0xFFFFFFFF)),
+      width: ZoomDouble.stops([(8, 1), (16, 10)], base: 1.4),
+    ),
+    ExtrusionStyle(
+      id: 'buildings',
+      sourceLayer: 'building',
+      minZoom: 14,
+      color: ZoomColor(Color(0xFFD9D0C9)),
+      heightProperty: 'render_height',
+      baseProperty: 'render_min_height',
+    ),
+  ],
+)
+```
+
+Mapbox / MapLibre style JSON is not read.
+
+### 2.5D
+
+The default style already extrudes buildings from zoom 14. Tilt the camera
+(two-finger vertical drag, or right-button / Ctrl drag with a mouse) or start
+tilted with `MapCamera(pitch: 55)`. `SceneMap.maxPitch` limits the tilt
+(60° by default).
+
+### 3D Tiles
+
+`Tiles3DLayer` streams an [OGC 3D Tiles](https://www.ogc.org/standards/3dtiles/)
+tileset: photogrammetry, city models, BIM, anything exported to `tileset.json`.
+Put it on top of a vector map, or use it alone.
+
+```dart
+final controller = MapController();
+
+SceneMap(
+  controller: controller,
+  layers: [
+    const VectorTileLayer(),
+    Tiles3DLayer(
+      url: 'https://example.com/city/tileset.json',
+      moveCameraOnLoad: true,
+    ),
+  ],
+)
+```
+
+`maximumScreenSpaceError` trades detail for speed, `heightOffset` lifts or
+lowers a tileset that does not sit on the map's ground (the map is flat, at
+ellipsoid height 0), `headers` carries API keys, and `onLoaded` tells you where
+the tileset is.
+
+### Markers and overlays
+
+`SceneMap.children` are ordinary widgets on top of the map. `MapMarker` pins
+one to a place:
+
+```dart
+const SceneMap(
+  children: [
+    MapMarker(
+      position: LatLng(52.5163, 13.3777),
+      alignment: Alignment.bottomCenter,
+      child: Icon(Icons.location_on, color: Colors.red, size: 40),
+    ),
+  ],
+)
+```
+
+Any widget below a `SceneMap` can reach the controller with
+`SceneMap.controllerOf(context)`, which is how to build zoom buttons, a
+compass or a scale bar.
+
+### Your own 3D content
+
+A layer is a `MapLayer` that creates a `MapLayerRenderer`, which owns a
+flutter_scene `Node` and gets a callback before every frame. This one puts a
+glTF model on the map (add `flutter_scene` to your own dependencies for
+`Node`):
+
+```dart
+class ModelLayer extends MapLayer {
+  const ModelLayer(this.position, this.model);
+
+  final LatLng position;
+  final Node model; // for example from Node.fromGlbBytes
+
+  @override
+  MapLayerRenderer createRenderer() => _ModelRenderer(this);
+}
+
+class _ModelRenderer extends MapLayerRenderer<ModelLayer> {
+  _ModelRenderer(super.layer) {
+    node.add(layer.model);
+  }
+
+  @override
+  void frame(MapFrame frame) {
+    // The scene's origin follows the camera, so place the model every frame.
+    node.localTransform = frame.viewport.transformAt(layer.position);
+  }
+}
+```
+
+Scene units are Web Mercator meters with x east, y up and z north, relative
+to the camera center. `MapViewport.transformAt` hides that for models built
+in meters; `MapViewport.latLngToScene` gives raw coordinates.
+
+## Gestures
+
+| Gesture | Effect |
+| --- | --- |
+| Drag | Pan, with a fling |
+| Pinch, mouse wheel, trackpad pinch | Zoom around the pointer |
+| Two-finger twist | Rotate |
+| Two-finger vertical drag | Tilt |
+| Right-button drag, or Ctrl + drag | Rotate and tilt |
+| Double tap | Zoom in |
+
+`SceneMap(interactive: false)` turns them off.
+
+## Attribution
+
+OpenStreetMap data must be credited. `SceneMap` shows the attribution of its
+layers in the bottom right corner. If you set `showAttribution: false`, show
+it yourself.
+
+## Limitations
+
+* **Native platforms are untested.** Only the web build has been run so far.
+* **3D Tiles:** explicit tiling with `b3dm`, `glb`, `gltf` and `cmpt` content.
+  Implicit tiling, instanced models (`i3dm`) and point clouds (`pnts`) are not
+  supported yet. Tested with Cesium's sample tilesets only.
+* **No terrain.** The map is flat; 3D Tiles are placed by ellipsoid height.
+* **Labels:** text only, laid out by Flutter's text engine. No icons, no
+  curved text along bends (street names follow the straightest part of a
+  road), and no Mapbox glyph or sprite sheets.
+* **No style JSON.** Styles are Dart objects.
+* **No offline cache.** Tiles are kept in memory only; pass your own
+  `httpClient` to a layer to add caching.
+* **No sky.** Above the horizon the background color shows, which is why the
+  default `maxPitch` is 60°.
+
+## How it works
+
+Vector tiles are downloaded, decoded and turned into triangle meshes off the
+UI thread (an isolate on native platforms, time-sliced on the web). Each tile
+is one mesh for its flat layers, one for its buildings and one for its labels,
+drawn by three small materials that ship with the package. Line widths, the
+building rise animation and label billboarding happen in the vertex shader, so
+zooming between integer zoom levels costs no new geometry. The scene uses a
+floating origin at the camera center to stay precise at street level. The map
+only renders while something is changing.
+
+## Example
+
+`example/` is a small app with the three modes shown above.
+
+```sh
+cd example
+flutter run -d chrome
+```
+
+## License
+
+MIT, see [LICENSE](LICENSE). Includes a Dart port of
+[earcut](https://github.com/mapbox/earcut) (ISC).

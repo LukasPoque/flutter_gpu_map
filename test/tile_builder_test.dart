@@ -6,7 +6,9 @@ import 'package:scene_map/src/geo/tile_id.dart';
 import 'package:scene_map/src/geometry/tile_builder.dart';
 import 'package:scene_map/src/geometry/tile_mesh.dart';
 import 'package:scene_map/src/mvt/vector_tile.dart';
+import 'package:scene_map/src/render/mesh_worker.dart';
 import 'package:scene_map/src/style/map_styles.dart';
+import 'package:scene_map/src/style/map_theme.dart';
 
 Uint8List fixture(String name) => File('test/fixtures/$name').readAsBytesSync();
 
@@ -106,5 +108,40 @@ void main() {
       '${mesh.extrusion.vertexCount} extrusion vertices, '
       '${mesh.labels.length} labels',
     );
+  });
+
+  // Native platforms build meshes on a background isolate, so the job and
+  // its result (style, filters, buffers, labels) must survive being sent.
+  test('a background isolate builds the same mesh', () async {
+    TileBuildJob job() => TileBuildJob(
+      bytes: fixture('openmaptiles_14_8802_5373.pbf'),
+      tile: tile,
+      styleZoom: 15,
+      style: MapStyles.openFreeMap(theme: MapTheme.dark, language: 'en'),
+    );
+    final here = buildTileMesh(job());
+    final there = await buildTileMeshInBackground(job());
+    expectValidMesh(there);
+    expect(there.flat.positions, here.flat.positions);
+    expect(there.flat.colors, here.flat.colors);
+    expect(there.flat.indices, here.flat.indices);
+    expect(there.extrusion.positions, here.extrusion.positions);
+    expect(there.labels.length, here.labels.length);
+    expect(there.labels.first.text, here.labels.first.text);
+  });
+
+  // The web has no isolates; there the build yields between style layers.
+  test('the time-sliced build gives the same mesh', () async {
+    TileBuildJob job() => TileBuildJob(
+      bytes: fixture('shortbread_14_8802_5373.mvt'),
+      tile: tile,
+      styleZoom: 14,
+      style: MapStyles.osm(),
+    );
+    final whole = buildTileMesh(job());
+    final sliced = await buildTileMeshSliced(job(), slice: Duration.zero);
+    expect(sliced.flat.positions, whole.flat.positions);
+    expect(sliced.flat.indices, whole.flat.indices);
+    expect(sliced.labels.length, whole.labels.length);
   });
 }

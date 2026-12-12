@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_scene/scene.dart';
@@ -126,8 +127,18 @@ class _SceneMapScope extends InheritedWidget {
       oldWidget.controller != controller;
 }
 
-class _SceneMapState extends State<SceneMap> implements MapLayerHost {
-  final Scene _scene = Scene();
+class _SceneMapState extends State<SceneMap>
+    with SingleTickerProviderStateMixin
+    implements MapLayerHost {
+  // Null when Flutter GPU is not available: in widget tests, or in an app
+  // that has not enabled it for the platform. The map then shows its
+  // background, children and gestures, but draws no layers.
+  Scene? _scene;
+  Object? _sceneError;
+  // Without a scene nothing ticks the controller, so camera animations get
+  // their own ticker.
+  Ticker? _fallbackTicker;
+  Duration _fallbackElapsed = Duration.zero;
   final List<MapLayerRenderer> _renderers = [];
   final List<Node> _inScene = [];
   MapController? _ownController;
@@ -143,7 +154,7 @@ class _SceneMapState extends State<SceneMap> implements MapLayerHost {
   MapController get _controller => widget.controller ?? _ownController!;
 
   @override
-  Scene get scene => _scene;
+  Scene get scene => _scene!;
 
   @override
   MapController get controller => _controller;
@@ -151,16 +162,7 @@ class _SceneMapState extends State<SceneMap> implements MapLayerHost {
   @override
   void initState() {
     super.initState();
-    // Map colors are authored in sRGB and must come out unchanged.
-    _scene.toneMapping = ToneMappingMode.linear;
-    // Lit content (3D Tiles, models added by custom layers) gets an even
-    // ambient light and a sun from the same side the vector buildings are
-    // shaded from, with ambient + sun adding up to the surface's own color.
-    _scene.environment = EnvironmentMap.constantDiffuse(Vector3.all(0.45));
-    _scene.directionalLight = DirectionalLight(
-      direction: Vector3(0.45, -0.75, 0.5),
-      intensity: 1.9,
-    );
+    _createScene();
     if (widget.controller == null) _ownController = MapController();
     final initial = widget.initialCamera;
     if (initial != null) _controller.jumpTo(initial);
@@ -186,9 +188,48 @@ class _SceneMapState extends State<SceneMap> implements MapLayerHost {
     requestFrame();
   }
 
+  void _createScene() {
+    final Scene scene;
+    try {
+      scene = Scene();
+    } catch (error) {
+      _sceneError = error;
+      _fallbackTicker = createTicker((elapsed) {
+        final delta = elapsed - _fallbackElapsed;
+        _fallbackElapsed = elapsed;
+        _controller.tick(delta.inMicroseconds / 1e6);
+        if (!_controller.isAnimating) _fallbackTicker?.stop();
+      });
+      if (!_warned) {
+        _warned = true;
+        debugPrint(
+          'scene_map: Flutter GPU is not available, so the map draws no '
+          'layers. Enable Flutter GPU for this platform (see "Setup" in the '
+          'scene_map README). This is expected in widget tests.\n$error',
+        );
+      }
+      return;
+    }
+    // Map colors are authored in sRGB and must come out unchanged.
+    scene.toneMapping = ToneMappingMode.linear;
+    // Lit content (3D Tiles, models added by custom layers) gets an even
+    // ambient light and a sun from the same side the vector buildings are
+    // shaded from, with ambient + sun adding up to the surface's own color.
+    scene.environment = EnvironmentMap.constantDiffuse(Vector3.all(0.45));
+    scene.directionalLight = DirectionalLight(
+      direction: Vector3(0.45, -0.75, 0.5),
+      intensity: 1.9,
+    );
+    _scene = scene;
+  }
+
+  static bool _warned = false;
+
   /// Matches renderers to the widget's layers, keeping a renderer when the
   /// layer at its position is still of the same kind.
   void _syncLayers() {
+    final scene = _scene;
+    if (scene == null) return;
     final layers = widget.layers;
     for (var i = 0; i < layers.length; i++) {
       final layer = layers[i];
@@ -211,15 +252,15 @@ class _SceneMapState extends State<SceneMap> implements MapLayerHost {
       _remove(_renderers.removeLast());
     }
     // Scene order follows layer order.
-    _inScene.forEach(_scene.remove);
+    _inScene.forEach(scene.remove);
     _inScene
       ..clear()
       ..addAll(_renderers.map((r) => r.node));
-    _inScene.forEach(_scene.add);
+    _inScene.forEach(scene.add);
   }
 
   void _remove(MapLayerRenderer renderer) {
-    if (_inScene.remove(renderer.node)) _scene.remove(renderer.node);
+    if (_inScene.remove(renderer.node)) _scene?.remove(renderer.node);
     renderer.dispose();
   }
 
@@ -231,6 +272,14 @@ class _SceneMapState extends State<SceneMap> implements MapLayerHost {
   @override
   void requestFrame() {
     _frameRequested = true;
+    if (_scene == null) {
+      final ticker = _fallbackTicker;
+      if (ticker != null && !ticker.isActive && _controller.isAnimating) {
+        _fallbackElapsed = Duration.zero;
+        ticker.start();
+      }
+      return;
+    }
     if (_active || !mounted) return;
     if (SchedulerBinding.instance.schedulerPhase ==
         SchedulerPhase.persistentCallbacks) {
@@ -293,6 +342,11 @@ class _SceneMapState extends State<SceneMap> implements MapLayerHost {
       final color = renderer.background;
       if (color != null) return color;
     }
+    if (_scene == null) {
+      for (final layer in widget.layers) {
+        if (layer is VectorTileLayer) return layer.effectiveStyle.background;
+      }
+    }
     return const Color(0xFFF2EFE9);
   }
 
@@ -306,6 +360,7 @@ class _SceneMapState extends State<SceneMap> implements MapLayerHost {
     final attributions = <String>{
       for (final renderer in _renderers) ?renderer.attribution,
     };
+    final scene = _scene;
     return LayoutBuilder(
       builder: (context, constraints) {
         final size = constraints.biggest;
@@ -336,14 +391,17 @@ class _SceneMapState extends State<SceneMap> implements MapLayerHost {
                   onLongPress: onLongPress == null
                       ? null
                       : (p) => onLongPress(_locate(p)),
-                  child: SceneView(
-                    _scene,
-                    cameraBuilder: (_) => _sceneCamera,
-                    onTick: _onTick,
-                    autoTick: _active,
-                    // Hold the view back until the engine's shaders are loaded.
-                    loadingBuilder: (_, _) => const SizedBox.expand(),
-                  ),
+                  child: scene == null
+                      ? _Unavailable('$_sceneError')
+                      : SceneView(
+                          scene,
+                          cameraBuilder: (_) => _sceneCamera,
+                          onTick: _onTick,
+                          autoTick: _active,
+                          // Hold the view back until the engine's shaders
+                          // are loaded.
+                          loadingBuilder: (_, _) => const SizedBox.expand(),
+                        ),
                 ),
                 ...widget.children,
                 if (widget.showAttribution && attributions.isNotEmpty)
@@ -366,8 +424,42 @@ class _SceneMapState extends State<SceneMap> implements MapLayerHost {
     _renderers.forEach(_remove);
     _renderers.clear();
     _ownController?.dispose();
-    _scene.dispose();
+    _scene?.dispose();
+    _fallbackTicker?.dispose();
     super.dispose();
+  }
+}
+
+/// Shown in place of the map when Flutter GPU cannot be used.
+class _Unavailable extends StatelessWidget {
+  const _Unavailable(this.details);
+
+  final String details;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Text(
+          kDebugMode
+              ? 'The map cannot be drawn: Flutter GPU is not available.\n'
+                    'Enable it for this platform, see "Setup" in the '
+                    'scene_map README.\n\n$details'
+              : 'The map cannot be shown on this device.',
+          textAlign: TextAlign.center,
+          maxLines: 12,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            fontSize: 12,
+            height: 1.3,
+            color: Color(0x99000000),
+            decoration: TextDecoration.none,
+            fontWeight: FontWeight.normal,
+          ),
+        ),
+      ),
+    );
   }
 }
 

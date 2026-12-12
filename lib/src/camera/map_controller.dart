@@ -378,7 +378,8 @@ class MapController extends ChangeNotifier {
     var bearing = camera.bearing % 360;
     if (bearing > 180) bearing -= 360;
     final pitch = camera.pitch.clamp(0.0, _maxPitch);
-    final p = WebMercator.project(camera.center.wrapped);
+    final wrapped = camera.center.wrapped;
+    final p = WebMercator.project(wrapped);
     var y = p.y;
     final size = _size;
     if (size != null) {
@@ -393,7 +394,9 @@ class MapController extends ChangeNotifier {
       y = y.clamp(0.0, 1.0);
     }
     return MapCamera(
-      center: WebMercator.unproject(p.x, y),
+      // A center that needs no clamping is kept exactly as given, without a
+      // round trip through the projection.
+      center: y == p.y ? wrapped : WebMercator.unproject(p.x, y),
       zoom: zoom,
       bearing: bearing,
       pitch: pitch,

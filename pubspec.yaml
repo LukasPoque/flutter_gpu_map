@@ -4,7 +4,6 @@ description: >-
   OpenStreetMap vector tiles in 2D and 2.5D (extruded buildings) and streams
   OGC 3D Tiles, on every platform Flutter runs on.
 version: 0.1.0
-repository: https://github.com/scene-map/scene_map
 topics:
   - map
   - maps
@@ -32,7 +31,7 @@ dependencies:
   # engine of whatever app is being built. See hook/build.dart.
   hooks: ^2.0.0
   http: ^1.2.0
-  vector_math: ^2.1.4
+  vector_math: ^2.2.0
 
 dev_dependencies:
   flutter_lints: ^6.0.0

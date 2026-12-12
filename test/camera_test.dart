@@ -2,6 +2,7 @@ import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scene_map/scene_map.dart';
+import 'package:vector_math/vector_math.dart' show Vector3;
 
 void main() {
   const size = Size(800, 600);
@@ -121,6 +122,27 @@ void main() {
       for (var i = 1; i < tiles.length; i++) {
         expect(tiles[i].distance, greaterThanOrEqualTo(tiles[i - 1].distance));
       }
+    });
+
+    test('transformAt places a model built in meters', () {
+      const camera = MapCamera(center: LatLng(60, 25), zoom: 15);
+      final viewport = MapViewport(camera, size);
+      // At 60 degrees north a ground meter is two Mercator meters.
+      final atCenter = viewport.transformAt(camera.center, altitude: 5);
+      final top = atCenter.transformed3(Vector3(0, 10, 0));
+      expect(top.x, closeTo(0, 1e-9));
+      expect(top.y, closeTo(30, 1e-6));
+      expect(top.z, closeTo(0, 1e-9));
+
+      // North of the center is +z, and a heading of 90 degrees turns the
+      // model's north to the east.
+      final north = viewport.transformAt(const LatLng(60.001, 25), heading: 90);
+      final origin = north.transformed3(Vector3.zero());
+      expect(origin.z, greaterThan(100));
+      expect(origin.x, closeTo(0, 1e-6));
+      final nose = north.transformed3(Vector3(0, 0, 1)) - origin;
+      expect(nose.x, closeTo(2, 1e-3));
+      expect(nose.z, closeTo(0, 1e-3));
     });
 
     test('the world repeats across the antimeridian', () {

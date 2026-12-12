@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'dart:ui' show Offset, Size;
 
+import 'package:vector_math/vector_math.dart' show Matrix4;
+
 import '../geo/lat_lng.dart';
 import '../geo/tile_id.dart';
 import '../geo/web_mercator.dart';
@@ -195,6 +197,33 @@ class MapViewport {
       x: dx * WebMercator.worldSize,
       z: -(p.y - centerY) * WebMercator.worldSize,
     );
+  }
+
+  /// The scene transform that puts a model built in meters, with `+y` up,
+  /// at [position]: [altitude] meters above the ground, turned [heading]
+  /// degrees clockwise and enlarged [scale] times.
+  ///
+  /// Scene units are Mercator meters, which are shorter than ground meters
+  /// away from the equator; the transform compensates for that, so a 10 m
+  /// model is as tall as a 10 m building on the map. Set it on a node in
+  /// every `MapLayerRenderer.frame`, because the scene's origin follows the
+  /// camera.
+  Matrix4 transformAt(
+    LatLng position, {
+    double altitude = 0,
+    double heading = 0,
+    double scale = 1,
+  }) {
+    final s = latLngToScene(position);
+    final unitsPerMeter = 1 / WebMercator.metersPerUnit(position.latitude);
+    return Matrix4.translationValues(s.x, altitude * unitsPerMeter, s.z)
+      ..rotateY(heading * math.pi / 180)
+      ..scaleByDouble(
+        scale * unitsPerMeter,
+        scale * unitsPerMeter,
+        scale * unitsPerMeter,
+        1,
+      );
   }
 
   /// The screen position of [latLng] at [altitude] meters above the ground,
