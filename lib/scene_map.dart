@@ -18,6 +18,7 @@ export 'src/geo/lat_lng.dart';
 export 'src/geo/tile_id.dart';
 export 'src/geo/web_mercator.dart';
 export 'src/layers/map_layer.dart';
+export 'src/layers/tiles3d_layer.dart';
 export 'src/layers/vector_tile_layer.dart';
 export 'src/style/filter.dart';
 export 'src/style/map_style.dart';

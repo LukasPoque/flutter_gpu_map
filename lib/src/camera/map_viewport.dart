@@ -122,6 +122,26 @@ class MapViewport {
   /// horizon.
   double get fadeDistance => distance * 5;
 
+  /// Whether a sphere in scene space can be seen.
+  bool isSphereVisible(double x, double y, double z, double radius) {
+    final vx = x - eyeX, vy = y - eyeY, vz = z - eyeZ;
+    final depth = vx * viewX + vy * viewY + vz * viewZ;
+    if (depth < -radius) return false;
+    final a = size.width / 2 / _distancePixels;
+    final b = size.height / 2 / _distancePixels;
+    final across = (vx * rightX + vz * rightZ).abs();
+    if ((across - a * depth) / math.sqrt(1 + a * a) > radius) return false;
+    final along = (vx * upX + vy * upY + vz * upZ).abs();
+    if ((along - b * depth) / math.sqrt(1 + b * b) > radius) return false;
+    return true;
+  }
+
+  /// The distance of scene point ([x], [y], [z]) from the eye.
+  double distanceTo(double x, double y, double z) {
+    final vx = x - eyeX, vy = y - eyeY, vz = z - eyeZ;
+    return math.sqrt(vx * vx + vy * vy + vz * vz);
+  }
+
   /// The distance of scene point ([x], [y], [z]) along the view direction.
   double depthOf(double x, double y, double z) =>
       (x - eyeX) * viewX + (y - eyeY) * viewY + (z - eyeZ) * viewZ;

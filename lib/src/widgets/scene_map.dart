@@ -126,10 +126,21 @@ class _SceneMapState extends State<SceneMap> implements MapLayerHost {
   Scene get scene => _scene;
 
   @override
+  MapController get controller => _controller;
+
+  @override
   void initState() {
     super.initState();
     // Map colors are authored in sRGB and must come out unchanged.
     _scene.toneMapping = ToneMappingMode.linear;
+    // Lit content (3D Tiles, models added by custom layers) gets an even
+    // ambient light and a sun from the same side the vector buildings are
+    // shaded from, with ambient + sun adding up to the surface's own color.
+    _scene.environment = EnvironmentMap.constantDiffuse(Vector3.all(0.45));
+    _scene.directionalLight = DirectionalLight(
+      direction: Vector3(0.45, -0.75, 0.5),
+      intensity: 1.9,
+    );
     if (widget.controller == null) _ownController = MapController();
     final initial = widget.initialCamera;
     if (initial != null) _controller.jumpTo(initial);

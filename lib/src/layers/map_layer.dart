@@ -3,6 +3,7 @@ import 'dart:ui' show Color;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_scene/scene.dart';
 
+import '../camera/map_controller.dart';
 import '../camera/map_viewport.dart';
 
 /// Something drawn on a `SceneMap`: a description of what to show, the way
@@ -26,6 +27,9 @@ abstract class MapLayer {
 abstract interface class MapLayerHost {
   /// The scene the map renders.
   Scene get scene;
+
+  /// The map's camera controller.
+  MapController get controller;
 
   /// Asks the map to draw another frame. A map stops drawing when nothing
   /// changes; call this whenever a layer has new content to show (a tile

@@ -22,15 +22,22 @@ class ExampleApp extends StatelessWidget {
           bearing: number('bearing', 0),
         ),
         layers: [
-          VectorTileLayer(
-            style: query['style'] == 'osm'
-                ? MapStyles.osm()
-                : MapStyles.openFreeMap(
-                    theme: query['theme'] == 'dark'
-                        ? MapTheme.dark
-                        : MapTheme.light,
-                  ),
-          ),
+          if (query['tiles3d'] != null)
+            Tiles3DLayer(
+              url: query['tiles3d']!,
+              moveCameraOnLoad: query['lat'] == null,
+              heightOffset: number('lift', 0),
+            ),
+          if (query['base'] != 'none')
+            VectorTileLayer(
+              style: query['style'] == 'osm'
+                  ? MapStyles.osm()
+                  : MapStyles.openFreeMap(
+                      theme: query['theme'] == 'dark'
+                          ? MapTheme.dark
+                          : MapTheme.light,
+                    ),
+            ),
         ],
       ),
     );
