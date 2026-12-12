@@ -1,0 +1,25 @@
+name: scene_map_example
+description: "Example app for the scene_map package."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.10.0
+  flutter: ">=3.47.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  scene_map:
+    path: ../
+  flutter_scene: ^0.24.6
+  vector_math: ^2.1.4
+  material_ui: ^1.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

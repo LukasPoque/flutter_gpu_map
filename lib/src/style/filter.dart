@@ -1,0 +1,214 @@
+import 'package:flutter/foundation.dart';
+
+import '../mvt/vector_tile.dart';
+
+/// Selects which features of a source layer a style layer draws.
+///
+/// Filters are plain immutable data, so a style can be sent to a background
+/// isolate.
+///
+/// ```dart
+/// Filter.all([
+///   Filter.isIn('class', ['primary', 'secondary']),
+///   Filter.notEq('brunnel', 'tunnel'),
+/// ])
+/// ```
+@immutable
+sealed class Filter {
+  const Filter();
+
+  /// Matches features whose property [key] equals [value].
+  const factory Filter.eq(String key, Object value) = _Equals;
+
+  /// Matches features whose property [key] is absent or differs from [value].
+  const factory Filter.notEq(String key, Object value) = _NotEquals;
+
+  /// Matches features whose property [key] is one of [values].
+  const factory Filter.isIn(String key, List<Object> values) = _In;
+
+  /// Matches features whose property [key] is absent or not in [values].
+  const factory Filter.notIn(String key, List<Object> values) = _NotIn;
+
+  /// Matches features that have property [key].
+  const factory Filter.has(String key) = _Has;
+
+  /// Matches features that lack property [key].
+  const factory Filter.notHas(String key) = _NotHas;
+
+  /// Matches features whose numeric property [key] is below [value].
+  const factory Filter.lt(String key, num value) = _LessThan;
+
+  /// Matches features whose numeric property [key] is at most [value].
+  const factory Filter.lte(String key, num value) = _LessOrEqual;
+
+  /// Matches features whose numeric property [key] is above [value].
+  const factory Filter.gt(String key, num value) = _GreaterThan;
+
+  /// Matches features whose numeric property [key] is at least [value].
+  const factory Filter.gte(String key, num value) = _GreaterOrEqual;
+
+  /// Matches features with the given geometry [type].
+  const factory Filter.geometry(GeometryType type) = _Geometry;
+
+  /// Matches features that pass every one of [filters].
+  const factory Filter.all(List<Filter> filters) = _All;
+
+  /// Matches features that pass at least one of [filters].
+  const factory Filter.any(List<Filter> filters) = _Any;
+
+  /// Matches features that do not pass [filter].
+  const factory Filter.not(Filter filter) = _Not;
+
+  /// Whether [feature] passes this filter.
+  bool matches(MvtFeature feature);
+}
+
+bool _looseEquals(Object? a, Object b) {
+  if (a == null) return false;
+  if (a is num && b is num) return a == b;
+  return a == b;
+}
+
+class _Equals extends Filter {
+  const _Equals(this.key, this.value);
+  final String key;
+  final Object value;
+  @override
+  bool matches(MvtFeature feature) => _looseEquals(feature[key], value);
+}
+
+class _NotEquals extends Filter {
+  const _NotEquals(this.key, this.value);
+  final String key;
+  final Object value;
+  @override
+  bool matches(MvtFeature feature) => !_looseEquals(feature[key], value);
+}
+
+class _In extends Filter {
+  const _In(this.key, this.values);
+  final String key;
+  final List<Object> values;
+  @override
+  bool matches(MvtFeature feature) {
+    final v = feature[key];
+    if (v == null) return false;
+    for (final candidate in values) {
+      if (_looseEquals(v, candidate)) return true;
+    }
+    return false;
+  }
+}
+
+class _NotIn extends Filter {
+  const _NotIn(this.key, this.values);
+  final String key;
+  final List<Object> values;
+  @override
+  bool matches(MvtFeature feature) {
+    final v = feature[key];
+    if (v == null) return true;
+    for (final candidate in values) {
+      if (_looseEquals(v, candidate)) return false;
+    }
+    return true;
+  }
+}
+
+class _Has extends Filter {
+  const _Has(this.key);
+  final String key;
+  @override
+  bool matches(MvtFeature feature) => feature[key] != null;
+}
+
+class _NotHas extends Filter {
+  const _NotHas(this.key);
+  final String key;
+  @override
+  bool matches(MvtFeature feature) => feature[key] == null;
+}
+
+num? _number(Object? value) => value is num ? value : null;
+
+class _LessThan extends Filter {
+  const _LessThan(this.key, this.value);
+  final String key;
+  final num value;
+  @override
+  bool matches(MvtFeature feature) {
+    final v = _number(feature[key]);
+    return v != null && v < value;
+  }
+}
+
+class _LessOrEqual extends Filter {
+  const _LessOrEqual(this.key, this.value);
+  final String key;
+  final num value;
+  @override
+  bool matches(MvtFeature feature) {
+    final v = _number(feature[key]);
+    return v != null && v <= value;
+  }
+}
+
+class _GreaterThan extends Filter {
+  const _GreaterThan(this.key, this.value);
+  final String key;
+  final num value;
+  @override
+  bool matches(MvtFeature feature) {
+    final v = _number(feature[key]);
+    return v != null && v > value;
+  }
+}
+
+class _GreaterOrEqual extends Filter {
+  const _GreaterOrEqual(this.key, this.value);
+  final String key;
+  final num value;
+  @override
+  bool matches(MvtFeature feature) {
+    final v = _number(feature[key]);
+    return v != null && v >= value;
+  }
+}
+
+class _Geometry extends Filter {
+  const _Geometry(this.type);
+  final GeometryType type;
+  @override
+  bool matches(MvtFeature feature) => feature.type == type;
+}
+
+class _All extends Filter {
+  const _All(this.filters);
+  final List<Filter> filters;
+  @override
+  bool matches(MvtFeature feature) {
+    for (final f in filters) {
+      if (!f.matches(feature)) return false;
+    }
+    return true;
+  }
+}
+
+class _Any extends Filter {
+  const _Any(this.filters);
+  final List<Filter> filters;
+  @override
+  bool matches(MvtFeature feature) {
+    for (final f in filters) {
+      if (f.matches(feature)) return true;
+    }
+    return false;
+  }
+}
+
+class _Not extends Filter {
+  const _Not(this.filter);
+  final Filter filter;
+  @override
+  bool matches(MvtFeature feature) => !filter.matches(feature);
+}

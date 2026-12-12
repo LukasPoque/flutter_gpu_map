@@ -1,0 +1,247 @@
+import 'dart:ui' show Color;
+
+import 'package:flutter/foundation.dart';
+
+import 'filter.dart';
+import 'zoom_value.dart';
+
+/// How the ends of a line are drawn.
+enum LineCap {
+  /// The line stops exactly at its end point.
+  butt,
+
+  /// The line ends in a half circle centered on its end point.
+  round,
+
+  /// The line extends half its width past its end point.
+  square,
+}
+
+/// How the corners of a line are drawn.
+enum LineJoin {
+  /// Corners are extended to a sharp point (beveled when very acute).
+  miter,
+
+  /// Corners are cut off flat.
+  bevel,
+
+  /// Corners are rounded.
+  round,
+}
+
+/// Where a label sits relative to its feature.
+enum SymbolPlacement {
+  /// The label is centered on a point and stays upright on screen.
+  point,
+
+  /// The label follows a line, lying flat on the map (street names).
+  line,
+}
+
+/// One drawing instruction of a [MapStyle]: which features of which source
+/// layer to draw, and how. Layers draw in list order, later ones on top.
+@immutable
+sealed class StyleLayer {
+  const StyleLayer({
+    required this.id,
+    required this.sourceLayer,
+    this.filter,
+    this.minZoom = 0,
+    this.maxZoom = 24,
+  });
+
+  /// A unique name for this layer within its style.
+  final String id;
+
+  /// The vector tile layer the features come from.
+  final String sourceLayer;
+
+  /// Restricts the layer to matching features. Null draws all of them.
+  final Filter? filter;
+
+  /// The layer is hidden below this zoom.
+  final double minZoom;
+
+  /// The layer is hidden at and above this zoom.
+  final double maxZoom;
+
+  /// Whether the layer draws anything on a tile shown from integer zoom
+  /// [zoom] up to the next.
+  bool isVisibleAt(int zoom) => minZoom < zoom + 1 && maxZoom > zoom;
+}
+
+/// Fills polygons with a flat color.
+class FillStyle extends StyleLayer {
+  /// Creates a polygon fill layer.
+  const FillStyle({
+    required super.id,
+    required super.sourceLayer,
+    super.filter,
+    super.minZoom,
+    super.maxZoom,
+    required this.color,
+    this.opacity = const ZoomDouble(1),
+  });
+
+  /// The fill color.
+  final ZoomColor color;
+
+  /// The fill opacity, 0 to 1, multiplied with the color's own alpha.
+  final ZoomDouble opacity;
+}
+
+/// Strokes lines (and polygon outlines) with a width in logical pixels.
+class LineStyle extends StyleLayer {
+  /// Creates a line layer.
+  const LineStyle({
+    required super.id,
+    required super.sourceLayer,
+    super.filter,
+    super.minZoom,
+    super.maxZoom,
+    required this.color,
+    this.width = const ZoomDouble(1),
+    this.opacity = const ZoomDouble(1),
+    this.gapWidth,
+    this.cap = LineCap.butt,
+    this.join = LineJoin.miter,
+    this.dash,
+  });
+
+  /// The stroke color.
+  final ZoomColor color;
+
+  /// The stroke width in logical pixels.
+  final ZoomDouble width;
+
+  /// The stroke opacity, 0 to 1.
+  final ZoomDouble opacity;
+
+  /// Turns the line into a casing: two strokes of [width] drawn on either
+  /// side of a gap this many logical pixels wide. Drawn as one stroke of
+  /// `gapWidth + 2 * width` meant to sit under the line that fills the gap.
+  final ZoomDouble? gapWidth;
+
+  /// How line ends are drawn.
+  final LineCap cap;
+
+  /// How corners are drawn.
+  final LineJoin join;
+
+  /// Dash pattern as `[dash, gap]` lengths in multiples of the line width.
+  /// Null draws a solid line.
+  final List<double>? dash;
+}
+
+/// Extrudes polygons into 3D blocks, for buildings.
+class ExtrusionStyle extends StyleLayer {
+  /// Creates an extrusion layer.
+  const ExtrusionStyle({
+    required super.id,
+    required super.sourceLayer,
+    super.filter,
+    super.minZoom,
+    super.maxZoom,
+    required this.color,
+    this.opacity = const ZoomDouble(1),
+    this.heightProperty,
+    this.baseProperty,
+    this.defaultHeight = 8,
+    this.colorProperty,
+  });
+
+  /// The block color.
+  final ZoomColor color;
+
+  /// The block opacity, 0 to 1.
+  final ZoomDouble opacity;
+
+  /// The feature property holding the height of the top in meters.
+  final String? heightProperty;
+
+  /// The feature property holding the height of the underside in meters
+  /// (for building parts that start above the ground).
+  final String? baseProperty;
+
+  /// The height in meters used when a feature has no [heightProperty].
+  final double defaultHeight;
+
+  /// A feature property holding a CSS color (`#rrggbb` or a basic color name)
+  /// that overrides [color] when present.
+  final String? colorProperty;
+}
+
+/// Draws text labels for points or along lines.
+class SymbolStyle extends StyleLayer {
+  /// Creates a label layer.
+  const SymbolStyle({
+    required super.id,
+    required super.sourceLayer,
+    super.filter,
+    super.minZoom,
+    super.maxZoom,
+    required this.textProperties,
+    this.placement = SymbolPlacement.point,
+    this.size = const ZoomDouble(14),
+    this.color = const ZoomColor(Color(0xFF333333)),
+    this.haloColor = const Color(0xFFFFFFFF),
+    this.haloWidth = 1.5,
+    this.fontWeight = 400,
+    this.italic = false,
+    this.uppercase = false,
+    this.letterSpacing = 0,
+    this.maxWidthEms = 9,
+    this.sortProperty,
+    this.sortDescending = false,
+    this.padding = 3,
+    this.dot = false,
+  });
+
+  /// The feature properties to read the label text from; the first one a
+  /// feature has is used. Typically `['name:en', 'name']`.
+  final List<String> textProperties;
+
+  /// Whether labels sit on points or follow lines.
+  final SymbolPlacement placement;
+
+  /// The font size in logical pixels.
+  final ZoomDouble size;
+
+  /// The text color.
+  final ZoomColor color;
+
+  /// The color of the outline that keeps text legible over the map.
+  final Color haloColor;
+
+  /// The outline width in logical pixels. 0 draws no outline.
+  final double haloWidth;
+
+  /// The font weight, 100 to 900.
+  final int fontWeight;
+
+  /// Whether the text is italic.
+  final bool italic;
+
+  /// Whether the text is converted to upper case.
+  final bool uppercase;
+
+  /// Extra spacing between letters, in ems.
+  final double letterSpacing;
+
+  /// The width in ems at which a point label wraps onto another line.
+  final double maxWidthEms;
+
+  /// A numeric feature property that ranks labels within this layer: lower
+  /// values are placed first (see [sortDescending]).
+  final String? sortProperty;
+
+  /// Places higher [sortProperty] values first instead of lower ones.
+  final bool sortDescending;
+
+  /// Extra clearance around the label when testing for collisions, in
+  /// logical pixels.
+  final double padding;
+
+  /// Draws a small dot at the anchor with the text beside it, for places.
+  final bool dot;
+}

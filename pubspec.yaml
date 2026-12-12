@@ -1,0 +1,55 @@
+name: scene_map
+description: >-
+  A GPU-rendered map widget for Flutter built on flutter_scene. Renders
+  OpenStreetMap vector tiles in 2D and 2.5D (extruded buildings) and streams
+  OGC 3D Tiles, on every platform Flutter runs on.
+version: 0.1.0
+repository: https://github.com/scene-map/scene_map
+topics:
+  - map
+  - maps
+  - openstreetmap
+  - vector-tiles
+  - flutter-gpu
+platforms:
+  android:
+  ios:
+  linux:
+  macos:
+  web:
+  windows:
+
+environment:
+  sdk: ^3.10.0
+  # flutter_scene needs the Flutter GPU support that first shipped in 3.47.
+  flutter: ">=3.47.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_scene: ^0.24.6
+  # Compiles this package's map materials (assets/materials/*.fmat) for the
+  # engine of whatever app is being built. See hook/build.dart.
+  hooks: ^2.0.0
+  http: ^1.2.0
+  vector_math: ^2.1.4
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  assets:
+    # Compiled map materials, written here by hook/build.dart at build time.
+    # A shader bundle is only valid for the engine that built it, so nothing in
+    # this directory is published except its .gitignore.
+    - flutter_scene_generated/
+    - path: flutter_scene_generated/metal_ios/
+      platforms: [ios]
+    - path: flutter_scene_generated/metal_desktop/
+      platforms: [macos]
+    - path: flutter_scene_generated/opengl_es_vulkan/
+      platforms: [android, linux, windows]
+    - path: flutter_scene_generated/opengl_es/
+      platforms: [web]

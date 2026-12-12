@@ -1,0 +1,110 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:scene_map/src/geo/tile_id.dart';
+import 'package:scene_map/src/geometry/tile_builder.dart';
+import 'package:scene_map/src/geometry/tile_mesh.dart';
+import 'package:scene_map/src/mvt/vector_tile.dart';
+import 'package:scene_map/src/style/map_styles.dart';
+
+Uint8List fixture(String name) => File('test/fixtures/$name').readAsBytesSync();
+
+void expectValidMesh(TileMeshData mesh) {
+  final flat = mesh.flat;
+  expect(flat.indices.length % 3, 0);
+  expect(flat.positions.length, flat.vertexCount * 3);
+  expect(flat.extrusions.length, flat.vertexCount * 3);
+  expect(flat.widths.length, flat.vertexCount * 2);
+  expect(flat.lineInfo.length, flat.vertexCount * 4);
+  expect(flat.colors.length, flat.vertexCount * 4);
+  for (final index in flat.indices) {
+    expect(index, lessThan(flat.vertexCount));
+  }
+  for (final value in flat.positions) {
+    expect(value.isFinite, isTrue);
+  }
+  for (final value in flat.extrusions) {
+    expect(value.isFinite, isTrue);
+  }
+  final extrusion = mesh.extrusion;
+  expect(extrusion.indices.length % 3, 0);
+  expect(extrusion.normals.length, extrusion.positions.length);
+  for (final index in extrusion.indices) {
+    expect(index, lessThan(extrusion.vertexCount));
+  }
+}
+
+void main() {
+  const tile = TileId(14, 8802, 5373);
+
+  test('decodes an OpenMapTiles tile', () {
+    final decoded = MvtTile.decode(fixture('openmaptiles_14_8802_5373.pbf'));
+    expect(
+      decoded.layers.keys,
+      containsAll(['water', 'transportation', 'building']),
+    );
+    final buildings = decoded.layers['building']!;
+    expect(buildings.extent, 4096);
+    expect(buildings.features, isNotEmpty);
+    final withHeight = buildings.features.where(
+      (f) => f['render_height'] != null,
+    );
+    expect(withHeight, isNotEmpty);
+    expect(buildings.features.first.type, GeometryType.polygon);
+    final rings = buildings.features.first.decodeGeometry();
+    expect(rings, isNotEmpty);
+    expect(rings.first.length, greaterThanOrEqualTo(6));
+  });
+
+  test('builds meshes from an OpenMapTiles tile', () {
+    final watch = Stopwatch()..start();
+    final mesh = buildTileMesh(
+      TileBuildJob(
+        bytes: fixture('openmaptiles_14_8802_5373.pbf'),
+        tile: tile,
+        styleZoom: 14,
+        style: MapStyles.openFreeMap(),
+      ),
+    );
+    watch.stop();
+    expectValidMesh(mesh);
+    expect(mesh.flat.isEmpty, isFalse);
+    expect(mesh.extrusion.isEmpty, isFalse);
+    expect(mesh.extrusion.maxHeight, greaterThan(10));
+    expect(mesh.labels, isNotEmpty);
+    expect(mesh.labels.where((l) => l.angle != null), isNotEmpty);
+    // ignore: avoid_print
+    print(
+      'openmaptiles z14: ${watch.elapsedMilliseconds} ms, '
+      '${mesh.flat.vertexCount} flat vertices, '
+      '${mesh.flat.indices.length ~/ 3} flat triangles, '
+      '${mesh.extrusion.vertexCount} extrusion vertices, '
+      '${mesh.labels.length} labels',
+    );
+  });
+
+  test('builds meshes from a Shortbread tile', () {
+    final watch = Stopwatch()..start();
+    final mesh = buildTileMesh(
+      TileBuildJob(
+        bytes: fixture('shortbread_14_8802_5373.mvt'),
+        tile: tile,
+        styleZoom: 16,
+        style: MapStyles.osm(buildings3d: true),
+      ),
+    );
+    watch.stop();
+    expectValidMesh(mesh);
+    expect(mesh.flat.isEmpty, isFalse);
+    expect(mesh.extrusion.isEmpty, isFalse);
+    expect(mesh.labels, isNotEmpty);
+    // ignore: avoid_print
+    print(
+      'shortbread z14@16: ${watch.elapsedMilliseconds} ms, '
+      '${mesh.flat.vertexCount} flat vertices, '
+      '${mesh.extrusion.vertexCount} extrusion vertices, '
+      '${mesh.labels.length} labels',
+    );
+  });
+}

@@ -1,0 +1,702 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' show Color;
+
+import '../geo/tile_id.dart';
+import '../geo/web_mercator.dart';
+import '../mvt/vector_tile.dart';
+import '../style/map_style.dart';
+import '../style/style_layer.dart';
+import 'buffers.dart';
+import 'earcut.dart';
+import 'line_mesher.dart';
+import 'tile_mesh.dart';
+
+/// The input of [buildTileMesh]: one downloaded tile and how to draw it.
+///
+/// Plain data, so the job can be handed to a background isolate.
+class TileBuildJob {
+  /// Creates a build job.
+  TileBuildJob({
+    required this.bytes,
+    required this.tile,
+    required this.styleZoom,
+    required this.style,
+    this.buildExtrusions = true,
+    this.buildLabels = true,
+  });
+
+  /// The decompressed vector tile.
+  final Uint8List bytes;
+
+  /// The address of the tile [bytes] holds.
+  final TileId tile;
+
+  /// The integer zoom the mesh is styled for. Equal to the tile's zoom, or
+  /// larger when the tile is shown closer than the source's deepest zoom.
+  final int styleZoom;
+
+  /// The style to apply.
+  final MapStyle style;
+
+  /// Whether to build [ExtrusionStyle] layers.
+  final bool buildExtrusions;
+
+  /// Whether to collect [SymbolStyle] label candidates.
+  final bool buildLabels;
+}
+
+double _srgbToLinear(double c) =>
+    c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
+
+/// Decodes a vector tile and turns it into renderable meshes for one style.
+///
+/// Pure and synchronous: no GPU or Flutter binding involved, so it runs on
+/// any isolate.
+TileMeshData buildTileMesh(TileBuildJob job) {
+  final tile = MvtTile.decode(job.bytes);
+  final tileSize = WebMercator.tileSizeUnits(job.tile.z);
+  final builder = _TileBuilder(job, tile, tileSize);
+  return builder.build();
+}
+
+class _TileBuilder {
+  _TileBuilder(this.job, this.tile, this.tileSize)
+    : zoom = job.styleZoom.toDouble() {
+    lines = LineMesher(
+      positions: positions,
+      extrusions: extrusions,
+      widths: widths,
+      lineInfo: lineInfo,
+      colors: colors,
+      indices: indices,
+    );
+    // Scene units per ground meter at the tile's latitude: heights in meters
+    // grow by this much so buildings keep their proportions in Mercator.
+    final centerY = (job.tile.y + 0.5) / (1 << job.tile.z);
+    final latitude = WebMercator.latFromY(centerY);
+    unitsPerMeter = 1 / WebMercator.metersPerUnit(latitude);
+  }
+
+  final TileBuildJob job;
+  final MvtTile tile;
+  final double tileSize;
+  final double zoom;
+  late final double unitsPerMeter;
+
+  // Flat streams.
+  final positions = FloatBuffer(1 << 14);
+  final extrusions = FloatBuffer(1 << 14);
+  final widths = FloatBuffer(1 << 13);
+  final lineInfo = FloatBuffer(1 << 14);
+  final colors = FloatBuffer(1 << 14);
+  final indices = IndexBuffer(1 << 14);
+  late final LineMesher lines;
+
+  // Extrusion streams.
+  final ePositions = FloatBuffer(1 << 12);
+  final eNormals = FloatBuffer(1 << 12);
+  final eHeights = FloatBuffer(1 << 11);
+  final eColors = FloatBuffer(1 << 12);
+  final eIndices = IndexBuffer(1 << 12);
+  double maxHeight = 0;
+
+  final labels = <LabelCandidate>[];
+
+  TileMeshData build() {
+    final layers = job.style.layers;
+    for (var i = 0; i < layers.length; i++) {
+      final layer = layers[i];
+      if (!layer.isVisibleAt(job.styleZoom)) continue;
+      final source = tile.layers[layer.sourceLayer];
+      if (source == null) continue;
+      switch (layer) {
+        case FillStyle():
+          _buildFill(layer, source);
+        case LineStyle():
+          _buildLine(layer, source);
+        case ExtrusionStyle():
+          if (job.buildExtrusions) _buildExtrusion(layer, source);
+        case SymbolStyle():
+          if (job.buildLabels) _buildSymbols(layer, source, i, layers.length);
+      }
+    }
+    return TileMeshData(
+      flat: FlatMeshData(
+        positions: positions.takeBytes(),
+        extrusions: extrusions.takeBytes(),
+        widths: widths.takeBytes(),
+        lineInfo: lineInfo.takeBytes(),
+        colors: colors.takeBytes(),
+        indices: indices.takeBytes(),
+      ),
+      extrusion: ExtrusionMeshData(
+        positions: ePositions.takeBytes(),
+        normals: eNormals.takeBytes(),
+        heights: eHeights.takeBytes(),
+        colors: eColors.takeBytes(),
+        indices: eIndices.takeBytes(),
+      )..maxHeight = maxHeight,
+      labels: labels,
+      tileSize: tileSize,
+    );
+  }
+
+  /// Converts a ring or line from extent space to scene `x, z`.
+  Float64List _toScene(Int32List path, int extent) {
+    final scale = tileSize / extent;
+    final half = extent / 2;
+    final out = Float64List(path.length);
+    for (var i = 0; i < path.length; i += 2) {
+      out[i] = (path[i] - half) * scale;
+      out[i + 1] = (half - path[i + 1]) * scale;
+    }
+    return out;
+  }
+
+  /// Whether a path's bounding box overlaps the tile grown by [margin]
+  /// (in extent units). Geometry wholly inside the buffer is never visible.
+  bool _touchesTile(Int32List path, int extent, int margin) {
+    var minX = 1 << 30, minY = 1 << 30, maxX = -(1 << 30), maxY = -(1 << 30);
+    for (var i = 0; i < path.length; i += 2) {
+      final x = path[i], y = path[i + 1];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    return maxX >= -margin &&
+        maxY >= -margin &&
+        minX <= extent + margin &&
+        minY <= extent + margin;
+  }
+
+  void _buildFill(FillStyle layer, MvtLayer source) {
+    final color = layer.color.at(zoom);
+    final alpha = color.a * layer.opacity.at(zoom).clamp(0.0, 1.0);
+    if (alpha <= 0) return;
+    final r = _srgbToLinear(color.r);
+    final g = _srgbToLinear(color.g);
+    final b = _srgbToLinear(color.b);
+    final filter = layer.filter;
+    for (final feature in source.features) {
+      if (feature.type != GeometryType.polygon) continue;
+      if (filter != null && !filter.matches(feature)) continue;
+      final rings = feature.decodeGeometry();
+      for (final polygon in classifyRings(rings)) {
+        if (!_touchesTile(polygon.first, source.extent, 0)) continue;
+        _addPolygon(polygon, source.extent, r, g, b, alpha);
+      }
+    }
+  }
+
+  void _addPolygon(
+    List<Int32List> polygon,
+    int extent,
+    double r,
+    double g,
+    double b,
+    double a,
+  ) {
+    var total = 0;
+    for (final ring in polygon) {
+      total += ring.length;
+    }
+    final flat = Float64List(total);
+    final holes = <int>[];
+    var offset = 0;
+    for (var i = 0; i < polygon.length; i++) {
+      if (i > 0) holes.add(offset ~/ 2);
+      final scene = _toScene(polygon[i], extent);
+      flat.setRange(offset, offset + scene.length, scene);
+      offset += scene.length;
+    }
+    final triangles = earcut(flat, holes);
+    if (triangles.isEmpty) return;
+    final base = positions.length ~/ 3;
+    for (var i = 0; i < flat.length; i += 2) {
+      positions.add3(flat[i], 0, flat[i + 1]);
+      extrusions.add3(0, 0, 0);
+      widths.add2(0, 0);
+      lineInfo.add4(0, 0, 0, 0);
+      colors.add4(r, g, b, a);
+    }
+    for (var i = 0; i + 2 < triangles.length; i += 3) {
+      indices.addTriangle(
+        base + triangles[i],
+        base + triangles[i + 1],
+        base + triangles[i + 2],
+      );
+    }
+  }
+
+  void _buildLine(LineStyle layer, MvtLayer source) {
+    final color = layer.color.at(zoom);
+    final alpha = color.a * layer.opacity.at(zoom).clamp(0.0, 1.0);
+    if (alpha <= 0) return;
+    var w0 = layer.width.at(zoom);
+    var w1 = layer.width.at(zoom + 1);
+    final gapWidth = layer.gapWidth;
+    if (gapWidth != null) {
+      w0 = gapWidth.at(zoom) + 2 * w0;
+      w1 = gapWidth.at(zoom + 1) + 2 * w1;
+    }
+    if (w0 <= 0 && w1 <= 0) return;
+    final r = _srgbToLinear(color.r);
+    final g = _srgbToLinear(color.g);
+    final b = _srgbToLinear(color.b);
+    final dash = layer.dash;
+    final filter = layer.filter;
+    // Lines just outside the tile still reach into it by half their width.
+    final margin = source.extent ~/ 32;
+    for (final feature in source.features) {
+      final isPolygon = feature.type == GeometryType.polygon;
+      if (!isPolygon && feature.type != GeometryType.lineString) continue;
+      if (filter != null && !filter.matches(feature)) continue;
+      for (final path in feature.decodeGeometry()) {
+        if (path.length < 4) continue;
+        if (!_touchesTile(path, source.extent, margin)) continue;
+        lines.addLine(
+          _toScene(path, source.extent),
+          closed: isPolygon,
+          width0: w0,
+          width1: w1,
+          r: r,
+          g: g,
+          b: b,
+          a: alpha,
+          cap: layer.cap,
+          join: layer.join,
+          dash: dash != null && dash.isNotEmpty ? dash[0] : 0,
+          gap: dash != null && dash.length > 1 ? dash[1] : 0,
+        );
+      }
+    }
+  }
+
+  double? _number(Object? value) {
+    if (value is num) return value.toDouble();
+    if (value is String) return double.tryParse(value);
+    return null;
+  }
+
+  void _buildExtrusion(ExtrusionStyle layer, MvtLayer source) {
+    final base = layer.color.at(zoom);
+    final opacity = layer.opacity.at(zoom).clamp(0.0, 1.0);
+    if (opacity <= 0) return;
+    final filter = layer.filter;
+    final heightKey = layer.heightProperty;
+    final baseKey = layer.baseProperty;
+    final colorKey = layer.colorProperty;
+    for (final feature in source.features) {
+      if (feature.type != GeometryType.polygon) continue;
+      if (filter != null && !filter.matches(feature)) continue;
+      var height = layer.defaultHeight;
+      if (heightKey != null) height = _number(feature[heightKey]) ?? height;
+      var bottom = 0.0;
+      if (baseKey != null) bottom = _number(feature[baseKey]) ?? 0;
+      if (height <= bottom) continue;
+      var color = base;
+      if (colorKey != null) {
+        final value = feature[colorKey];
+        if (value is String) color = parseCssColor(value) ?? base;
+      }
+      final r = _srgbToLinear(color.r);
+      final g = _srgbToLinear(color.g);
+      final b = _srgbToLinear(color.b);
+      final a = color.a * opacity;
+      final rings = feature.decodeGeometry();
+      for (final polygon in classifyRings(rings)) {
+        if (!_touchesTile(polygon.first, source.extent, 0)) continue;
+        _addExtrusion(
+          polygon,
+          source.extent,
+          bottom * unitsPerMeter,
+          height * unitsPerMeter,
+          r,
+          g,
+          b,
+          a,
+        );
+      }
+    }
+  }
+
+  void _addExtrusion(
+    List<Int32List> polygon,
+    int extent,
+    double bottom,
+    double top,
+    double r,
+    double g,
+    double b,
+    double a,
+  ) {
+    if (top > maxHeight) maxHeight = top;
+    var total = 0;
+    for (final ring in polygon) {
+      total += ring.length;
+    }
+    final flat = Float64List(total);
+    final holes = <int>[];
+    final ringStarts = <int>[];
+    var offset = 0;
+    for (var i = 0; i < polygon.length; i++) {
+      if (i > 0) holes.add(offset ~/ 2);
+      ringStarts.add(offset);
+      final scene = _toScene(polygon[i], extent);
+      flat.setRange(offset, offset + scene.length, scene);
+      offset += scene.length;
+    }
+    ringStarts.add(offset);
+
+    // Roof.
+    final triangles = earcut(flat, holes);
+    final height = top - bottom;
+    if (triangles.isNotEmpty) {
+      final baseIndex = ePositions.length ~/ 3;
+      for (var i = 0; i < flat.length; i += 2) {
+        ePositions.add3(flat[i], top, flat[i + 1]);
+        eNormals.add3(0, 1, 0);
+        eHeights.add2(1, height);
+        eColors.add4(r, g, b, a);
+      }
+      for (var i = 0; i + 2 < triangles.length; i += 3) {
+        // Earcut returns clockwise triangles in a y-down plane; scene z is
+        // flipped, so swap two corners to keep the roof facing up.
+        eIndices.addTriangle(
+          baseIndex + triangles[i],
+          baseIndex + triangles[i + 2],
+          baseIndex + triangles[i + 1],
+        );
+      }
+    }
+
+    // Walls: one quad per ring edge, with its own flat normal.
+    for (var ringIndex = 0; ringIndex + 1 < ringStarts.length; ringIndex++) {
+      final start = ringStarts[ringIndex];
+      final end = ringStarts[ringIndex + 1];
+      final count = (end - start) ~/ 2;
+      if (count < 3) continue;
+      // Signed area tells which side of each edge faces outward.
+      var area = 0.0;
+      for (var i = 0; i < count; i++) {
+        final j = (i + 1) % count;
+        area +=
+            flat[start + i * 2] * flat[start + j * 2 + 1] -
+            flat[start + j * 2] * flat[start + i * 2 + 1];
+      }
+      // Holes wind opposite to their outer ring, so the same rule turns
+      // their walls to face into the hole.
+      final sign = area > 0 ? 1.0 : -1.0;
+      for (var i = 0; i < count; i++) {
+        final j = (i + 1) % count;
+        final x0 = flat[start + i * 2], z0 = flat[start + i * 2 + 1];
+        final x1 = flat[start + j * 2], z1 = flat[start + j * 2 + 1];
+        final ex = x1 - x0, ez = z1 - z0;
+        final length = math.sqrt(ex * ex + ez * ez);
+        if (length < 1e-6) continue;
+        final nx = sign * ez / length;
+        final nz = -sign * ex / length;
+        final v = ePositions.length ~/ 3;
+        ePositions
+          ..add3(x0, bottom, z0)
+          ..add3(x1, bottom, z1)
+          ..add3(x1, top, z1)
+          ..add3(x0, top, z0);
+        for (var k = 0; k < 4; k++) {
+          eNormals.add3(nx, 0, nz);
+          eColors.add4(r, g, b, a);
+        }
+        eHeights
+          ..add2(0, height)
+          ..add2(0, height)
+          ..add2(1, height)
+          ..add2(1, height);
+        if (sign > 0) {
+          eIndices
+            ..addTriangle(v, v + 2, v + 1)
+            ..addTriangle(v, v + 3, v + 2);
+        } else {
+          eIndices
+            ..addTriangle(v, v + 1, v + 2)
+            ..addTriangle(v, v + 2, v + 3);
+        }
+      }
+    }
+  }
+
+  String? _labelText(SymbolStyle layer, MvtFeature feature) {
+    for (final key in layer.textProperties) {
+      final value = feature[key];
+      if (value == null) continue;
+      final text = value.toString().trim();
+      if (text.isEmpty) continue;
+      return layer.uppercase ? text.toUpperCase() : text;
+    }
+    return null;
+  }
+
+  void _buildSymbols(
+    SymbolStyle layer,
+    MvtLayer source,
+    int styleIndex,
+    int layerCount,
+  ) {
+    final filter = layer.filter;
+    final extent = source.extent;
+    final scale = tileSize / extent;
+    final half = extent / 2;
+    // Later style layers are more important, as in MapLibre styles.
+    final layerRank = (layerCount - styleIndex) * 1e7;
+    final sortKey = layer.sortProperty;
+    final size = layer.size.at(zoom);
+    final unitsPerPixel = WebMercator.unitsPerPixel(zoom);
+
+    for (final feature in source.features) {
+      if (filter != null && !filter.matches(feature)) continue;
+      final text = _labelText(layer, feature);
+      if (text == null) continue;
+      var sort = 0.0;
+      if (sortKey != null) {
+        sort = _number(feature[sortKey]) ?? 1e6;
+        if (layer.sortDescending) sort = -sort;
+      }
+      final rank = layerRank + sort.clamp(-9e6, 9e6);
+
+      if (layer.placement == SymbolPlacement.point) {
+        if (feature.type == GeometryType.point) {
+          for (final path in feature.decodeGeometry()) {
+            for (var i = 0; i + 1 < path.length; i += 2) {
+              final x = path[i], y = path[i + 1];
+              // A point belongs to exactly one tile; the buffer copies in
+              // neighboring tiles are skipped.
+              if (x < 0 || y < 0 || x >= extent || y >= extent) continue;
+              labels.add(
+                LabelCandidate(
+                  text: text,
+                  x: (x - half) * scale,
+                  z: (half - y) * scale,
+                  styleIndex: styleIndex,
+                  rank: rank,
+                ),
+              );
+            }
+          }
+        } else if (feature.type == GeometryType.polygon) {
+          final rings = feature.decodeGeometry();
+          if (rings.isEmpty) continue;
+          final c = _ringCentroid(rings.first);
+          if (c == null) continue;
+          if (c.$1 < 0 || c.$2 < 0 || c.$1 >= extent || c.$2 >= extent) {
+            continue;
+          }
+          labels.add(
+            LabelCandidate(
+              text: text,
+              x: (c.$1 - half) * scale,
+              z: (half - c.$2) * scale,
+              styleIndex: styleIndex,
+              rank: rank,
+            ),
+          );
+        }
+        continue;
+      }
+
+      if (feature.type != GeometryType.lineString) continue;
+      // A rough width, enough to decide whether the label fits; the real
+      // glyph metrics are only known on the UI isolate.
+      final estimatedWidth = text.length * size * 0.58 * unitsPerPixel;
+      for (final path in feature.decodeGeometry()) {
+        _placeAlongLine(
+          _toScene(path, extent),
+          text,
+          estimatedWidth,
+          styleIndex,
+          rank,
+          unitsPerPixel,
+        );
+      }
+    }
+  }
+
+  (double, double)? _ringCentroid(Int32List ring) {
+    var area = 0.0, cx = 0.0, cy = 0.0;
+    final n = ring.length ~/ 2;
+    if (n < 3) return null;
+    for (var i = 0; i < n; i++) {
+      final j = (i + 1) % n;
+      final x0 = ring[i * 2].toDouble(), y0 = ring[i * 2 + 1].toDouble();
+      final x1 = ring[j * 2].toDouble(), y1 = ring[j * 2 + 1].toDouble();
+      final cross = x0 * y1 - x1 * y0;
+      area += cross;
+      cx += (x0 + x1) * cross;
+      cy += (y0 + y1) * cross;
+    }
+    if (area.abs() < 1e-9) return null;
+    return (cx / (3 * area), cy / (3 * area));
+  }
+
+  void _placeAlongLine(
+    Float64List line,
+    String text,
+    double labelWidth,
+    int styleIndex,
+    double rank,
+    double unitsPerPixel,
+  ) {
+    final n = line.length ~/ 2;
+    if (n < 2) return;
+    final cumulative = Float64List(n);
+    for (var i = 1; i < n; i++) {
+      final dx = line[i * 2] - line[i * 2 - 2];
+      final dz = line[i * 2 + 1] - line[i * 2 - 1];
+      cumulative[i] = cumulative[i - 1] + math.sqrt(dx * dx + dz * dz);
+    }
+    final total = cumulative[n - 1];
+    if (total < labelWidth * 1.1) return;
+
+    // Repeat along long lines, roughly every 400 logical pixels.
+    final spacing = math.max(400 * unitsPerPixel, labelWidth * 2.5);
+    final count = math.max(1, (total / spacing).floor());
+    final halfTile = tileSize / 2;
+    for (var k = 0; k < count; k++) {
+      final at = total * (k + 0.5) / count;
+      final from = at - labelWidth / 2;
+      final to = at + labelWidth / 2;
+      if (from < 0 || to > total) continue;
+
+      // Find the segment holding the anchor.
+      var segment = 1;
+      while (segment < n - 1 && cumulative[segment] < at) {
+        segment++;
+      }
+      final x0 = line[segment * 2 - 2], z0 = line[segment * 2 - 1];
+      final x1 = line[segment * 2], z1 = line[segment * 2 + 1];
+      final segmentLength = cumulative[segment] - cumulative[segment - 1];
+      if (segmentLength <= 0) continue;
+      final t = (at - cumulative[segment - 1]) / segmentLength;
+      final ax = x0 + (x1 - x0) * t;
+      final az = z0 + (z1 - z0) * t;
+      // Anchors in the buffer belong to the neighboring tile.
+      if (ax < -halfTile ||
+          az <= -halfTile ||
+          ax >= halfTile ||
+          az > halfTile) {
+        continue;
+      }
+
+      // The label is drawn straight, so the line must be close to straight
+      // under it: compare the chord with every segment in the span.
+      final start = _pointAt(line, cumulative, from);
+      final end = _pointAt(line, cumulative, to);
+      final cdx = end.$1 - start.$1, cdz = end.$2 - start.$2;
+      final chord = math.sqrt(cdx * cdx + cdz * cdz);
+      if (chord < labelWidth * 0.94) continue;
+      final angle = math.atan2(cdz, cdx);
+      var straight = true;
+      for (var i = 1; i < n; i++) {
+        if (cumulative[i] < from || cumulative[i - 1] > to) continue;
+        final sdx = line[i * 2] - line[i * 2 - 2];
+        final sdz = line[i * 2 + 1] - line[i * 2 - 1];
+        var delta = math.atan2(sdz, sdx) - angle;
+        while (delta > math.pi) {
+          delta -= 2 * math.pi;
+        }
+        while (delta < -math.pi) {
+          delta += 2 * math.pi;
+        }
+        if (delta.abs() > 0.38) {
+          straight = false;
+          break;
+        }
+      }
+      if (!straight) continue;
+
+      labels.add(
+        LabelCandidate(
+          text: text,
+          x: (start.$1 + end.$1) / 2,
+          z: (start.$2 + end.$2) / 2,
+          styleIndex: styleIndex,
+          rank: rank,
+          angle: angle,
+          lineLength: chord,
+        ),
+      );
+    }
+  }
+
+  (double, double) _pointAt(
+    Float64List line,
+    Float64List cumulative,
+    double distance,
+  ) {
+    final n = cumulative.length;
+    var segment = 1;
+    while (segment < n - 1 && cumulative[segment] < distance) {
+      segment++;
+    }
+    final length = cumulative[segment] - cumulative[segment - 1];
+    final t = length <= 0
+        ? 0.0
+        : ((distance - cumulative[segment - 1]) / length).clamp(0.0, 1.0);
+    return (
+      line[segment * 2 - 2] + (line[segment * 2] - line[segment * 2 - 2]) * t,
+      line[segment * 2 - 1] +
+          (line[segment * 2 + 1] - line[segment * 2 - 1]) * t,
+    );
+  }
+}
+
+const Map<String, int> _namedColors = {
+  'black': 0xFF000000,
+  'white': 0xFFFFFFFF,
+  'red': 0xFFFF0000,
+  'green': 0xFF008000,
+  'blue': 0xFF0000FF,
+  'yellow': 0xFFFFFF00,
+  'orange': 0xFFFFA500,
+  'brown': 0xFFA52A2A,
+  'grey': 0xFF808080,
+  'gray': 0xFF808080,
+  'silver': 0xFFC0C0C0,
+  'beige': 0xFFF5F5DC,
+  'pink': 0xFFFFC0CB,
+  'purple': 0xFF800080,
+  'maroon': 0xFF800000,
+  'tan': 0xFFD2B48C,
+  'ivory': 0xFFFFFFF0,
+  'cream': 0xFFFFFDD0,
+};
+
+/// Parses a CSS hex color (`#rgb`, `#rrggbb`, `#rrggbbaa`) or one of a few
+/// basic color names, as found in OpenStreetMap `building:colour` tags.
+/// Returns null for anything else.
+Color? parseCssColor(String value) {
+  final text = value.trim().toLowerCase();
+  final named = _namedColors[text];
+  if (named != null) return Color(named);
+  if (!text.startsWith('#')) return null;
+  final hex = text.substring(1);
+  int? parse(String s) => int.tryParse(s, radix: 16);
+  if (hex.length == 3) {
+    final v = parse(hex);
+    if (v == null) return null;
+    final r = (v >> 8) & 0xF, g = (v >> 4) & 0xF, b = v & 0xF;
+    return Color.fromARGB(255, r * 17, g * 17, b * 17);
+  }
+  if (hex.length == 6) {
+    final v = parse(hex);
+    if (v == null) return null;
+    return Color.fromARGB(255, (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
+  }
+  if (hex.length == 8) {
+    final rgb = parse(hex.substring(0, 6));
+    final a = parse(hex.substring(6));
+    if (rgb == null || a == null) return null;
+    return Color.fromARGB(a, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+  }
+  return null;
+}
