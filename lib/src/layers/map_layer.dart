@@ -89,7 +89,8 @@ abstract class MapLayerRenderer<T extends MapLayer> {
 
   /// Whether this renderer can take over [newLayer], or must be replaced by
   /// a new one from [MapLayer.createRenderer].
-  bool canUpdate(MapLayer newLayer) => newLayer.runtimeType == _layer.runtimeType;
+  bool canUpdate(MapLayer newLayer) =>
+      newLayer.runtimeType == _layer.runtimeType;
 
   /// Replaces the configuration; calls [didUpdateLayer] with the previous
   /// one.

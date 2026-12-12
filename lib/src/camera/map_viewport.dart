@@ -104,14 +104,27 @@ class MapViewport {
   /// The camera's unit right vector in scene space (always horizontal).
   late final double rightX, rightZ;
 
-  /// How far the ground stays visible, in scene units from the eye. Beyond
-  /// this the map fades into the horizon.
+  /// How far the map is drawn, in scene units from the eye: to the top edge
+  /// of the screen, but no further than [horizonDistance].
   double get farDistance {
     final p = camera.pitch.clamp(0.0, 89.0) * math.pi / 180;
-    final topAngle = math.min(p + fieldOfView / 2, 86.0 * math.pi / 180);
+    final topAngle = p + fieldOfView / 2;
+    if (topAngle >= math.pi / 2 - 0.01) return horizonDistance;
     final toTop = eyeY / math.cos(topAngle);
-    return math.min(toTop, distance * 14) * 1.05 + distance * 0.1;
+    return math.min(toTop * 1.05 + distance * 0.1, horizonDistance);
   }
+
+  /// The distance from the eye at which a steeply tilted view ends. The map
+  /// fades out between [fadeDistance] and here.
+  double get horizonDistance => distance * 9;
+
+  /// The distance from the eye at which the map starts to fade into the
+  /// horizon.
+  double get fadeDistance => distance * 5;
+
+  /// The distance of scene point ([x], [y], [z]) along the view direction.
+  double depthOf(double x, double y, double z) =>
+      (x - eyeX) * viewX + (y - eyeY) * viewY + (z - eyeZ) * viewZ;
 
   /// The scene-space ground position under screen point [point], or null if
   /// the point is above the horizon.

@@ -10,6 +10,9 @@ import '../geo/tile_id.dart';
 import '../geo/web_mercator.dart';
 import '../geometry/tile_builder.dart';
 import '../geometry/tile_mesh.dart';
+import '../labels/label_atlas.dart';
+import '../labels/label_placer.dart';
+import '../labels/label_set.dart';
 import '../layers/map_layer.dart';
 import '../layers/vector_tile_layer.dart';
 import '../style/map_style.dart';
@@ -54,19 +57,37 @@ class _TileMesh {
   /// 0..1: how far the buildings have risen out of the ground.
   double rise = 0;
   int lastRiseFrame = -1;
+
+  /// Label candidates waiting to be turned into [labels].
+  List<LabelCandidate>? pendingLabels;
+  LabelSet? labels;
 }
 
 /// One draw of a [_TileMesh]: a node per mesh part with its own materials.
 class _Slot {
-  _Slot(FmatTemplate flatTemplate, FmatTemplate extrusionTemplate)
-    : flatMaterial = flatTemplate.create(),
-      extrusionMaterial = extrusionTemplate.create();
+  _Slot(_Templates templates)
+    : flatMaterial = templates.flat.create(),
+      extrusionMaterial = templates.extrusion.create(),
+      labelMaterial = templates.label.create();
 
   final Node flatNode = Node(name: 'tile');
   final Node extrusionNode = Node(name: 'tile buildings');
+  final Node labelNode = Node(name: 'tile labels');
   final PreprocessedMaterial flatMaterial;
   final PreprocessedMaterial extrusionMaterial;
+  final PreprocessedMaterial labelMaterial;
   final Vector4 clip = Vector4(0, 0, 1, 1);
+
+  /// The labels [labelNode] currently draws.
+  LabelSet? labels;
+}
+
+class _Templates {
+  _Templates(this.flat, this.extrusion, this.label);
+
+  final FmatTemplate flat;
+  final FmatTemplate extrusion;
+  final FmatTemplate label;
 }
 
 typedef _SlotKey = (int wrap, _TileMesh mesh, TileId target);
@@ -95,9 +116,15 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   double _resolveRetryAt = 0;
   int _resolveFailures = 0;
 
-  FmatTemplate? _flatTemplate;
-  FmatTemplate? _extrusionTemplate;
+  _Templates? _templates;
   bool _loadingMaterials = false;
+
+  final LabelPlacer _placer = LabelPlacer();
+  bool _buildingLabels = false;
+  double _lastPlacement = -1;
+  Object? _lastPlacementView;
+  int _placedSetsVersion = 0;
+  int _lastPlacedSetsVersion = -1;
 
   // Downloaded tiles, least recently used first.
   final _raw = <TileId, _RawTile>{};
@@ -112,6 +139,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   int _frame = 0;
   double _clock = 0;
   bool _hasExtrusions = false;
+  bool _hasLabels = false;
 
   @override
   String? get attribution => _source?.attribution ?? _style.source.attribution;
@@ -126,7 +154,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   @override
   void attach(MapLayerHost host) {
     super.attach(host);
-    _hasExtrusions = _style.layers.any((l) => l is ExtrusionStyle);
+    _inspectStyle();
     _loadMaterials();
     _resolveSource();
   }
@@ -137,11 +165,17 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       _fetcher.close();
       _fetcher = TileFetcher(client: layer.httpClient);
     }
+    if (oldLayer.showLabels != layer.showLabels) {
+      // Tiles are meshed with or without label candidates; build them again.
+      _inspectStyle();
+      _generation++;
+      host.requestFrame();
+    }
     final style = layer.effectiveStyle;
     if (identical(style, _style)) return;
     final sourceChanged = style.source != _style.source;
     _style = style;
-    _hasExtrusions = style.layers.any((l) => l is ExtrusionStyle);
+    _inspectStyle();
     // Meshes of the previous style stay as stand-ins until the new ones are
     // built; they are told apart by generation.
     _generation++;
@@ -159,6 +193,11 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       ..requestFrame();
   }
 
+  void _inspectStyle() {
+    _hasExtrusions = _style.layers.any((l) => l is ExtrusionStyle);
+    _hasLabels = layer.showLabels && _style.layers.any((l) => l is SymbolStyle);
+  }
+
   Future<void> _loadMaterials() async {
     if (_loadingMaterials) return;
     _loadingMaterials = true;
@@ -166,10 +205,10 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       final templates = await Future.wait([
         FmatTemplate.load('flat'),
         FmatTemplate.load('extrusion'),
+        FmatTemplate.load('label'),
       ]);
       if (!isAttached) return;
-      _flatTemplate = templates[0];
-      _extrusionTemplate = templates[1];
+      _templates = _Templates(templates[0], templates[1], templates[2]);
       host.requestFrame();
     } catch (error, stack) {
       FlutterError.reportError(
@@ -219,8 +258,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   void frame(MapFrame frame) {
     _frame++;
     _clock += frame.deltaSeconds;
-    final flatTemplate = _flatTemplate;
-    final extrusionTemplate = _extrusionTemplate;
+    final templates = _templates;
     final source = _source;
     if (source == null) {
       if (!_resolving) {
@@ -231,9 +269,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         }
       }
     }
-    if (flatTemplate == null || extrusionTemplate == null || source == null) {
-      return;
-    }
+    if (templates == null || source == null) return;
 
     final viewport = frame.viewport;
     final zoom = viewport.camera.zoom;
@@ -288,17 +324,21 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       return true;
     });
     final fog = _fogParameters(viewport);
+    final right = Vector3(viewport.rightX, 0, viewport.rightZ);
+    final up = Vector3(viewport.upX, viewport.upY, viewport.upZ);
+    final view = Vector3(viewport.viewX, viewport.viewY, viewport.viewZ);
+    final placed = <PlacedTile>[];
     var animating = false;
     for (final key in draws) {
       final (wrap, mesh, target) = key;
       mesh.lastUsedFrame = _frame;
       var slot = _slots[key];
       if (slot == null) {
-        slot = _acquire(flatTemplate, extrusionTemplate);
+        slot = _acquire(templates);
         _slots[key] = slot;
         _assign(slot, mesh, target);
       }
-      _position(slot, mesh, wrap, viewport);
+      final origin = _position(slot, mesh, wrap, viewport);
 
       final flat = slot.flatMaterial.parameters;
       flat.setFloat('zoom_t', zoom - mesh.styleZoom);
@@ -318,6 +358,61 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         extrusion.setFloat('height_scale', 1 - t * t * t);
         extrusion.setVec4('fog_color', fog.color);
         extrusion.setVec2('fog_range', fog.range);
+      }
+
+      // Labels are shown by the tile that owns them, not by stand-ins for
+      // parts of it, so that no label appears twice.
+      final labels = _hasLabels && target == mesh.id ? mesh.labels : null;
+      if (!identical(slot.labels, labels)) {
+        slot.labels = labels;
+        slot.labelNode
+          ..mesh = labels == null
+              ? null
+              : Mesh(labels.geometry, slot.labelMaterial)
+          ..visible = labels != null;
+        if (labels != null) {
+          slot.labelMaterial.parameters.setTexture(
+            'atlas',
+            labels.texture.gpuTexture,
+            sampler: labels.texture.sampledSampler,
+          );
+        }
+        _placedSetsVersion++;
+      }
+      if (labels != null) {
+        placed.add(PlacedTile(labels, origin.x, origin.z));
+        slot.labelMaterial.parameters
+          ..setFloat('units_per_pixel', viewport.unitsPerPixel)
+          ..setFloat('camera_distance', viewport.distance)
+          ..setVec3('camera_right', right)
+          ..setVec3('camera_up', up)
+          ..setVec3('view_direction', view);
+      } else if (_hasLabels &&
+          target == mesh.id &&
+          mesh.pendingLabels != null &&
+          !_buildingLabels) {
+        _buildLabels(mesh, frame.pixelRatio);
+      }
+    }
+
+    // Collision detection is redone when the view or the set of labels
+    // changed, but not more often than the eye can follow.
+    final cameraState = viewport.camera;
+    if (placed.isNotEmpty &&
+        (_lastPlacedSetsVersion != _placedSetsVersion ||
+            (cameraState != _lastPlacementView &&
+                _clock - _lastPlacement > 0.08))) {
+      _placer.place(placed, viewport);
+      _lastPlacement = _clock;
+      _lastPlacementView = cameraState;
+      _lastPlacedSetsVersion = _placedSetsVersion;
+    } else if (placed.isNotEmpty && cameraState != _lastPlacementView) {
+      animating = true;
+    }
+    final seen = <LabelSet>{};
+    for (final tile in placed) {
+      if (seen.add(tile.labels) && tile.labels.advance(frame.deltaSeconds)) {
+        animating = true;
       }
     }
 
@@ -346,7 +441,11 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   }
 
   /// Starts downloads and mesh builds for [wanted], nearest first.
-  void _schedule(ResolvedTileSource source, List<TileId> wanted, int styleZoom) {
+  void _schedule(
+    ResolvedTileSource source,
+    List<TileId> wanted,
+    int styleZoom,
+  ) {
     for (final id in wanted) {
       final raw = _raw.remove(id);
       if (raw != null) _raw[id] = raw; // Mark as recently used.
@@ -372,7 +471,11 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     }
   }
 
-  Future<void> _fetch(ResolvedTileSource source, TileId id, _RawTile? old) async {
+  Future<void> _fetch(
+    ResolvedTileSource source,
+    TileId id,
+    _RawTile? old,
+  ) async {
     final raw = old ?? _RawTile();
     raw
       ..loading = true
@@ -425,11 +528,12 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
           tile: id,
           styleZoom: styleZoom,
           style: _style,
-          buildLabels: false,
+          buildLabels: _hasLabels,
         ),
       );
       if (!isAttached || _meshes[key] != mesh) return;
       _upload(mesh, data);
+      if (data.labels.isNotEmpty) mesh.pendingLabels = data.labels;
       _markReady(mesh);
     } catch (error, stack) {
       // Shown as an empty tile rather than retried: the same bytes would
@@ -487,6 +591,36 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     }
   }
 
+  Future<void> _buildLabels(_TileMesh mesh, double pixelRatio) async {
+    final candidates = mesh.pendingLabels;
+    if (candidates == null) return;
+    mesh.pendingLabels = null;
+    _buildingLabels = true;
+    final style = _style;
+    try {
+      final atlas = await buildLabelAtlas(
+        candidates,
+        style,
+        mesh.styleZoom,
+        pixelRatio: pixelRatio,
+      );
+      if (atlas == null || !isAttached) return;
+      mesh.labels = LabelSet(atlas);
+    } catch (error, stack) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'scene_map',
+          context: ErrorDescription('while drawing labels of tile ${mesh.id}'),
+        ),
+      );
+    } finally {
+      _buildingLabels = false;
+      if (isAttached) host.requestFrame();
+    }
+  }
+
   void _markReady(_TileMesh mesh) {
     final others = _readyByTile[mesh.id] ??= [];
     mesh
@@ -498,15 +632,21 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     others.add(mesh);
   }
 
-  _Slot _acquire(FmatTemplate flat, FmatTemplate extrusion) {
+  _Slot _acquire(_Templates templates) {
     if (_freeSlots.isNotEmpty) return _freeSlots.removeLast();
-    final slot = _Slot(flat, extrusion);
+    final slot = _Slot(templates);
     // Ground layers of every tile share one plane and are painted in order;
-    // buildings are ordinary depth-tested geometry.
+    // buildings are ordinary depth-tested geometry; labels go on top of
+    // everything.
     slot.flatNode.renderOrder = 0;
+    slot.labelNode
+      ..renderOrder = 10
+      ..frustumCulled = false
+      ..visible = false;
     node
       ..add(slot.flatNode)
-      ..add(slot.extrusionNode);
+      ..add(slot.extrusionNode)
+      ..add(slot.labelNode);
     return slot;
   }
 
@@ -517,6 +657,13 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     slot.extrusionNode
       ..visible = false
       ..mesh = null;
+    slot.labelNode
+      ..visible = false
+      ..mesh = null;
+    if (slot.labels != null) {
+      slot.labels = null;
+      _placedSetsVersion++;
+    }
     _freeSlots.add(slot);
   }
 
@@ -550,25 +697,32 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       ..setVec4('clip', slot.clip);
   }
 
-  void _position(_Slot slot, _TileMesh mesh, int wrap, MapViewport viewport) {
+  /// Moves [slot] to where [mesh]'s tile is relative to the camera, and
+  /// returns that position.
+  Vector3 _position(
+    _Slot slot,
+    _TileMesh mesh,
+    int wrap,
+    MapViewport viewport,
+  ) {
     final n = 1 << mesh.id.z;
-    final x = ((mesh.id.x + 0.5) / n + wrap - viewport.centerX) *
+    final x =
+        ((mesh.id.x + 0.5) / n + wrap - viewport.centerX) *
         WebMercator.worldSize;
-    final z = -((mesh.id.y + 0.5) / n - viewport.centerY) *
-        WebMercator.worldSize;
+    final z =
+        -((mesh.id.y + 0.5) / n - viewport.centerY) * WebMercator.worldSize;
     final position = Vector3(x, 0, z);
     slot.flatNode.position = position;
     slot.extrusionNode.position = position;
+    slot.labelNode.position = position;
+    return position;
   }
 
   ({Vector4 color, Vector2 range}) _fogParameters(MapViewport viewport) {
     final background = linearFromColor(_style.background);
-    final far = viewport.farDistance;
-    // Only a tilted view reaches far enough for the fade to matter.
-    final strength = ((viewport.camera.pitch - 30) / 20).clamp(0.0, 1.0);
     return (
-      color: Vector4(background.x, background.y, background.z, strength),
-      range: Vector2(far * 0.55, far),
+      color: Vector4(background.x, background.y, background.z, 1),
+      range: Vector2(viewport.fadeDistance, viewport.horizonDistance),
     );
   }
 
@@ -588,8 +742,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     }
     final candidates = [
       for (final mesh in _meshes.values)
-        if (mesh.ready && mesh.lastUsedFrame < _frame - 2)
-          mesh,
+        if (mesh.ready && mesh.lastUsedFrame < _frame - 2) mesh,
     ]..sort((a, b) => a.lastUsedFrame.compareTo(b.lastUsedFrame));
     final excess = _meshes.length - _maxMeshes * 3 ~/ 4;
     for (final mesh in candidates.take(excess)) {

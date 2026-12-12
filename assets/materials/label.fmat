@@ -1,0 +1,82 @@
+// Map labels of one tile, cut from a texture atlas of pre-rendered text.
+//
+// Every label is a quad whose four vertices share one anchor position; the
+// vertex shader spreads them out, so text keeps its size in pixels.
+//
+// Vertex streams (see LabelSet):
+//   position  anchor x, y, z in tile-local scene units
+//   normal    corner x, corner y (logical pixels from the anchor), kind
+//             kind 0: faces the screen (places), kind 1: lies on the ground
+//             along a line (streets)
+//   uv        atlas coordinates
+//   tangent   direction of the line (x, z) for kind 1
+//   color     a: the label's current fade
+material {
+  name: "SceneMapLabel",
+  shading_model: unlit,
+  blending: alpha,
+  culling: none,
+  depth_test: always,
+  depth_write: false,
+
+  parameters: [
+    { type: sampler2d, name: atlas, hint: default_transparent },
+    // Scene units covered by one logical pixel at the map center.
+    { type: float, name: units_per_pixel, default: 1.0 },
+    // Distance from the camera to the map center.
+    { type: float, name: camera_distance, default: 1.0 },
+    { type: vec3, name: camera_right, default: [1, 0, 0] },
+    { type: vec3, name: camera_up, default: [0, 0, 1] },
+    { type: vec3, name: view_direction, default: [0, -1, 0] },
+    { type: float, name: opacity, default: 1.0 },
+  ],
+
+  varyings: [
+    { type: vec2, name: atlas_uv },
+  ],
+}
+
+vertex {
+  void Vertex(inout VertexInputs vertex) {
+    vec3 anchor = vertex.world_position;
+    vec2 corner = vertex.normal.xy;
+    if (vertex.normal.z > 0.5) {
+      // On the ground, along the line, never upside down.
+      vec3 along = vec3(vertex.tangent.x, 0.0, vertex.tangent.y);
+      if (dot(along, material_params.camera_right) < 0.0) {
+        along = -along;
+      }
+      vec3 across = vec3(-along.z, 0.0, along.x);
+      vertex.world_position = anchor +
+          (along * corner.x + across * corner.y) * material_params.units_per_pixel;
+    } else {
+      // Facing the screen. Distant labels shrink half as fast as the map
+      // around them, so they stay readable without crowding the horizon.
+      float depth = dot(anchor - vertex.camera_position, material_params.view_direction);
+      float scale = material_params.units_per_pixel *
+          (0.5 * depth / material_params.camera_distance + 0.5);
+      vertex.world_position = anchor +
+          (material_params.camera_right * corner.x +
+           material_params.camera_up * corner.y) * scale;
+    }
+    vertex.world_normal = vec3(0.0, 1.0, 0.0);
+    atlas_uv = vertex.uv;
+  }
+}
+
+fragment {
+  vec3 LabelToLinear(vec3 c) {
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+  }
+
+  void Surface(inout MaterialInputs material) {
+    // The atlas holds premultiplied sRGB.
+    vec4 texel = texture(atlas, atlas_uv);
+    float alpha = texel.a * GetVertexColor().a * material_params.opacity;
+    if (alpha < 0.004) {
+      discard;
+    }
+    material.base_color = vec4(LabelToLinear(texel.rgb / max(texel.a, 0.0001)), alpha);
+    PrepareMaterial(material);
+  }
+}

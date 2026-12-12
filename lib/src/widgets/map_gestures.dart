@@ -209,8 +209,9 @@ class _MapGesturesState extends State<MapGestures> {
             TapGestureRecognizer:
                 GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
                   () => TapGestureRecognizer(debugOwner: this),
-                  (recognizer) => recognizer
-                    ..onTapUp = (details) => onTap(details.localPosition),
+                  (recognizer) =>
+                      recognizer
+                        ..onTapUp = (details) => onTap(details.localPosition),
                 ),
           if (onLongPress != null)
             LongPressGestureRecognizer:
@@ -218,9 +219,10 @@ class _MapGesturesState extends State<MapGestures> {
                   LongPressGestureRecognizer
                 >(
                   () => LongPressGestureRecognizer(debugOwner: this),
-                  (recognizer) => recognizer
-                    ..onLongPressStart = (details) =>
-                        onLongPress(details.localPosition),
+                  (recognizer) =>
+                      recognizer
+                        ..onLongPressStart = (details) =>
+                            onLongPress(details.localPosition),
                 ),
         },
         child: widget.child,

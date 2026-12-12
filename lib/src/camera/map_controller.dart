@@ -164,10 +164,10 @@ class MapController extends ChangeNotifier {
       width = (s) => w0 * math.exp(direction * rho * s);
       along = (s) => 0;
     } else {
-      final b0 = (w1 * w1 - w0 * w0 + rho2 * rho2 * u1 * u1) /
-          (2 * w0 * rho2 * u1);
-      final b1 = (w1 * w1 - w0 * w0 - rho2 * rho2 * u1 * u1) /
-          (2 * w1 * rho2 * u1);
+      final b0 =
+          (w1 * w1 - w0 * w0 + rho2 * rho2 * u1 * u1) / (2 * w0 * rho2 * u1);
+      final b1 =
+          (w1 * w1 - w0 * w0 - rho2 * rho2 * u1 * u1) / (2 * w1 * rho2 * u1);
       final r0 = r(b0);
       final r1 = r(b1);
       length = (r1 - r0) / rho;
@@ -229,7 +229,8 @@ class MapController extends ChangeNotifier {
     zoom = zoom.clamp(_minZoom, math.min(_maxZoom, 18.0));
     // Shift the center so the bounds sit in the middle of the padded area.
     final scale = WebMercator.tileSize * math.pow(2, zoom);
-    final centerX = sw.x + spanX / 2 - (padding.left - padding.right) / 2 / scale;
+    final centerX =
+        sw.x + spanX / 2 - (padding.left - padding.right) / 2 / scale;
     final centerY =
         (sw.y + ne.y) / 2 - (padding.top - padding.bottom) / 2 / scale;
     final target = MapCamera(
@@ -383,7 +384,9 @@ class MapController extends ChangeNotifier {
     if (size != null) {
       // Keep the view inside the square world.
       final half =
-          size.height / 2 * WebMercator.unitsPerPixel(zoom) /
+          size.height /
+          2 *
+          WebMercator.unitsPerPixel(zoom) /
           WebMercator.worldSize;
       y = half >= 0.5 ? 0.5 : y.clamp(half, 1 - half);
     } else {
@@ -445,8 +448,7 @@ class MapController extends ChangeNotifier {
     final animation = _animation;
     if (animation != null) {
       animation.elapsed += dt;
-      final t = (animation.elapsed /
-              (animation.duration.inMicroseconds / 1e6))
+      final t = (animation.elapsed / (animation.duration.inMicroseconds / 1e6))
           .clamp(0.0, 1.0);
       _set(animation.at(t));
       if (t >= 1 && identical(_animation, animation)) {

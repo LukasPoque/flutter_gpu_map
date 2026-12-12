@@ -72,10 +72,14 @@ abstract final class MapStyles {
     String? language,
     bool buildings3d = true,
     String name = 'openmaptiles',
-  }) => _memoized(
-    ('openmaptiles', source, theme, language, buildings3d, name),
-    () => _openMapTiles(source, theme, language, buildings3d, name),
-  );
+  }) => _memoized((
+    'openmaptiles',
+    source,
+    theme,
+    language,
+    buildings3d,
+    name,
+  ), () => _openMapTiles(source, theme, language, buildings3d, name));
 
   // Styles are compared by identity when a map rebuilds, so calling a style
   // function again with the same arguments must return the same object:
@@ -583,10 +587,14 @@ abstract final class MapStyles {
     String? language,
     bool buildings3d = false,
     String name = 'shortbread',
-  }) => _memoized(
-    ('shortbread', source, theme, language, buildings3d, name),
-    () => _shortbread(source, theme, language, buildings3d, name),
-  );
+  }) => _memoized((
+    'shortbread',
+    source,
+    theme,
+    language,
+    buildings3d,
+    name,
+  ), () => _shortbread(source, theme, language, buildings3d, name));
 
   static MapStyle _shortbread(
     VectorTileSource source,

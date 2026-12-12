@@ -26,6 +26,7 @@ class VectorTileLayer extends MapLayer {
   const VectorTileLayer({
     this.style,
     this.httpClient,
+    this.showLabels = true,
     this.maxCachedTiles = 256,
   });
 
@@ -40,6 +41,9 @@ class VectorTileLayer extends MapLayer {
   /// The HTTP client for tile requests, to add caching or authentication.
   /// The layer does not close a client it was given.
   final http.Client? httpClient;
+
+  /// Whether to draw the style's text labels (place and street names).
+  final bool showLabels;
 
   /// How many downloaded tiles to keep in memory.
   final int maxCachedTiles;
