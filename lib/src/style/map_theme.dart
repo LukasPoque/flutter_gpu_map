@@ -320,4 +320,51 @@ class MapTheme {
     roadText: roadText ?? this.roadText,
     textHalo: textHalo ?? this.textHalo,
   );
+
+  List<Color> get _colors => [
+    land,
+    water,
+    wood,
+    grass,
+    park,
+    farmland,
+    sand,
+    ice,
+    wetland,
+    residential,
+    commercial,
+    industrial,
+    cemetery,
+    hospital,
+    school,
+    pitch,
+    aeroway,
+    pedestrian,
+    building,
+    buildingOutline,
+    building3d,
+    motorway,
+    motorwayCasing,
+    major,
+    majorCasing,
+    minor,
+    minorCasing,
+    tunnel,
+    path,
+    rail,
+    boundary,
+    placeText,
+    secondaryText,
+    waterText,
+    roadText,
+    textHalo,
+  ];
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MapTheme && listEquals(other._colors, _colors);
+
+  @override
+  int get hashCode => Object.hashAll(_colors);
 }

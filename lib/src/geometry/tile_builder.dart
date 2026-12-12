@@ -57,7 +57,34 @@ TileMeshData buildTileMesh(TileBuildJob job) {
   final tile = MvtTile.decode(job.bytes);
   final tileSize = WebMercator.tileSizeUnits(job.tile.z);
   final builder = _TileBuilder(job, tile, tileSize);
-  return builder.build();
+  for (var i = 0; i < job.style.layers.length; i++) {
+    builder.buildLayer(i);
+  }
+  return builder.finish();
+}
+
+/// [buildTileMesh] in small steps on the calling isolate, handing control
+/// back to the event loop whenever a step has run for [slice].
+///
+/// For platforms without background isolates (the web): the UI keeps
+/// drawing frames between steps instead of freezing for the whole build.
+Future<TileMeshData> buildTileMeshSliced(
+  TileBuildJob job, {
+  Duration slice = const Duration(milliseconds: 5),
+}) async {
+  await Future<void>.delayed(Duration.zero);
+  final watch = Stopwatch()..start();
+  final tile = MvtTile.decode(job.bytes);
+  final tileSize = WebMercator.tileSizeUnits(job.tile.z);
+  final builder = _TileBuilder(job, tile, tileSize);
+  for (var i = 0; i < job.style.layers.length; i++) {
+    if (watch.elapsed >= slice) {
+      await Future<void>.delayed(Duration.zero);
+      watch.reset();
+    }
+    builder.buildLayer(i);
+  }
+  return builder.finish();
 }
 
 class _TileBuilder {
@@ -103,24 +130,27 @@ class _TileBuilder {
 
   final labels = <LabelCandidate>[];
 
-  TileMeshData build() {
+  /// Builds the style layer at [index].
+  void buildLayer(int index) {
     final layers = job.style.layers;
-    for (var i = 0; i < layers.length; i++) {
-      final layer = layers[i];
-      if (!layer.isVisibleAt(job.styleZoom)) continue;
-      final source = tile.layers[layer.sourceLayer];
-      if (source == null) continue;
-      switch (layer) {
-        case FillStyle():
-          _buildFill(layer, source);
-        case LineStyle():
-          _buildLine(layer, source);
-        case ExtrusionStyle():
-          if (job.buildExtrusions) _buildExtrusion(layer, source);
-        case SymbolStyle():
-          if (job.buildLabels) _buildSymbols(layer, source, i, layers.length);
-      }
+    final layer = layers[index];
+    if (!layer.isVisibleAt(job.styleZoom)) return;
+    final source = tile.layers[layer.sourceLayer];
+    if (source == null) return;
+    switch (layer) {
+      case FillStyle():
+        _buildFill(layer, source);
+      case LineStyle():
+        _buildLine(layer, source);
+      case ExtrusionStyle():
+        if (job.buildExtrusions) _buildExtrusion(layer, source);
+      case SymbolStyle():
+        if (job.buildLabels) _buildSymbols(layer, source, index, layers.length);
     }
+  }
+
+  /// Takes the finished meshes. Call once, after every [buildLayer].
+  TileMeshData finish() {
     return TileMeshData(
       flat: FlatMeshData(
         positions: positions.takeBytes(),

@@ -1,0 +1,371 @@
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_scene/scene.dart';
+import 'package:vector_math/vector_math.dart' show Vector3;
+
+import '../camera/map_camera.dart';
+import '../camera/map_controller.dart';
+import '../camera/map_viewport.dart';
+import '../geo/lat_lng.dart';
+import '../layers/map_layer.dart';
+import '../layers/vector_tile_layer.dart';
+import 'map_gestures.dart';
+
+/// An interactive map rendered with `flutter_scene`.
+///
+/// With no arguments it shows OpenStreetMap vector tiles of the whole world:
+///
+/// ```dart
+/// const SceneMap()
+/// ```
+///
+/// Usually you say where to look and what to draw:
+///
+/// ```dart
+/// SceneMap(
+///   initialCamera: const MapCamera(
+///     center: LatLng(52.52, 13.405),
+///     zoom: 15,
+///     pitch: 50,
+///   ),
+///   layers: const [VectorTileLayer()],
+/// )
+/// ```
+///
+/// The map fills the space it is given. Move it from code with a
+/// [MapController].
+class SceneMap extends StatefulWidget {
+  /// Creates a map.
+  const SceneMap({
+    super.key,
+    this.initialCamera,
+    this.controller,
+    this.layers = const [VectorTileLayer()],
+    this.interactive = true,
+    this.minZoom = 0,
+    this.maxZoom = 22,
+    this.maxPitch = 60,
+    this.backgroundColor,
+    this.showAttribution = true,
+    this.onTap,
+    this.onLongPress,
+    this.onCameraChanged,
+    this.children = const [],
+  });
+
+  /// Where the map looks when it first appears. Later changes are ignored;
+  /// move a live map through its [controller].
+  ///
+  /// When null, the map starts at the [controller]'s camera (the whole world
+  /// for a new controller).
+  final MapCamera? initialCamera;
+
+  /// Moves the map from code and reports its camera. Optional: without one
+  /// the map manages its own.
+  final MapController? controller;
+
+  /// What to draw, bottom layer first.
+  final List<MapLayer> layers;
+
+  /// Whether the user can pan, zoom, rotate and tilt the map.
+  final bool interactive;
+
+  /// The lowest zoom level the camera can reach.
+  final double minZoom;
+
+  /// The highest zoom level the camera can reach.
+  final double maxZoom;
+
+  /// The steepest tilt the camera can reach, in degrees from straight down.
+  final double maxPitch;
+
+  /// The color behind the map content. Defaults to the background of the
+  /// first layer that has one (the land color of a vector style).
+  final Color? backgroundColor;
+
+  /// Whether to show the data credits of the layers in the bottom right
+  /// corner. Most tile providers, OpenStreetMap included, require them:
+  /// when you turn this off, show the credits elsewhere in your app.
+  final bool showAttribution;
+
+  /// Called when the map is tapped, with the tapped location. Null when the
+  /// tap was above the horizon.
+  final ValueChanged<LatLng?>? onTap;
+
+  /// Called when the map is long-pressed, with the pressed location.
+  final ValueChanged<LatLng?>? onLongPress;
+
+  /// Called whenever the camera moves, by gesture, animation or controller.
+  final ValueChanged<MapCamera>? onCameraChanged;
+
+  /// Widgets drawn over the map, such as buttons or a search field. They
+  /// are laid out in a [Stack] that fills the map.
+  final List<Widget> children;
+
+  @override
+  State<SceneMap> createState() => _SceneMapState();
+}
+
+class _SceneMapState extends State<SceneMap> implements MapLayerHost {
+  final Scene _scene = Scene();
+  final List<MapLayerRenderer> _renderers = [];
+  final List<Node> _inScene = [];
+  MapController? _ownController;
+  PerspectiveCamera _sceneCamera = PerspectiveCamera();
+  Size _size = Size.zero;
+  double _pixelRatio = 1;
+
+  // The map draws only while something changes.
+  bool _active = true;
+  bool _frameRequested = true;
+  int _idleFrames = 0;
+
+  MapController get _controller => widget.controller ?? _ownController!;
+
+  @override
+  Scene get scene => _scene;
+
+  @override
+  void initState() {
+    super.initState();
+    // Map colors are authored in sRGB and must come out unchanged.
+    _scene.toneMapping = ToneMappingMode.linear;
+    if (widget.controller == null) _ownController = MapController();
+    final initial = widget.initialCamera;
+    if (initial != null) _controller.jumpTo(initial);
+    _controller.addListener(_onCameraChanged);
+    _syncLayers();
+  }
+
+  @override
+  void didUpdateWidget(SceneMap oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      final previous = oldWidget.controller ?? _ownController!;
+      previous.removeListener(_onCameraChanged);
+      if (widget.controller == null) {
+        _ownController = MapController(camera: previous.camera);
+      } else {
+        _ownController?.dispose();
+        _ownController = null;
+      }
+      _controller.addListener(_onCameraChanged);
+    }
+    _syncLayers();
+    requestFrame();
+  }
+
+  /// Matches renderers to the widget's layers, keeping a renderer when the
+  /// layer at its position is still of the same kind.
+  void _syncLayers() {
+    final layers = widget.layers;
+    for (var i = 0; i < layers.length; i++) {
+      final layer = layers[i];
+      if (i < _renderers.length && _renderers[i].canUpdate(layer)) {
+        if (!identical(_renderers[i].layer, layer)) {
+          _renderers[i].updateLayer(layer);
+        }
+        continue;
+      }
+      final renderer = layer.createRenderer();
+      if (i < _renderers.length) {
+        _remove(_renderers[i]);
+        _renderers[i] = renderer;
+      } else {
+        _renderers.add(renderer);
+      }
+      renderer.attach(this);
+    }
+    while (_renderers.length > layers.length) {
+      _remove(_renderers.removeLast());
+    }
+    // Scene order follows layer order.
+    _inScene.forEach(_scene.remove);
+    _inScene
+      ..clear()
+      ..addAll(_renderers.map((r) => r.node));
+    _inScene.forEach(_scene.add);
+  }
+
+  void _remove(MapLayerRenderer renderer) {
+    if (_inScene.remove(renderer.node)) _scene.remove(renderer.node);
+    renderer.dispose();
+  }
+
+  void _onCameraChanged() {
+    requestFrame();
+    widget.onCameraChanged?.call(_controller.camera);
+  }
+
+  @override
+  void requestFrame() {
+    _frameRequested = true;
+    if (_active || !mounted) return;
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      // In the middle of build, layout or paint: wake up afterwards.
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_active) setState(() => _active = true);
+      });
+    } else {
+      setState(() => _active = true);
+    }
+  }
+
+  @override
+  void layerMetadataChanged() {
+    if (!mounted) return;
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+    } else {
+      setState(() {});
+    }
+  }
+
+  void _onTick(Duration elapsed, double deltaSeconds) {
+    if (_size.isEmpty) return;
+    _frameRequested = false;
+    _controller.tick(deltaSeconds);
+
+    final viewport = MapViewport(_controller.camera, _size);
+    _sceneCamera = PerspectiveCamera(
+      fovRadiansY: MapViewport.fieldOfView,
+      position: Vector3(viewport.eyeX, viewport.eyeY, viewport.eyeZ),
+      target: Vector3.zero(),
+      up: Vector3(viewport.upX, viewport.upY, viewport.upZ),
+      fovNear: viewport.distance * 0.02,
+      fovFar: viewport.farDistance * 1.5,
+    );
+    final frame = MapFrame(
+      viewport: viewport,
+      deltaSeconds: deltaSeconds,
+      pixelRatio: _pixelRatio,
+    );
+    for (final renderer in _renderers) {
+      renderer.frame(frame);
+    }
+
+    if (_frameRequested || _controller.isAnimating) {
+      _idleFrames = 0;
+    } else if (++_idleFrames > 3) {
+      setState(() => _active = false);
+    }
+  }
+
+  Color get _background {
+    final explicit = widget.backgroundColor;
+    if (explicit != null) return explicit;
+    for (final renderer in _renderers) {
+      final color = renderer.background;
+      if (color != null) return color;
+    }
+    return const Color(0xFFF2EFE9);
+  }
+
+  LatLng? _locate(Offset point) => _controller.screenToLatLng(point);
+
+  @override
+  Widget build(BuildContext context) {
+    _pixelRatio = MediaQuery.devicePixelRatioOf(context);
+    final onTap = widget.onTap;
+    final onLongPress = widget.onLongPress;
+    final attributions = <String>{
+      for (final renderer in _renderers) ?renderer.attribution,
+    };
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final size = constraints.biggest;
+        if (size != _size) {
+          _size = size;
+          _idleFrames = 0;
+          _active = true;
+        }
+        if (!size.isEmpty) {
+          _controller.attach(
+            size,
+            minZoom: widget.minZoom,
+            maxZoom: widget.maxZoom,
+            maxPitch: widget.maxPitch,
+          );
+        }
+        return ClipRect(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              ColoredBox(color: _background),
+              MapGestures(
+                controller: _controller,
+                enabled: widget.interactive,
+                onTap: onTap == null ? null : (p) => onTap(_locate(p)),
+                onLongPress: onLongPress == null
+                    ? null
+                    : (p) => onLongPress(_locate(p)),
+                child: SceneView(
+                  _scene,
+                  cameraBuilder: (_) => _sceneCamera,
+                  onTick: _onTick,
+                  autoTick: _active,
+                  // Hold the view back until the engine's shaders are loaded.
+                  loadingBuilder: (_, _) => const SizedBox.expand(),
+                ),
+              ),
+              ...widget.children,
+              if (widget.showAttribution && attributions.isNotEmpty)
+                Positioned(
+                  right: 0,
+                  bottom: 0,
+                  child: _Attribution(attributions.join(' · ')),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_onCameraChanged);
+    _renderers.forEach(_remove);
+    _renderers.clear();
+    _ownController?.dispose();
+    _scene.dispose();
+    super.dispose();
+  }
+}
+
+class _Attribution extends StatelessWidget {
+  const _Attribution(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: DecoratedBox(
+        decoration: const BoxDecoration(
+          color: Color(0xB3FFFFFF),
+          borderRadius: BorderRadius.only(topLeft: Radius.circular(4)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          child: Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 10,
+              height: 1.2,
+              color: Color(0xDD000000),
+              decoration: TextDecoration.none,
+              fontWeight: FontWeight.normal,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

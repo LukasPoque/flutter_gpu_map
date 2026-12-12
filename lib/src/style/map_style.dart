@@ -58,13 +58,4 @@ class MapStyle {
     background: background ?? this.background,
     layers: layers ?? this.layers,
   );
-
-  /// A copy of this style without its [ExtrusionStyle] layers, for a flat 2D
-  /// map.
-  MapStyle get flat => copyWith(
-    layers: [
-      for (final layer in layers)
-        if (layer is! ExtrusionStyle) layer,
-    ],
-  );
 }

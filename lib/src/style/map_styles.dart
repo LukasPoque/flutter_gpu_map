@@ -72,7 +72,32 @@ abstract final class MapStyles {
     String? language,
     bool buildings3d = true,
     String name = 'openmaptiles',
-  }) {
+  }) => _memoized(
+    ('openmaptiles', source, theme, language, buildings3d, name),
+    () => _openMapTiles(source, theme, language, buildings3d, name),
+  );
+
+  // Styles are compared by identity when a map rebuilds, so calling a style
+  // function again with the same arguments must return the same object:
+  // otherwise `VectorTileLayer(style: MapStyles.openFreeMap())` in a build
+  // method would re-mesh every tile on each rebuild.
+  static final _cache = <Object, MapStyle>{};
+
+  static MapStyle _memoized(Object key, MapStyle Function() build) {
+    final cached = _cache.remove(key);
+    final style = cached ?? build();
+    _cache[key] = style;
+    if (_cache.length > 8) _cache.remove(_cache.keys.first);
+    return style;
+  }
+
+  static MapStyle _openMapTiles(
+    VectorTileSource source,
+    MapTheme theme,
+    String? language,
+    bool buildings3d,
+    String name,
+  ) {
     final t = theme;
     final names = [
       if (language != null) 'name:$language',
@@ -558,7 +583,18 @@ abstract final class MapStyles {
     String? language,
     bool buildings3d = false,
     String name = 'shortbread',
-  }) {
+  }) => _memoized(
+    ('shortbread', source, theme, language, buildings3d, name),
+    () => _shortbread(source, theme, language, buildings3d, name),
+  );
+
+  static MapStyle _shortbread(
+    VectorTileSource source,
+    MapTheme theme,
+    String? language,
+    bool buildings3d,
+    String name,
+  ) {
     final t = theme;
     final names = [
       if (language == 'en') 'name_en',

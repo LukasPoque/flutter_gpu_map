@@ -1,5 +1,29 @@
-/// A Calculator.
-class Calculator {
-  /// Returns [value] plus 1.
-  int addOne(int value) => value + 1;
-}
+/// A map widget for Flutter that draws everything with the `flutter_scene`
+/// 3D engine: OpenStreetMap vector maps, 2.5D maps with extruded buildings,
+/// and OGC 3D Tiles.
+///
+/// ```dart
+/// import 'package:scene_map/scene_map.dart';
+///
+/// SceneMap(
+///   initialCamera: const MapCamera(center: LatLng(52.52, 13.405), zoom: 14),
+/// )
+/// ```
+library;
+
+export 'src/camera/map_camera.dart';
+export 'src/camera/map_controller.dart';
+export 'src/camera/map_viewport.dart' show MapViewport;
+export 'src/geo/lat_lng.dart';
+export 'src/geo/tile_id.dart';
+export 'src/geo/web_mercator.dart';
+export 'src/layers/map_layer.dart';
+export 'src/layers/vector_tile_layer.dart';
+export 'src/style/filter.dart';
+export 'src/style/map_style.dart';
+export 'src/style/map_styles.dart';
+export 'src/style/map_theme.dart';
+export 'src/style/style_layer.dart';
+export 'src/style/zoom_value.dart';
+export 'src/tiles/tile_source.dart';
+export 'src/widgets/scene_map.dart';

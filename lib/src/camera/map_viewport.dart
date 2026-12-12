@@ -1,0 +1,300 @@
+import 'dart:math' as math;
+import 'dart:ui' show Offset, Size;
+
+import '../geo/lat_lng.dart';
+import '../geo/tile_id.dart';
+import '../geo/web_mercator.dart';
+import 'map_camera.dart';
+
+/// A tile to draw, possibly in a repeated copy of the world.
+class CoveredTile {
+  /// Creates a covered tile.
+  const CoveredTile(this.id, this.wrap, this.distance);
+
+  /// The tile's address inside the world.
+  final TileId id;
+
+  /// Which copy of the world the tile is drawn in: 0 is the one the camera
+  /// center lies in, -1 the copy to its west, 1 the copy to its east.
+  final int wrap;
+
+  /// Distance from the camera to the tile in scene units, for prioritizing.
+  final double distance;
+
+  @override
+  bool operator ==(Object other) =>
+      other is CoveredTile && other.id == id && other.wrap == wrap;
+
+  @override
+  int get hashCode => Object.hash(id, wrap);
+
+  @override
+  String toString() => wrap == 0 ? '$id' : '$id@$wrap';
+}
+
+/// The geometry of one camera pose over one widget size: converts between
+/// screen, map and scene coordinates and decides which tiles are in view.
+///
+/// **Scene space** is what the renderer draws in: Mercator meters relative to
+/// the camera's center point, `+x` east, `+y` up, `+z` north. Keeping the
+/// center at the origin keeps coordinates small enough for 32-bit floats at
+/// any zoom.
+class MapViewport {
+  /// Creates the viewport of [camera] over a widget of [size] logical pixels.
+  MapViewport(this.camera, this.size) {
+    final c = WebMercator.project(camera.center.wrapped);
+    centerX = c.x;
+    centerY = c.y;
+    unitsPerPixel = WebMercator.unitsPerPixel(camera.zoom);
+    final height = math.max(size.height, 1.0);
+    // Distance at which one scene unit at the center spans 1/unitsPerPixel
+    // logical pixels.
+    _distancePixels = height / 2 / math.tan(fieldOfView / 2);
+    distance = _distancePixels * unitsPerPixel;
+
+    final b = camera.bearing * math.pi / 180;
+    final p = camera.pitch.clamp(0.0, 89.0) * math.pi / 180;
+    final sinB = math.sin(b), cosB = math.cos(b);
+    final sinP = math.sin(p), cosP = math.cos(p);
+    // Ground-plane forward (the bearing direction) and right.
+    _fx = sinB;
+    _fz = cosB;
+    rightX = cosB;
+    rightZ = -sinB;
+    eyeX = -_fx * distance * sinP;
+    eyeY = distance * cosP;
+    eyeZ = -_fz * distance * sinP;
+    viewX = _fx * sinP;
+    viewY = -cosP;
+    viewZ = _fz * sinP;
+    upX = _fx * cosP;
+    upY = sinP;
+    upZ = _fz * cosP;
+  }
+
+  /// The vertical field of view in radians (about 36.9°, as in MapLibre).
+  static const double fieldOfView = 0.6435011087932844;
+
+  /// The camera pose.
+  final MapCamera camera;
+
+  /// The widget size in logical pixels.
+  final Size size;
+
+  /// The camera center in normalized Mercator.
+  late final double centerX, centerY;
+
+  /// Scene units per logical pixel at the center of the view.
+  late final double unitsPerPixel;
+
+  /// Distance from the eye to the center point, in scene units.
+  late final double distance;
+  late final double _distancePixels;
+  late final double _fx, _fz;
+
+  /// The eye position in scene space.
+  late final double eyeX, eyeY, eyeZ;
+
+  /// The unit view direction in scene space.
+  late final double viewX, viewY, viewZ;
+
+  /// The camera's unit up vector in scene space.
+  late final double upX, upY, upZ;
+
+  /// The camera's unit right vector in scene space (always horizontal).
+  late final double rightX, rightZ;
+
+  /// How far the ground stays visible, in scene units from the eye. Beyond
+  /// this the map fades into the horizon.
+  double get farDistance {
+    final p = camera.pitch.clamp(0.0, 89.0) * math.pi / 180;
+    final topAngle = math.min(p + fieldOfView / 2, 86.0 * math.pi / 180);
+    final toTop = eyeY / math.cos(topAngle);
+    return math.min(toTop, distance * 14) * 1.05 + distance * 0.1;
+  }
+
+  /// The scene-space ground position under screen point [point], or null if
+  /// the point is above the horizon.
+  ({double x, double z})? screenToScene(Offset point) {
+    final xc = (point.dx - size.width / 2) / _distancePixels;
+    final yc = -(point.dy - size.height / 2) / _distancePixels;
+    final dx = viewX + rightX * xc + upX * yc;
+    final dy = viewY + upY * yc;
+    final dz = viewZ + rightZ * xc + upZ * yc;
+    if (dy >= -1e-6) return null;
+    final t = -eyeY / dy;
+    return (x: eyeX + dx * t, z: eyeZ + dz * t);
+  }
+
+  /// The screen position of scene point ([x], [y], [z]), or null if it is
+  /// behind the camera.
+  Offset? sceneToScreen(double x, double y, double z) {
+    final vx = x - eyeX, vy = y - eyeY, vz = z - eyeZ;
+    final depth = vx * viewX + vy * viewY + vz * viewZ;
+    if (depth <= 1e-9) return null;
+    final xc = (vx * rightX + vz * rightZ) / depth;
+    final yc = (vx * upX + vy * upY + vz * upZ) / depth;
+    return Offset(
+      size.width / 2 + xc * _distancePixels,
+      size.height / 2 - yc * _distancePixels,
+    );
+  }
+
+  /// The geographic coordinate under screen point [point], or null if the
+  /// point is above the horizon.
+  LatLng? screenToLatLng(Offset point) {
+    final s = screenToScene(point);
+    if (s == null) return null;
+    return WebMercator.unproject(
+      centerX + s.x / WebMercator.worldSize,
+      centerY - s.z / WebMercator.worldSize,
+    );
+  }
+
+  /// Scene-space ground position of [latLng], in the copy of the world
+  /// nearest to the camera center.
+  ({double x, double z}) latLngToScene(LatLng latLng) {
+    final p = WebMercator.project(latLng.wrapped);
+    var dx = p.x - centerX;
+    if (dx > 0.5) dx -= 1;
+    if (dx < -0.5) dx += 1;
+    return (
+      x: dx * WebMercator.worldSize,
+      z: -(p.y - centerY) * WebMercator.worldSize,
+    );
+  }
+
+  /// The screen position of [latLng] at [altitude] meters above the ground,
+  /// or null if it is behind the camera.
+  Offset? latLngToScreen(LatLng latLng, {double altitude = 0}) {
+    final s = latLngToScene(latLng);
+    final y = altitude / WebMercator.metersPerUnit(latLng.latitude);
+    return sceneToScreen(s.x, y, s.z);
+  }
+
+  /// The geographic bounds of the visible ground (the horizon is cut off at
+  /// [farDistance]).
+  LatLngBounds get visibleBounds {
+    final corners = [
+      Offset.zero,
+      Offset(size.width, 0),
+      Offset(size.width, size.height),
+      Offset(0, size.height),
+    ];
+    final points = <LatLng>[];
+    for (final corner in corners) {
+      var s = screenToScene(corner);
+      if (s == null || _groundDistance(s.x, s.z) > farDistance) {
+        // Above the horizon or beyond the fade: clamp along the same ray
+        // direction on the ground.
+        final xc = (corner.dx - size.width / 2) / _distancePixels;
+        final dirX = _fx + rightX * xc, dirZ = _fz + rightZ * xc;
+        final length = math.sqrt(dirX * dirX + dirZ * dirZ);
+        s = (
+          x: eyeX + dirX / length * farDistance,
+          z: eyeZ + dirZ / length * farDistance,
+        );
+      }
+      points.add(
+        WebMercator.unproject(
+          centerX + s.x / WebMercator.worldSize,
+          (centerY - s.z / WebMercator.worldSize).clamp(0.0, 1.0),
+        ),
+      );
+    }
+    return LatLngBounds.fromPoints(points);
+  }
+
+  double _groundDistance(double x, double z) {
+    final dx = x - eyeX, dz = z - eyeZ;
+    return math.sqrt(dx * dx + dz * dz + eyeY * eyeY);
+  }
+
+  /// Whether a ground rectangle (scene units) with the given [height] can
+  /// be seen.
+  bool _isVisible(
+    double minX,
+    double minZ,
+    double maxX,
+    double maxZ,
+    double height,
+  ) {
+    final a = size.width / 2 / _distancePixels;
+    final b = size.height / 2 / _distancePixels;
+    var behind = 0, left = 0, right = 0, above = 0, below = 0;
+    for (var i = 0; i < 8; i++) {
+      final x = (i & 1) == 0 ? minX : maxX;
+      final z = (i & 2) == 0 ? minZ : maxZ;
+      final y = (i & 4) == 0 ? 0.0 : height;
+      final vx = x - eyeX, vy = y - eyeY, vz = z - eyeZ;
+      final depth = vx * viewX + vy * viewY + vz * viewZ;
+      final xc = vx * rightX + vz * rightZ;
+      final yc = vx * upX + vy * upY + vz * upZ;
+      if (depth <= 0) behind++;
+      if (xc < -a * depth) left++;
+      if (xc > a * depth) right++;
+      if (yc > b * depth) above++;
+      if (yc < -b * depth) below++;
+    }
+    return behind < 8 && left < 8 && right < 8 && above < 8 && below < 8;
+  }
+
+  /// The tiles needed to draw this view from a source with tiles between
+  /// [minZoom] and [maxZoom], nearest first.
+  ///
+  /// Tiles far from the camera in a tilted view come from lower zoom levels,
+  /// since they cover fewer pixels. [maxTiles] bounds the result.
+  List<CoveredTile> coverTiles({
+    required int minZoom,
+    required int maxZoom,
+    int maxTiles = 96,
+    double featureHeight = 0,
+  }) {
+    final idealZoom = camera.zoom.floor().clamp(minZoom, maxZoom);
+    final result = <CoveredTile>[];
+    final far = farDistance;
+    final worldSize = WebMercator.worldSize;
+
+    void visit(int z, int x, int y, int wrap) {
+      final n = 1 << z;
+      final span = worldSize / n;
+      final minX = ((x / n) + wrap - centerX) * worldSize;
+      final maxZ = -((y / n) - centerY) * worldSize;
+      final maxX = minX + span;
+      final minZ = maxZ - span;
+      if (!_isVisible(minX, minZ, maxX, maxZ, featureHeight)) return;
+
+      // Closest ground point of the tile to the eye.
+      final cx = eyeX.clamp(minX, maxX);
+      final cz = eyeZ.clamp(minZ, maxZ);
+      final dist = _groundDistance(cx, cz);
+      if (dist > far) return;
+
+      // A tile this far away shows log2(dist / distance) fewer zoom levels of
+      // detail. Half a level of slack keeps the whole view at one zoom while
+      // looking straight down.
+      final falloff = math.max(0.0, math.log(dist / distance) / math.ln2 - 0.6);
+      final wanted = (camera.zoom - falloff).floor().clamp(minZoom, idealZoom);
+      if (z >= wanted) {
+        result.add(CoveredTile(TileId(z, x, y), wrap, dist));
+        return;
+      }
+      visit(z + 1, x * 2, y * 2, wrap);
+      visit(z + 1, x * 2 + 1, y * 2, wrap);
+      visit(z + 1, x * 2, y * 2 + 1, wrap);
+      visit(z + 1, x * 2 + 1, y * 2 + 1, wrap);
+    }
+
+    // World copies that can be in view: enough to span the visible ground.
+    final reach = far / worldSize;
+    final firstWrap = (centerX - reach).floor();
+    final lastWrap = (centerX + reach).floor();
+    for (var wrap = firstWrap; wrap <= lastWrap; wrap++) {
+      if (wrap < -3 || wrap > 3) continue;
+      visit(0, 0, 0, wrap);
+    }
+    result.sort((a, b) => a.distance.compareTo(b.distance));
+    if (result.length > maxTiles) result.length = maxTiles;
+    return result;
+  }
+}

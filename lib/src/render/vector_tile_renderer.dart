@@ -1,0 +1,622 @@
+import 'dart:async';
+import 'dart:ui' show Color;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_scene/scene.dart';
+import 'package:vector_math/vector_math.dart';
+
+import '../camera/map_viewport.dart';
+import '../geo/tile_id.dart';
+import '../geo/web_mercator.dart';
+import '../geometry/tile_builder.dart';
+import '../geometry/tile_mesh.dart';
+import '../layers/map_layer.dart';
+import '../layers/vector_tile_layer.dart';
+import '../style/map_style.dart';
+import '../style/style_layer.dart';
+import '../tiles/tile_fetcher.dart';
+import 'color_space.dart';
+import 'fmat_template.dart';
+import 'mesh_worker.dart';
+
+/// The state of one tile's download.
+class _RawTile {
+  /// The tile bytes; null while loading, after a failure, or when the server
+  /// has no data for the tile.
+  Uint8List? bytes;
+  bool loading = true;
+  bool failed = false;
+  int failures = 0;
+
+  /// When a failed download may be tried again (frame clock, seconds).
+  double retryAt = 0;
+
+  bool get isReady => !loading && !failed;
+}
+
+/// The meshes of one tile for one style zoom, on the GPU.
+class _TileMesh {
+  _TileMesh(this.id, this.styleZoom, this.generation);
+
+  final TileId id;
+  final int styleZoom;
+
+  /// The style generation the mesh was built for.
+  final int generation;
+
+  bool ready = false;
+  bool failed = false;
+  MeshGeometry? flat;
+  MeshGeometry? extrusion;
+  double tileSize = 1;
+  int lastUsedFrame = 0;
+
+  /// 0..1: how far the buildings have risen out of the ground.
+  double rise = 0;
+  int lastRiseFrame = -1;
+}
+
+/// One draw of a [_TileMesh]: a node per mesh part with its own materials.
+class _Slot {
+  _Slot(FmatTemplate flatTemplate, FmatTemplate extrusionTemplate)
+    : flatMaterial = flatTemplate.create(),
+      extrusionMaterial = extrusionTemplate.create();
+
+  final Node flatNode = Node(name: 'tile');
+  final Node extrusionNode = Node(name: 'tile buildings');
+  final PreprocessedMaterial flatMaterial;
+  final PreprocessedMaterial extrusionMaterial;
+  final Vector4 clip = Vector4(0, 0, 1, 1);
+}
+
+typedef _SlotKey = (int wrap, _TileMesh mesh, TileId target);
+typedef _MeshKey = (TileId id, int styleZoom, int generation);
+
+/// Draws a [VectorTileLayer]: decides which tiles the camera needs, loads
+/// and meshes them, and keeps one scene node per visible tile.
+class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
+  /// Creates the renderer of [layer].
+  VectorTileRenderer(super.layer) : _style = layer.effectiveStyle {
+    _fetcher = TileFetcher(client: layer.httpClient);
+    node.name = 'vector tiles';
+  }
+
+  static const int _maxConcurrentFetches = 8;
+  static final int _maxConcurrentBuilds = kIsWeb ? 1 : 3;
+  static const int _maxMeshes = 160;
+  static const int _maxOverzoom = 22;
+
+  late TileFetcher _fetcher;
+  MapStyle _style;
+  int _generation = 0;
+
+  ResolvedTileSource? _source;
+  bool _resolving = false;
+  double _resolveRetryAt = 0;
+  int _resolveFailures = 0;
+
+  FmatTemplate? _flatTemplate;
+  FmatTemplate? _extrusionTemplate;
+  bool _loadingMaterials = false;
+
+  // Downloaded tiles, least recently used first.
+  final _raw = <TileId, _RawTile>{};
+  final _meshes = <_MeshKey, _TileMesh>{};
+  // Ready meshes by tile, for finding stand-ins.
+  final _readyByTile = <TileId, List<_TileMesh>>{};
+  final _slots = <_SlotKey, _Slot>{};
+  final _freeSlots = <_Slot>[];
+
+  int _activeFetches = 0;
+  int _activeBuilds = 0;
+  int _frame = 0;
+  double _clock = 0;
+  bool _hasExtrusions = false;
+
+  @override
+  String? get attribution => _source?.attribution ?? _style.source.attribution;
+
+  @override
+  Color? get background => _style.background;
+
+  /// The number of tiles drawn in the last frame.
+  @visibleForTesting
+  int get debugVisibleTiles => _slots.length;
+
+  @override
+  void attach(MapLayerHost host) {
+    super.attach(host);
+    _hasExtrusions = _style.layers.any((l) => l is ExtrusionStyle);
+    _loadMaterials();
+    _resolveSource();
+  }
+
+  @override
+  void didUpdateLayer(VectorTileLayer oldLayer) {
+    if (!identical(oldLayer.httpClient, layer.httpClient)) {
+      _fetcher.close();
+      _fetcher = TileFetcher(client: layer.httpClient);
+    }
+    final style = layer.effectiveStyle;
+    if (identical(style, _style)) return;
+    final sourceChanged = style.source != _style.source;
+    _style = style;
+    _hasExtrusions = style.layers.any((l) => l is ExtrusionStyle);
+    // Meshes of the previous style stay as stand-ins until the new ones are
+    // built; they are told apart by generation.
+    _generation++;
+    if (sourceChanged) {
+      _raw.clear();
+      _source = null;
+      _resolveFailures = 0;
+      _resolveRetryAt = 0;
+      // Old tiles show different data; do not keep them on screen.
+      _dropAllMeshes();
+      _resolveSource();
+    }
+    host
+      ..layerMetadataChanged()
+      ..requestFrame();
+  }
+
+  Future<void> _loadMaterials() async {
+    if (_loadingMaterials) return;
+    _loadingMaterials = true;
+    try {
+      final templates = await Future.wait([
+        FmatTemplate.load('flat'),
+        FmatTemplate.load('extrusion'),
+      ]);
+      if (!isAttached) return;
+      _flatTemplate = templates[0];
+      _extrusionTemplate = templates[1];
+      host.requestFrame();
+    } catch (error, stack) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'scene_map',
+          context: ErrorDescription('while loading the map materials'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _resolveSource() async {
+    if (_resolving || !isAttached) return;
+    _resolving = true;
+    final generation = _generation;
+    final requested = _style.source;
+    try {
+      final resolved = await _fetcher.resolve(requested);
+      if (!isAttached) return;
+      if (requested != _style.source) return;
+      _source = resolved;
+      _resolveFailures = 0;
+      host
+        ..layerMetadataChanged()
+        ..requestFrame();
+    } catch (error) {
+      if (!isAttached || generation != _generation) return;
+      _resolveFailures++;
+      _resolveRetryAt = _clock + _backoff(_resolveFailures);
+      debugPrint('scene_map: could not read tile source: $error');
+      host.requestFrame();
+    } finally {
+      _resolving = false;
+      // The source may have changed while the request was in flight.
+      if (isAttached && _source == null && requested != _style.source) {
+        unawaited(_resolveSource());
+      }
+    }
+  }
+
+  static double _backoff(int failures) =>
+      (1 << (failures - 1).clamp(0, 5)).toDouble();
+
+  @override
+  void frame(MapFrame frame) {
+    _frame++;
+    _clock += frame.deltaSeconds;
+    final flatTemplate = _flatTemplate;
+    final extrusionTemplate = _extrusionTemplate;
+    final source = _source;
+    if (source == null) {
+      if (!_resolving) {
+        if (_clock >= _resolveRetryAt) {
+          _resolveSource();
+        } else {
+          host.requestFrame();
+        }
+      }
+    }
+    if (flatTemplate == null || extrusionTemplate == null || source == null) {
+      return;
+    }
+
+    final viewport = frame.viewport;
+    final zoom = viewport.camera.zoom;
+    final styleZoom = zoom.floor().clamp(0, _maxOverzoom);
+    final cover = viewport.coverTiles(
+      minZoom: source.minZoom,
+      maxZoom: source.maxZoom,
+      featureHeight: _hasExtrusions ? 400 : 0,
+    );
+
+    // Decide what to draw for every tile of the cover.
+    final draws = <_SlotKey>{};
+    final wanted = <TileId>[];
+    for (final covered in cover) {
+      final id = covered.id;
+      final exact = _meshes[(id, styleZoom, _generation)];
+      if (exact != null && exact.ready) {
+        draws.add((covered.wrap, exact, id));
+        continue;
+      }
+      wanted.add(id);
+      // The same tile styled for another zoom or by the previous style.
+      final other = _standIn(id, styleZoom);
+      if (other != null) {
+        draws.add((covered.wrap, other, id));
+        continue;
+      }
+      // The part of a loaded ancestor that this tile covers.
+      var found = false;
+      for (var z = id.z - 1; z >= source.minZoom && z >= id.z - 8; z--) {
+        final ancestor = _standIn(id.ancestorAt(z), styleZoom);
+        if (ancestor != null) {
+          draws.add((covered.wrap, ancestor, id));
+          found = true;
+          break;
+        }
+      }
+      if (found) continue;
+      // Loaded children, each covering a quarter.
+      for (final child in id.children) {
+        final mesh = _standIn(child, styleZoom);
+        if (mesh != null) draws.add((covered.wrap, mesh, child));
+      }
+    }
+
+    _schedule(source, wanted, styleZoom);
+
+    // Release slots that are no longer drawn, then update the rest.
+    _slots.removeWhere((key, slot) {
+      if (draws.contains(key)) return false;
+      _release(slot);
+      return true;
+    });
+    final fog = _fogParameters(viewport);
+    var animating = false;
+    for (final key in draws) {
+      final (wrap, mesh, target) = key;
+      mesh.lastUsedFrame = _frame;
+      var slot = _slots[key];
+      if (slot == null) {
+        slot = _acquire(flatTemplate, extrusionTemplate);
+        _slots[key] = slot;
+        _assign(slot, mesh, target);
+      }
+      _position(slot, mesh, wrap, viewport);
+
+      final flat = slot.flatMaterial.parameters;
+      flat.setFloat('zoom_t', zoom - mesh.styleZoom);
+      flat.setFloat('units_per_pixel', viewport.unitsPerPixel);
+      flat.setVec4('fog_color', fog.color);
+      flat.setVec2('fog_range', fog.range);
+
+      if (mesh.extrusion != null) {
+        if (mesh.rise < 1 && mesh.lastRiseFrame != _frame) {
+          mesh
+            ..rise = (mesh.rise + frame.deltaSeconds / 0.4).clamp(0.0, 1.0)
+            ..lastRiseFrame = _frame;
+        }
+        if (mesh.rise < 1) animating = true;
+        final t = 1 - mesh.rise;
+        final extrusion = slot.extrusionMaterial.parameters;
+        extrusion.setFloat('height_scale', 1 - t * t * t);
+        extrusion.setVec4('fog_color', fog.color);
+        extrusion.setVec2('fog_range', fog.range);
+      }
+    }
+
+    if (animating || wanted.isNotEmpty) host.requestFrame();
+    if (_frame % 30 == 0) _evict();
+  }
+
+  /// A ready mesh of [id] to show while the wanted one is missing: the
+  /// current style at the nearest zoom if there is one, else the previous
+  /// style.
+  _TileMesh? _standIn(TileId id, int styleZoom) {
+    final list = _readyByTile[id];
+    if (list == null) return null;
+    _TileMesh? best;
+    var bestScore = 1 << 30;
+    for (final mesh in list) {
+      final score =
+          (_generation - mesh.generation) * 100 +
+          (mesh.styleZoom - styleZoom).abs();
+      if (score < bestScore) {
+        bestScore = score;
+        best = mesh;
+      }
+    }
+    return best;
+  }
+
+  /// Starts downloads and mesh builds for [wanted], nearest first.
+  void _schedule(ResolvedTileSource source, List<TileId> wanted, int styleZoom) {
+    for (final id in wanted) {
+      final raw = _raw.remove(id);
+      if (raw != null) _raw[id] = raw; // Mark as recently used.
+      if (raw == null || (raw.failed && _clock >= raw.retryAt)) {
+        if (_activeFetches < _maxConcurrentFetches) {
+          _fetch(source, id, raw);
+        }
+        continue;
+      }
+      if (!raw.isReady) continue;
+      final key = (id, styleZoom, _generation);
+      if (_meshes.containsKey(key)) continue;
+      final bytes = raw.bytes;
+      if (bytes == null) {
+        // Nothing there: an empty mesh that is ready at once.
+        final mesh = _TileMesh(id, styleZoom, _generation)
+          ..tileSize = WebMercator.tileSizeUnits(id.z);
+        _meshes[key] = mesh;
+        _markReady(mesh);
+        continue;
+      }
+      if (_activeBuilds < _maxConcurrentBuilds) _build(key, bytes);
+    }
+  }
+
+  Future<void> _fetch(ResolvedTileSource source, TileId id, _RawTile? old) async {
+    final raw = old ?? _RawTile();
+    raw
+      ..loading = true
+      ..failed = false;
+    _raw[id] = raw;
+    _activeFetches++;
+    final fetcher = _fetcher;
+    try {
+      final bytes = await fetcher.fetch(source, id);
+      raw
+        ..bytes = bytes
+        ..loading = false
+        ..failures = 0;
+    } catch (error) {
+      raw
+        ..loading = false
+        ..failed = true
+        ..failures += 1
+        ..retryAt = _clock + _backoff(raw.failures);
+      if (raw.failures == 1) debugPrint('scene_map: $error');
+    } finally {
+      _activeFetches--;
+      if (isAttached) {
+        _trimRaw();
+        host.requestFrame();
+      }
+    }
+  }
+
+  void _trimRaw() {
+    final max = layer.maxCachedTiles;
+    if (_raw.length <= max) return;
+    final remove = <TileId>[];
+    for (final entry in _raw.entries) {
+      if (_raw.length - remove.length <= max) break;
+      if (!entry.value.loading) remove.add(entry.key);
+    }
+    remove.forEach(_raw.remove);
+  }
+
+  Future<void> _build(_MeshKey key, Uint8List bytes) async {
+    final (id, styleZoom, generation) = key;
+    final mesh = _TileMesh(id, styleZoom, generation);
+    _meshes[key] = mesh;
+    _activeBuilds++;
+    try {
+      final data = await buildTileMeshInBackground(
+        TileBuildJob(
+          bytes: bytes,
+          tile: id,
+          styleZoom: styleZoom,
+          style: _style,
+          buildLabels: false,
+        ),
+      );
+      if (!isAttached || _meshes[key] != mesh) return;
+      _upload(mesh, data);
+      _markReady(mesh);
+    } catch (error, stack) {
+      // Shown as an empty tile rather than retried: the same bytes would
+      // fail the same way.
+      mesh.failed = true;
+      if (isAttached && _meshes[key] == mesh) _markReady(mesh);
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'scene_map',
+          context: ErrorDescription('while building tile $id'),
+        ),
+      );
+    } finally {
+      _activeBuilds--;
+      if (isAttached) host.requestFrame();
+    }
+  }
+
+  void _upload(_TileMesh mesh, TileMeshData data) {
+    mesh.tileSize = data.tileSize;
+    final half = data.tileSize / 2;
+    final flat = data.flat;
+    if (!flat.isEmpty) {
+      mesh.flat = MeshGeometry.fromArrays(
+        positions: flat.positions,
+        normals: flat.extrusions,
+        texCoords: flat.widths,
+        tangents: flat.lineInfo,
+        colors: flat.colors,
+        indices: flat.indices,
+        // Vector tiles carry geometry a little beyond their edge.
+        bounds: Aabb3.minMax(
+          Vector3(-half * 1.2, -1, -half * 1.2),
+          Vector3(half * 1.2, 1, half * 1.2),
+        ),
+        retainCpuData: false,
+      );
+    }
+    final extrusion = data.extrusion;
+    if (!extrusion.isEmpty) {
+      mesh.extrusion = MeshGeometry.fromArrays(
+        positions: extrusion.positions,
+        normals: extrusion.normals,
+        texCoords: extrusion.heights,
+        colors: extrusion.colors,
+        indices: extrusion.indices,
+        bounds: Aabb3.minMax(
+          Vector3(-half * 1.2, 0, -half * 1.2),
+          Vector3(half * 1.2, extrusion.maxHeight + 1, half * 1.2),
+        ),
+        retainCpuData: false,
+      );
+    }
+  }
+
+  void _markReady(_TileMesh mesh) {
+    final others = _readyByTile[mesh.id] ??= [];
+    mesh
+      ..ready = true
+      ..lastUsedFrame = _frame
+      // Buildings rise out of the ground the first time a tile shows them,
+      // not again when the tile is re-styled for another zoom.
+      ..rise = others.any((m) => m.extrusion != null) ? 1 : 0;
+    others.add(mesh);
+  }
+
+  _Slot _acquire(FmatTemplate flat, FmatTemplate extrusion) {
+    if (_freeSlots.isNotEmpty) return _freeSlots.removeLast();
+    final slot = _Slot(flat, extrusion);
+    // Ground layers of every tile share one plane and are painted in order;
+    // buildings are ordinary depth-tested geometry.
+    slot.flatNode.renderOrder = 0;
+    node
+      ..add(slot.flatNode)
+      ..add(slot.extrusionNode);
+    return slot;
+  }
+
+  void _release(_Slot slot) {
+    slot.flatNode
+      ..visible = false
+      ..mesh = null;
+    slot.extrusionNode
+      ..visible = false
+      ..mesh = null;
+    _freeSlots.add(slot);
+  }
+
+  /// Points [slot] at [mesh], showing only the part inside tile [target]
+  /// ([mesh]'s own tile or a descendant of it).
+  void _assign(_Slot slot, _TileMesh mesh, TileId target) {
+    final d = target.z - mesh.id.z;
+    final n = (1 << d).toDouble();
+    final lx = target.x - (mesh.id.x << d);
+    final ly = target.y - (mesh.id.y << d);
+    // Tile space has z growing north, tile rows grow south.
+    slot.clip.setValues(lx / n, 1 - (ly + 1) / n, (lx + 1) / n, 1 - ly / n);
+    final inverseSize = 1 / mesh.tileSize;
+
+    final flat = mesh.flat;
+    slot.flatNode
+      ..mesh = flat == null ? null : Mesh(flat, slot.flatMaterial)
+      ..visible = flat != null;
+    slot.flatMaterial.parameters
+      ..setFloat('inv_tile_size', inverseSize)
+      ..setVec4('clip', slot.clip);
+
+    final extrusion = mesh.extrusion;
+    slot.extrusionNode
+      ..mesh = extrusion == null
+          ? null
+          : Mesh(extrusion, slot.extrusionMaterial)
+      ..visible = extrusion != null;
+    slot.extrusionMaterial.parameters
+      ..setFloat('inv_tile_size', inverseSize)
+      ..setVec4('clip', slot.clip);
+  }
+
+  void _position(_Slot slot, _TileMesh mesh, int wrap, MapViewport viewport) {
+    final n = 1 << mesh.id.z;
+    final x = ((mesh.id.x + 0.5) / n + wrap - viewport.centerX) *
+        WebMercator.worldSize;
+    final z = -((mesh.id.y + 0.5) / n - viewport.centerY) *
+        WebMercator.worldSize;
+    final position = Vector3(x, 0, z);
+    slot.flatNode.position = position;
+    slot.extrusionNode.position = position;
+  }
+
+  ({Vector4 color, Vector2 range}) _fogParameters(MapViewport viewport) {
+    final background = linearFromColor(_style.background);
+    final far = viewport.farDistance;
+    // Only a tilted view reaches far enough for the fade to matter.
+    final strength = ((viewport.camera.pitch - 30) / 20).clamp(0.0, 1.0);
+    return (
+      color: Vector4(background.x, background.y, background.z, strength),
+      range: Vector2(far * 0.55, far),
+    );
+  }
+
+  void _evict() {
+    if (_meshes.length <= _maxMeshes) {
+      // Still drop meshes of styles that are no longer current once their
+      // replacements are on screen.
+      _meshes.removeWhere((key, mesh) {
+        final stale =
+            mesh.ready &&
+            mesh.generation != _generation &&
+            mesh.lastUsedFrame < _frame - 30;
+        if (stale) _forget(mesh);
+        return stale;
+      });
+      return;
+    }
+    final candidates = [
+      for (final mesh in _meshes.values)
+        if (mesh.ready && mesh.lastUsedFrame < _frame - 2)
+          mesh,
+    ]..sort((a, b) => a.lastUsedFrame.compareTo(b.lastUsedFrame));
+    final excess = _meshes.length - _maxMeshes * 3 ~/ 4;
+    for (final mesh in candidates.take(excess)) {
+      _meshes.remove((mesh.id, mesh.styleZoom, mesh.generation));
+      _forget(mesh);
+    }
+  }
+
+  void _forget(_TileMesh mesh) {
+    final list = _readyByTile[mesh.id];
+    if (list == null) return;
+    list.remove(mesh);
+    if (list.isEmpty) _readyByTile.remove(mesh.id);
+  }
+
+  void _dropAllMeshes() {
+    _slots.values.forEach(_release);
+    _slots.clear();
+    _meshes.clear();
+    _readyByTile.clear();
+  }
+
+  @override
+  void dispose() {
+    _dropAllMeshes();
+    _raw.clear();
+    _fetcher.close();
+    super.dispose();
+  }
+}

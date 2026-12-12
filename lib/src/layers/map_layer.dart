@@ -1,0 +1,120 @@
+import 'dart:ui' show Color;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_scene/scene.dart';
+
+import '../camera/map_viewport.dart';
+
+/// Something drawn on a `SceneMap`: a description of what to show, the way
+/// a widget describes a piece of UI.
+///
+/// The package ships `VectorTileLayer` and `Tiles3DLayer`. To draw your own
+/// content with `flutter_scene`, extend this class and return a
+/// [MapLayerRenderer] that adds nodes to the map's scene.
+@immutable
+abstract class MapLayer {
+  /// Const constructor for subclasses.
+  const MapLayer();
+
+  /// Creates the object that draws this layer. Called once when the layer
+  /// first appears in a map; later rebuilds update that renderer through
+  /// [MapLayerRenderer.didUpdateLayer].
+  MapLayerRenderer createRenderer();
+}
+
+/// What a [MapLayerRenderer] can ask of the map it is part of.
+abstract interface class MapLayerHost {
+  /// The scene the map renders.
+  Scene get scene;
+
+  /// Asks the map to draw another frame. A map stops drawing when nothing
+  /// changes; call this whenever a layer has new content to show (a tile
+  /// finished loading, an animation is running).
+  void requestFrame();
+
+  /// Tells the map that [MapLayerRenderer.attribution] or
+  /// [MapLayerRenderer.background] changed.
+  void layerMetadataChanged();
+}
+
+/// One frame of the map, as handed to [MapLayerRenderer.frame].
+class MapFrame {
+  /// Creates a frame description.
+  const MapFrame({
+    required this.viewport,
+    required this.deltaSeconds,
+    required this.pixelRatio,
+  });
+
+  /// The camera and widget size, with coordinate conversions.
+  final MapViewport viewport;
+
+  /// Seconds since the previous frame.
+  final double deltaSeconds;
+
+  /// Physical pixels per logical pixel.
+  final double pixelRatio;
+}
+
+/// Draws one [MapLayer] by maintaining nodes under [node].
+///
+/// The map's scene uses a floating origin: the camera's center point is
+/// always at `(0, 0, 0)`, `+x` is east, `+y` up and `+z` north, in Web
+/// Mercator meters. Use [MapViewport.latLngToScene] to place content, and
+/// update positions in [frame], because they change whenever the camera
+/// moves.
+abstract class MapLayerRenderer<T extends MapLayer> {
+  /// Creates the renderer of [layer].
+  MapLayerRenderer(T layer) : _layer = layer;
+
+  /// The current configuration.
+  T get layer => _layer;
+  T _layer;
+
+  /// The root of this layer's content. The map adds it to its scene.
+  final Node node = Node();
+
+  /// The map this renderer is attached to.
+  MapLayerHost get host => _host!;
+  MapLayerHost? _host;
+
+  /// Whether [attach] has run and [dispose] has not.
+  bool get isAttached => _host != null;
+
+  /// Called once, before the first [frame].
+  @mustCallSuper
+  void attach(MapLayerHost host) {
+    _host = host;
+  }
+
+  /// Whether this renderer can take over [newLayer], or must be replaced by
+  /// a new one from [MapLayer.createRenderer].
+  bool canUpdate(MapLayer newLayer) => newLayer.runtimeType == _layer.runtimeType;
+
+  /// Replaces the configuration; calls [didUpdateLayer] with the previous
+  /// one.
+  void updateLayer(T newLayer) {
+    final old = _layer;
+    _layer = newLayer;
+    didUpdateLayer(old);
+  }
+
+  /// Called after [layer] changed.
+  void didUpdateLayer(T oldLayer) {}
+
+  /// Called before every frame the map draws.
+  void frame(MapFrame frame);
+
+  /// The credit line this layer's data requires, if any.
+  String? get attribution => null;
+
+  /// The color the map should show behind everything, if this layer has an
+  /// opinion (a vector style's land color, for example).
+  Color? get background => null;
+
+  /// Called when the layer leaves the map. Release caches and connections.
+  @mustCallSuper
+  void dispose() {
+    _host = null;
+  }
+}

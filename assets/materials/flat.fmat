@@ -1,0 +1,105 @@
+// The 2D layers of one map tile: every fill and line of the style in a single
+// mesh, painted in index order with alpha blending.
+//
+// Vertex streams (see FlatMeshData):
+//   position  x, 0, z      tile-local scene units, origin at the tile center
+//   normal    ex, side, ez stroke extrusion direction; side is -1/0/+1
+//   uv        w0, w1       stroke width in pixels at the style zoom and one closer
+//   tangent   d, dash, gap distance along the line; dash pattern in line widths
+//   color     linear rgba, straight alpha
+material {
+  name: "SceneMapFlat",
+  shading_model: unlit,
+  blending: alpha,
+  culling: none,
+
+  parameters: [
+    // The camera zoom minus the zoom the tile was styled for.
+    { type: float, name: zoom_t, default: 0.0 },
+    // Scene units covered by one logical pixel at the map center.
+    { type: float, name: units_per_pixel, default: 1.0 },
+    // One over the side of the tile in scene units.
+    { type: float, name: inv_tile_size, default: 1.0 },
+    // The part of the tile to draw, in tile space (0..1): min x, min z, max x, max z.
+    { type: vec4, name: clip, default: [0, 0, 1, 1] },
+    { type: float, name: opacity, default: 1.0 },
+    // Distance fade toward the horizon: color (linear rgb) and start/end distance.
+    { type: vec4, name: fog_color, default: [1, 1, 1, 0] },
+    { type: vec2, name: fog_range, default: [1000000000, 2000000000] },
+  ],
+
+  varyings: [
+    { type: vec2, name: tile_pos },
+    // x: signed distance from the center line in pixels
+    // y: half the stroke width in pixels, negative for fills
+    // z: distance along the line in line widths
+    // w: extra alpha for strokes thinner than one pixel
+    { type: vec4, name: stroke },
+    { type: vec2, name: dash },
+    { type: float, name: fog },
+  ],
+}
+
+vertex {
+  void Vertex(inout VertexInputs vertex) {
+    float t = clamp(material_params.zoom_t, -1.0, 2.0);
+    float width_px = max(mix(vertex.uv.x, vertex.uv.y, t), 0.0);
+    float is_stroke = step(0.0001, vertex.uv.x + vertex.uv.y);
+
+    // Strokes are never drawn thinner than a pixel; they fade out instead.
+    float half_px = max(0.5 * width_px, 0.5);
+    // One extra pixel on each side leaves room for the anti-aliased edge.
+    float reach_px = (half_px + 1.0) * is_stroke;
+    vec2 offset = vertex.normal.xz * (reach_px * material_params.units_per_pixel);
+
+    vertex.world_position.x += offset.x;
+    vertex.world_position.z += offset.y;
+    vertex.world_normal = vec3(0.0, 1.0, 0.0);
+
+    tile_pos = (vertex.position.xz + offset) * material_params.inv_tile_size + 0.5;
+    float width_units = max(width_px, 1.0) * material_params.units_per_pixel;
+    stroke = vec4(
+        vertex.normal.y * reach_px,
+        mix(-1.0, half_px, is_stroke),
+        vertex.tangent.x / width_units,
+        min(width_px, 1.0));
+    dash = vertex.tangent.yz;
+
+    float distance_to_camera = length(vertex.world_position - vertex.camera_position);
+    fog = clamp(
+        (distance_to_camera - material_params.fog_range.x) /
+            max(material_params.fog_range.y - material_params.fog_range.x, 0.001),
+        0.0, 1.0) * material_params.fog_color.a;
+  }
+}
+
+fragment {
+  void Surface(inout MaterialInputs material) {
+    vec4 clip = material_params.clip;
+    if (tile_pos.x < clip.x || tile_pos.y < clip.y ||
+        tile_pos.x > clip.z || tile_pos.y > clip.w) {
+      discard;
+    }
+
+    vec4 color = GetVertexColor();
+    float alpha = color.a * material_params.opacity;
+
+    if (stroke.y >= 0.0) {
+      // Pixels covered per unit of the cross-line coordinate, so the edge
+      // stays one screen pixel soft at any distance and tilt.
+      float pixel = max(fwidth(stroke.x), 0.0001);
+      float coverage = clamp((stroke.y - abs(stroke.x)) / pixel + 0.5, 0.0, 1.0);
+      alpha *= coverage * stroke.w;
+      if (dash.x > 0.0) {
+        float phase = mod(stroke.z, dash.x + dash.y);
+        float edge = max(fwidth(stroke.z), 0.0001);
+        alpha *= clamp((dash.x - phase) / edge + 0.5, 0.0, 1.0) *
+                 clamp(phase / edge + 0.5, 0.0, 1.0);
+      }
+    }
+
+    vec3 rgb = mix(color.rgb, material_params.fog_color.rgb, fog);
+    material.base_color = vec4(rgb, alpha);
+    PrepareMaterial(material);
+  }
+}

@@ -1,0 +1,52 @@
+import 'package:http/http.dart' as http;
+
+import '../render/vector_tile_renderer.dart';
+import '../style/map_style.dart';
+import '../style/map_styles.dart';
+import 'map_layer.dart';
+
+/// A map drawn from vector tiles: land, water, roads, buildings and labels,
+/// styled by a [MapStyle].
+///
+/// With no arguments it shows OpenStreetMap data from OpenFreeMap, with
+/// buildings in 3D when the camera is tilted:
+///
+/// ```dart
+/// SceneMap(layers: const [VectorTileLayer()])
+/// ```
+///
+/// Pick another look or tile server through [style]:
+///
+/// ```dart
+/// VectorTileLayer(style: MapStyles.openFreeMap(theme: MapTheme.dark))
+/// VectorTileLayer(style: MapStyles.osm())
+/// ```
+class VectorTileLayer extends MapLayer {
+  /// Creates a vector tile layer.
+  const VectorTileLayer({
+    this.style,
+    this.httpClient,
+    this.maxCachedTiles = 256,
+  });
+
+  /// What to draw and where the tiles come from. Defaults to
+  /// [MapStyles.openFreeMap].
+  ///
+  /// Styles are compared by identity. The functions on [MapStyles] return
+  /// the same object for the same arguments, so calling them inline in a
+  /// build method is fine; build a custom [MapStyle] once and keep it.
+  final MapStyle? style;
+
+  /// The HTTP client for tile requests, to add caching or authentication.
+  /// The layer does not close a client it was given.
+  final http.Client? httpClient;
+
+  /// How many downloaded tiles to keep in memory.
+  final int maxCachedTiles;
+
+  /// The style in effect.
+  MapStyle get effectiveStyle => style ?? MapStyles.openFreeMap();
+
+  @override
+  MapLayerRenderer createRenderer() => VectorTileRenderer(this);
+}

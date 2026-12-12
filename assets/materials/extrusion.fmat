@@ -1,0 +1,69 @@
+// Extruded building blocks of one map tile, shaded with a fixed sun so a
+// building's color stays the style's color under any environment.
+//
+// Vertex streams (see ExtrusionMeshData):
+//   position  x, y, z   tile-local scene units, y up
+//   normal    unit outward normal
+//   uv        t, height t is 0 at the foot of a wall and 1 at its top
+//   color     linear rgba
+material {
+  name: "SceneMapExtrusion",
+  shading_model: unlit,
+  blending: opaque,
+  culling: none,
+
+  parameters: [
+    { type: float, name: inv_tile_size, default: 1.0 },
+    { type: vec4, name: clip, default: [0, 0, 1, 1] },
+    // Scales every height; animated from 0 to 1 to raise buildings in.
+    { type: float, name: height_scale, default: 1.0 },
+    // Direction toward the light, world space.
+    { type: vec3, name: light_direction, default: [-0.45, 0.75, -0.5] },
+    // x: ambient term, y: how much darker the foot of a wall is (0..1).
+    { type: vec2, name: shading, default: [0.62, 0.22] },
+    { type: vec4, name: fog_color, default: [1, 1, 1, 0] },
+    { type: vec2, name: fog_range, default: [1000000000, 2000000000] },
+  ],
+
+  varyings: [
+    { type: vec2, name: tile_pos },
+    { type: float, name: light },
+    { type: float, name: fog },
+  ],
+}
+
+vertex {
+  void Vertex(inout VertexInputs vertex) {
+    vertex.world_position.y *= material_params.height_scale;
+    tile_pos = vertex.position.xz * material_params.inv_tile_size + 0.5;
+
+    vec3 n = normalize(vertex.normal + vec3(0.0, 0.00001, 0.0));
+    float diffuse = max(dot(n, normalize(material_params.light_direction)), 0.0);
+    float ambient = material_params.shading.x;
+    float lit = ambient + (1.0 - ambient) * diffuse;
+    // Walls get darker toward the ground, which reads as ambient occlusion.
+    float wall = 1.0 - abs(n.y);
+    lit *= 1.0 - material_params.shading.y * wall * (1.0 - vertex.uv.x);
+    light = lit;
+
+    float distance_to_camera = length(vertex.world_position - vertex.camera_position);
+    fog = clamp(
+        (distance_to_camera - material_params.fog_range.x) /
+            max(material_params.fog_range.y - material_params.fog_range.x, 0.001),
+        0.0, 1.0) * material_params.fog_color.a;
+  }
+}
+
+fragment {
+  void Surface(inout MaterialInputs material) {
+    vec4 clip = material_params.clip;
+    if (tile_pos.x < clip.x || tile_pos.y < clip.y ||
+        tile_pos.x > clip.z || tile_pos.y > clip.w) {
+      discard;
+    }
+    vec4 color = GetVertexColor();
+    vec3 rgb = mix(color.rgb * light, material_params.fog_color.rgb, fog);
+    material.base_color = vec4(rgb, 1.0);
+    PrepareMaterial(material);
+  }
+}
