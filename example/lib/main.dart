@@ -78,13 +78,14 @@ class _MapPageState extends State<MapPage> {
   bool _dark = false;
   bool _terrain = false;
   bool _hillshade = false;
+  bool _contours = false;
 
   @override
   void initState() {
     super.initState();
     // Optional start parameters. On the web they come from the URL:
     // ?demo=buildings&lat=40.7&lng=-74&zoom=15&pitch=60&bearing=20&theme=dark
-    // &base=topo&trails=hiking&terrain=1&hillshade=1
+    // &base=topo&trails=hiking&terrain=1&hillshade=1&contours=1
     // Elsewhere pass the same string with --dart-define=MAP_QUERY=...
     final query = {
       ...Uri.splitQueryString(const String.fromEnvironment('MAP_QUERY')),
@@ -97,6 +98,7 @@ class _MapPageState extends State<MapPage> {
     _dark = query['theme'] == 'dark';
     _terrain = query['terrain'] == '1';
     _hillshade = query['hillshade'] == '1';
+    _contours = query['contours'] == '1';
     final start = _cameraFor(_demo);
     final lat = number('lat'), lng = number('lng');
     _controller = MapController(
@@ -162,6 +164,7 @@ class _MapPageState extends State<MapPage> {
               ),
             ),
           if (_hillshade) const HillshadeLayer(),
+          if (_contours) const ContourLayer(),
           if (_trails case final kind?)
             RasterTileLayer(source: RasterSources.waymarkedTrails(kind)),
           if (_demo == Demo.tiles3d) const Tiles3DLayer(url: _sampleTileset),
@@ -223,6 +226,11 @@ class _MapPageState extends State<MapPage> {
                           : Icons.wb_sunny_outlined,
                       tooltip: 'Hillshade',
                       onPressed: () => setState(() => _hillshade = !_hillshade),
+                    ),
+                    _MapButton(
+                      icon: _contours ? Icons.waves : Icons.waves_outlined,
+                      tooltip: 'Contour lines',
+                      onPressed: () => setState(() => _contours = !_contours),
                     ),
                     _MapButton(
                       icon: _dark ? Icons.light_mode : Icons.dark_mode,

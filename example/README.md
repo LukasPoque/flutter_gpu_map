@@ -7,7 +7,7 @@ vector map.
 The layers button switches the ground between the vector map and image maps
 (OpenStreetMap, OpenTopoMap, CyclOSM, Humanitarian) and adds a hiking or
 cycling route overlay. The mountain button turns terrain on, the sun button
-hillshade.
+hillshade, the waves button contour lines.
 
 ```sh
 flutter run -d chrome   # or any other device
@@ -15,7 +15,7 @@ flutter run -d chrome   # or any other device
 
 On the web the view can be set from the URL, for example
 `?demo=buildings&lat=40.7128&lng=-74.006&zoom=15.5&pitch=55&theme=dark` or
-`?terrain=1&hillshade=1&lat=47.42&lng=10.98&zoom=12&pitch=60`.
+`?terrain=1&hillshade=1&contours=1&lat=47.42&lng=10.98&zoom=12&pitch=60`.
 On other platforms pass the same string at build time:
 
 ```sh

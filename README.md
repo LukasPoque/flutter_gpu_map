@@ -292,21 +292,28 @@ and `MapViewport.transformAt` measure their altitude from the ground, and
 labels behind a mountain are hidden. A custom layer asks for heights through
 `host.terrain?.elevationAt(latLng)`.
 
-### Hillshade
+### Hillshade and contour lines
 
 `HillshadeLayer` shades the relief from the same kind of elevation data:
-slopes facing the light get lighter, the others darker. It goes on top of
-the map it shades, and works with or without terrain.
+slopes facing the light get lighter, the others darker. `ContourLayer` draws
+lines of equal height, traced from the elevation data and sharp at any zoom.
+Both go on top of the map they belong on and work with or without terrain;
+together they turn the vector map into a topographic one.
 
 ```dart
 const GpuMap(
   terrain: MapTerrain(),
-  layers: [VectorTileLayer(), HillshadeLayer()],
+  layers: [VectorTileLayer(), HillshadeLayer(), ContourLayer()],
 )
 ```
 
-`shadowColor`, `highlightColor` (their alpha is the strength),
-`lightDirection` and `exaggeration` tune the look.
+`HillshadeLayer`: `shadowColor`, `highlightColor` (their alpha is the
+strength), `lightDirection` and `exaggeration` tune the look.
+
+`ContourLayer`: `interval` is the height between two lines in meters; left
+out, it follows the zoom, from 500 m on a map of a mountain range to 20 m on
+a hiking map. Every `majorEvery`-th line is drawn in `majorColor` and
+`majorWidth`. The layer hides below `minZoom` (9).
 
 ### 3D Tiles
 
@@ -421,6 +428,8 @@ it yourself.
 * **3D Tiles:** explicit tiling with `b3dm`, `glb`, `gltf` and `cmpt` content.
   Implicit tiling, instanced models (`i3dm`) and point clouds (`pnts`) are not
   supported yet. Tested with Cesium's sample tilesets only.
+* **Contour lines** carry no height labels yet. Terrain, hillshade and
+  contours each download their own copy of the elevation tiles.
 * **Terrain:** off by default. 3D Tiles are placed by ellipsoid height and
   do not follow it. Labels along streets lie level rather than on the slope.
   Where layers of very different tile sizes meet, hairline gaps can show the

@@ -28,6 +28,9 @@ material {
     // Distance fade toward the horizon: color (linear rgb) and start/end distance.
     { type: vec4, name: fog_color, default: [1, 1, 1, 0] },
     { type: vec2, name: fog_range, default: [1000000000, 2000000000] },
+    // 1 makes the mesh fade out over the fog range instead of taking the fog
+    // color, for layers that lie on top of another map.
+    { type: float, name: fade_out, default: 0.0 },
   ],
 
   varyings: [
@@ -73,7 +76,7 @@ vertex {
     fog = clamp(
         (distance_to_camera - material_params.fog_range.x) /
             max(material_params.fog_range.y - material_params.fog_range.x, 0.001),
-        0.0, 1.0) * material_params.fog_color.a;
+        0.0, 1.0);
   }
 }
 
@@ -86,7 +89,8 @@ fragment {
     }
 
     vec4 color = GetVertexColor();
-    float alpha = color.a * material_params.opacity;
+    float alpha = color.a * material_params.opacity *
+        (1.0 - fog * material_params.fade_out);
 
     if (stroke.y >= 0.0) {
       // Pixels covered per unit of the cross-line coordinate, so the edge
@@ -102,7 +106,8 @@ fragment {
       }
     }
 
-    vec3 rgb = mix(color.rgb, material_params.fog_color.rgb, fog);
+    vec3 rgb = mix(color.rgb, material_params.fog_color.rgb,
+        fog * material_params.fog_color.a);
     material.base_color = vec4(rgb, alpha);
     PrepareMaterial(material);
   }
