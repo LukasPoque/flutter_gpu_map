@@ -5,8 +5,8 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:scene_map/scene_map.dart';
-import 'package:scene_map/src/tiles/tile_fetcher.dart';
+import 'package:flutter_gpu_map/flutter_gpu_map.dart';
+import 'package:flutter_gpu_map/src/tiles/tile_fetcher.dart';
 
 void main() {
   test('a TileJSON source is resolved from its document', () async {

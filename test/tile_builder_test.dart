@@ -2,13 +2,13 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:scene_map/src/geo/tile_id.dart';
-import 'package:scene_map/src/geometry/tile_builder.dart';
-import 'package:scene_map/src/geometry/tile_mesh.dart';
-import 'package:scene_map/src/mvt/vector_tile.dart';
-import 'package:scene_map/src/render/mesh_worker.dart';
-import 'package:scene_map/src/style/map_styles.dart';
-import 'package:scene_map/src/style/map_theme.dart';
+import 'package:flutter_gpu_map/src/geo/tile_id.dart';
+import 'package:flutter_gpu_map/src/geometry/tile_builder.dart';
+import 'package:flutter_gpu_map/src/geometry/tile_mesh.dart';
+import 'package:flutter_gpu_map/src/mvt/vector_tile.dart';
+import 'package:flutter_gpu_map/src/render/mesh_worker.dart';
+import 'package:flutter_gpu_map/src/style/map_styles.dart';
+import 'package:flutter_gpu_map/src/style/map_theme.dart';
 
 Uint8List fixture(String name) => File('test/fixtures/$name').readAsBytesSync();
 

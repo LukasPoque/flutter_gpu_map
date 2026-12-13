@@ -1,4 +1,4 @@
-# scene_map example
+# flutter_gpu_map example
 
 One screen with the three kinds of map the package draws: a flat vector map,
 a 2.5D map with extruded buildings, and a 3D Tiles tileset on top of the

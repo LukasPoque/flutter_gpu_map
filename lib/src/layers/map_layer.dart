@@ -6,7 +6,7 @@ import 'package:flutter_scene/scene.dart';
 import '../camera/map_controller.dart';
 import '../camera/map_viewport.dart';
 
-/// Something drawn on a `SceneMap`: a description of what to show, the way
+/// Something drawn on a `GpuMap`: a description of what to show, the way
 /// a widget describes a piece of UI.
 ///
 /// The package ships `VectorTileLayer` and `Tiles3DLayer`. To draw your own

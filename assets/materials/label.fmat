@@ -12,7 +12,7 @@
 //   tangent   direction of the line (x, z) for kind 1
 //   color     a: the label's current fade
 material {
-  name: "SceneMapLabel",
+  name: "GpuMapLabel",
   shading_model: unlit,
   blending: alpha,
   culling: none,

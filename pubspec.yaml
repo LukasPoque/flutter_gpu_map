@@ -1,4 +1,4 @@
-name: scene_map
+name: flutter_gpu_map
 description: >-
   A GPU-rendered map widget for Flutter built on flutter_scene. Renders
   OpenStreetMap vector tiles in 2D and 2.5D (extruded buildings) and streams

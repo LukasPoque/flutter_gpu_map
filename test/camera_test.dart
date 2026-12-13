@@ -1,7 +1,7 @@
 import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:scene_map/scene_map.dart';
+import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 import 'package:vector_math/vector_math.dart' show Vector3;
 
 void main() {

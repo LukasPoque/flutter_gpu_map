@@ -1,5 +1,5 @@
-name: scene_map_example
-description: "Example app for the scene_map package."
+name: flutter_gpu_map_example
+description: "Example app for the flutter_gpu_map package."
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -10,7 +10,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  scene_map:
+  flutter_gpu_map:
     path: ../
   material_ui: ^1.1.0
 

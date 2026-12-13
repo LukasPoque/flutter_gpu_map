@@ -7,4 +7,8 @@ import '../geometry/tile_mesh.dart';
 /// isolate where the platform has them, in time slices on the web.
 Future<TileMeshData> buildTileMeshInBackground(TileBuildJob job) => kIsWeb
     ? buildTileMeshSliced(job)
-    : compute(buildTileMesh, job, debugLabel: 'scene_map tile ${job.tile}');
+    : compute(
+        buildTileMesh,
+        job,
+        debugLabel: 'flutter_gpu_map tile ${job.tile}',
+      );

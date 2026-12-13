@@ -1,5 +1,5 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:scene_map/scene_map.dart';
+import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 
 void main() => runApp(const ExampleApp());
 
@@ -9,7 +9,7 @@ class ExampleApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'scene_map',
+      title: 'flutter_gpu_map',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(colorSchemeSeed: const Color(0xFF2B6CB0)),
       home: const MapPage(),
@@ -107,7 +107,7 @@ class _MapPageState extends State<MapPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: SceneMap(
+      body: GpuMap(
         controller: _controller,
         layers: [
           VectorTileLayer(

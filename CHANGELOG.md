@@ -2,7 +2,7 @@
 
 First version.
 
-* `SceneMap`: a map widget rendered entirely with `flutter_scene`.
+* `GpuMap`: a map widget rendered entirely with `flutter_scene`.
 * `VectorTileLayer`: OpenStreetMap vector tiles (OpenMapTiles and Shortbread
   schemas) with fills, lines, labels, light and dark themes, and extruded
   buildings for 2.5D maps.

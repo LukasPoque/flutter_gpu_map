@@ -2,7 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:scene_map/scene_map.dart';
+import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 
 void main() {
   // No tiles: every request answers "no such tile".
@@ -21,7 +21,7 @@ void main() {
     const key = Key('marker');
     await tester.pumpWidget(
       app(
-        SceneMap(
+        GpuMap(
           controller: controller,
           layers: [
             VectorTileLayer(httpClient: offline, style: MapStyles.osm()),
@@ -37,7 +37,7 @@ void main() {
     );
     await tester.pump();
 
-    final mapCenter = tester.getCenter(find.byType(SceneMap));
+    final mapCenter = tester.getCenter(find.byType(GpuMap));
     expect(tester.getCenter(find.byKey(key)), mapCenter);
     expect(controller.size, const Size(800, 600));
 
@@ -78,7 +78,7 @@ void main() {
     LatLng? tapped;
     await tester.pumpWidget(
       app(
-        SceneMap(
+        GpuMap(
           controller: controller,
           layers: [VectorTileLayer(httpClient: offline)],
           onCameraChanged: cameras.add,
@@ -97,11 +97,11 @@ void main() {
     expect(cameras, isNotEmpty);
 
     final before = controller.camera.center;
-    await tester.drag(find.byType(SceneMap), const Offset(-200, 0));
+    await tester.drag(find.byType(GpuMap), const Offset(-200, 0));
     await tester.pumpAndSettle();
     expect(controller.camera.center.longitude, greaterThan(before.longitude));
 
-    await tester.tapAt(tester.getCenter(find.byType(SceneMap)));
+    await tester.tapAt(tester.getCenter(find.byType(GpuMap)));
     await tester.pumpAndSettle(const Duration(milliseconds: 400));
     expect(tapped, isNotNull);
     expect(
@@ -114,7 +114,7 @@ void main() {
     // flutter_test has no Flutter GPU, like an app that did not enable it.
     await tester.pumpWidget(
       app(
-        SceneMap(
+        GpuMap(
           layers: [
             VectorTileLayer(
               httpClient: offline,
@@ -128,7 +128,7 @@ void main() {
     final background = tester.widget<ColoredBox>(
       find
           .descendant(
-            of: find.byType(SceneMap),
+            of: find.byType(GpuMap),
             matching: find.byType(ColoredBox),
           )
           .first,
@@ -140,13 +140,13 @@ void main() {
     MapController? found;
     await tester.pumpWidget(
       app(
-        SceneMap(
+        GpuMap(
           initialCamera: const MapCamera(center: LatLng(1, 2), zoom: 3),
           layers: const [],
           children: [
             Builder(
               builder: (context) {
-                found = SceneMap.controllerOf(context);
+                found = GpuMap.controllerOf(context);
                 return const SizedBox();
               },
             ),

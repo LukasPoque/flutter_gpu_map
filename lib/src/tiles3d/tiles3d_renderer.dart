@@ -166,7 +166,9 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       if (!isAttached || epoch != _epoch) return;
       _rootFailures++;
       _rootRetryAt = _clock + (1 << (_rootFailures - 1).clamp(0, 5));
-      debugPrint('scene_map: could not read tileset ${layer.url}: $error');
+      debugPrint(
+        'flutter_gpu_map: could not read tileset ${layer.url}: $error',
+      );
       host.requestFrame();
     } finally {
       _loadingRoot = false;
@@ -367,7 +369,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
         ..retryAt = _clock + (1 << (tile.failures - 1).clamp(0, 5));
       if (tile.failures == 1) {
         debugPrint(
-          'scene_map: could not load 3D tile ${tile.contentUris.first}: '
+          'flutter_gpu_map: could not load 3D tile ${tile.contentUris.first}: '
           '$error',
         );
       }

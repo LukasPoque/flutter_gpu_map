@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- scene_map renders with flutter_scene, which needs Flutter GPU. -->
+	<!-- flutter_gpu_map renders with flutter_scene, which needs Flutter GPU. -->
 	<key>FLTEnableFlutterGPU</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

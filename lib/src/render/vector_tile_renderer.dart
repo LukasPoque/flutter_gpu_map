@@ -215,7 +215,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         FlutterErrorDetails(
           exception: error,
           stack: stack,
-          library: 'scene_map',
+          library: 'flutter_gpu_map',
           context: ErrorDescription('while loading the map materials'),
         ),
       );
@@ -240,7 +240,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       if (!isAttached || generation != _generation) return;
       _resolveFailures++;
       _resolveRetryAt = _clock + _backoff(_resolveFailures);
-      debugPrint('scene_map: could not read tile source: $error');
+      debugPrint('flutter_gpu_map: could not read tile source: $error');
       host.requestFrame();
     } finally {
       _resolving = false;
@@ -495,7 +495,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         ..failed = true
         ..failures += 1
         ..retryAt = _clock + _backoff(raw.failures);
-      if (raw.failures == 1) debugPrint('scene_map: $error');
+      if (raw.failures == 1) debugPrint('flutter_gpu_map: $error');
     } finally {
       _activeFetches--;
       if (isAttached) {
@@ -544,7 +544,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         FlutterErrorDetails(
           exception: error,
           stack: stack,
-          library: 'scene_map',
+          library: 'flutter_gpu_map',
           context: ErrorDescription('while building tile $id'),
         ),
       );
@@ -611,7 +611,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         FlutterErrorDetails(
           exception: error,
           stack: stack,
-          library: 'scene_map',
+          library: 'flutter_gpu_map',
           context: ErrorDescription('while drawing labels of tile ${mesh.id}'),
         ),
       );

@@ -8,7 +8,7 @@
 //   tangent   d, dash, gap distance along the line; dash pattern in line widths
 //   color     linear rgba, straight alpha
 material {
-  name: "SceneMapFlat",
+  name: "GpuMapFlat",
   shading_model: unlit,
   blending: alpha,
   culling: none,

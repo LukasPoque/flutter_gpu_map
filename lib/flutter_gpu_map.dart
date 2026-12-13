@@ -3,9 +3,9 @@
 /// and OGC 3D Tiles.
 ///
 /// ```dart
-/// import 'package:scene_map/scene_map.dart';
+/// import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 ///
-/// SceneMap(
+/// GpuMap(
 ///   initialCamera: const MapCamera(center: LatLng(52.52, 13.405), zoom: 14),
 /// )
 /// ```
@@ -29,4 +29,4 @@ export 'src/style/style_layer.dart';
 export 'src/style/zoom_value.dart';
 export 'src/tiles/tile_source.dart';
 export 'src/widgets/map_marker.dart';
-export 'src/widgets/scene_map.dart';
+export 'src/widgets/gpu_map.dart';

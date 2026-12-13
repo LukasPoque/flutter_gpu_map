@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "dev.scenemap" "\0"
-            VALUE "FileDescription", "scene_map_example" "\0"
+            VALUE "CompanyName", "dev.fluttergpumap" "\0"
+            VALUE "FileDescription", "flutter_gpu_map_example" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "scene_map_example" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 dev.scenemap. All rights reserved." "\0"
-            VALUE "OriginalFilename", "scene_map_example.exe" "\0"
-            VALUE "ProductName", "scene_map_example" "\0"
+            VALUE "InternalName", "flutter_gpu_map_example" "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 dev.fluttergpumap. All rights reserved." "\0"
+            VALUE "OriginalFilename", "flutter_gpu_map_example.exe" "\0"
+            VALUE "ProductName", "flutter_gpu_map_example" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

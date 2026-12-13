@@ -317,7 +317,7 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.4.2"
-  scene_map:
+  flutter_gpu_map:
     dependency: "direct main"
     description:
       path: ".."

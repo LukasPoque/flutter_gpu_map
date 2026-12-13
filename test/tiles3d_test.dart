@@ -3,9 +3,9 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:scene_map/src/tiles3d/ecef.dart';
-import 'package:scene_map/src/tiles3d/tile_content.dart';
-import 'package:scene_map/src/tiles3d/tileset.dart';
+import 'package:flutter_gpu_map/src/tiles3d/ecef.dart';
+import 'package:flutter_gpu_map/src/tiles3d/tile_content.dart';
+import 'package:flutter_gpu_map/src/tiles3d/tileset.dart';
 
 double _radians(double degrees) => degrees * math.pi / 180;
 

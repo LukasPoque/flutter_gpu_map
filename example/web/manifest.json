@@ -1,6 +1,6 @@
 {
-    "name": "scene_map_example",
-    "short_name": "scene_map_example",
+    "name": "flutter_gpu_map_example",
+    "short_name": "flutter_gpu_map_example",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",

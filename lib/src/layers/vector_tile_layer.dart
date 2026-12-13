@@ -12,7 +12,7 @@ import 'map_layer.dart';
 /// buildings in 3D when the camera is tilted:
 ///
 /// ```dart
-/// SceneMap(layers: const [VectorTileLayer()])
+/// GpuMap(layers: const [VectorTileLayer()])
 /// ```
 ///
 /// Pick another look or tile server through [style]:

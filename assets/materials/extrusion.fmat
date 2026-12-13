@@ -7,7 +7,7 @@
 //   uv        t, height t is 0 at the foot of a wall and 1 at its top
 //   color     linear rgba
 material {
-  name: "SceneMapExtrusion",
+  name: "GpuMapExtrusion",
   shading_model: unlit,
   blending: opaque,
   culling: none,

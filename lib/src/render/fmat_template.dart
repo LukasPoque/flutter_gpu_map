@@ -18,7 +18,7 @@ class FmatTemplate {
     FmatTemplate? template;
     await loadFmatMaterial(
       'assets/materials/$name.fmat',
-      package: 'scene_map',
+      package: 'flutter_gpu_map',
       factory: ({required fragmentShader, required metadata, vertexShaders}) {
         template = FmatTemplate._(fragmentShader, metadata, vertexShaders);
         return template!.create();

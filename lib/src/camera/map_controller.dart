@@ -10,14 +10,14 @@ import '../geo/web_mercator.dart';
 import 'map_camera.dart';
 import 'map_viewport.dart';
 
-/// Moves a `SceneMap` and reports where it is looking.
+/// Moves a `GpuMap` and reports where it is looking.
 ///
 /// Create one, hand it to the map, and call it from anywhere:
 ///
 /// ```dart
 /// final controller = MapController();
 ///
-/// SceneMap(controller: controller);
+/// GpuMap(controller: controller);
 ///
 /// controller.flyTo(center: const LatLng(48.8584, 2.2945), zoom: 16);
 /// ```

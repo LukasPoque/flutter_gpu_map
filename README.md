@@ -1,4 +1,4 @@
-# scene_map
+# flutter_gpu_map
 
 A map widget for Flutter that draws everything with the
 [flutter_scene](https://github.com/bdero/flutter_scene) 3D engine:
@@ -9,9 +9,9 @@ OpenStreetMap vector maps, 2.5D maps with extruded buildings, and OGC 3D Tiles.
 | ![A flat OpenStreetMap vector map of Berlin](doc/images/map_2d.jpg) | ![A tilted map of Berlin with extruded buildings](doc/images/map_25d.jpg) | ![A 3D Tiles tileset on top of the vector map](doc/images/map_3d_tiles.jpg) |
 
 ```dart
-import 'package:scene_map/scene_map.dart';
+import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 
-const SceneMap(
+const GpuMap(
   initialCamera: MapCamera(center: LatLng(52.52, 13.405), zoom: 14),
 )
 ```
@@ -34,8 +34,8 @@ Requires Flutter 3.47 or newer.
 
 ```yaml
 dependencies:
-  scene_map:
-    path: ../scene_map # or a git reference
+  flutter_gpu_map:
+    path: ../flutter_gpu_map # or a git reference
 ```
 
 flutter_scene renders through Flutter GPU, which has to be switched on once
@@ -57,7 +57,7 @@ Map tiles come from the network, so the usual permissions apply: the
 The map's shaders are compiled by a build hook when your app is built. There
 is nothing to configure for that.
 
-Where Flutter GPU is not available, `SceneMap` does not throw: it shows its
+Where Flutter GPU is not available, `GpuMap` does not throw: it shows its
 background color, its `children` and a short note, and the controller and
 gestures keep working. That is the case in `flutter test`, so screens that
 contain a map can be widget-tested as usual, and it is what you see if a
@@ -71,7 +71,7 @@ platform flag from the table above is missing.
 (degrees clockwise from north) and a pitch (degrees of tilt).
 
 ```dart
-const SceneMap(
+const GpuMap(
   initialCamera: MapCamera(
     center: LatLng(40.7128, -74.006),
     zoom: 15.5,
@@ -86,7 +86,7 @@ To move the map from code, give it a `MapController`:
 ```dart
 final controller = MapController();
 
-SceneMap(controller: controller)
+GpuMap(controller: controller)
 
 controller.flyTo(center: const LatLng(48.8566, 2.3522), zoom: 13);
 controller.animateTo(bearing: 0, pitch: 0);
@@ -104,19 +104,19 @@ controller.latLngToScreen(const LatLng(52.52, 13.405));
 controller.visibleBounds;
 ```
 
-The controller is a `ChangeNotifier`; `SceneMap.onCameraChanged` reports the
+The controller is a `ChangeNotifier`; `GpuMap.onCameraChanged` reports the
 same changes as a callback. `onTap` and `onLongPress` report the tapped place.
 
 ### Styles and themes
 
 ```dart
 // Dark map.
-SceneMap(
+GpuMap(
   layers: [VectorTileLayer(style: MapStyles.openFreeMap(theme: MapTheme.dark))],
 )
 
 // Flat map with English labels.
-SceneMap(
+GpuMap(
   layers: [
     VectorTileLayer(
       style: MapStyles.openFreeMap(buildings3d: false, language: 'en'),
@@ -195,7 +195,7 @@ Mapbox / MapLibre style JSON is not read.
 
 The default style already extrudes buildings from zoom 14. Tilt the camera
 (two-finger vertical drag, or right-button / Ctrl drag with a mouse) or start
-tilted with `MapCamera(pitch: 55)`. `SceneMap.maxPitch` limits the tilt
+tilted with `MapCamera(pitch: 55)`. `GpuMap.maxPitch` limits the tilt
 (60° by default).
 
 ### 3D Tiles
@@ -207,7 +207,7 @@ Put it on top of a vector map, or use it alone.
 ```dart
 final controller = MapController();
 
-SceneMap(
+GpuMap(
   controller: controller,
   layers: [
     const VectorTileLayer(),
@@ -226,11 +226,11 @@ the tileset is.
 
 ### Markers and overlays
 
-`SceneMap.children` are ordinary widgets on top of the map. `MapMarker` pins
+`GpuMap.children` are ordinary widgets on top of the map. `MapMarker` pins
 one to a place:
 
 ```dart
-const SceneMap(
+const GpuMap(
   children: [
     MapMarker(
       position: LatLng(52.5163, 13.3777),
@@ -241,8 +241,8 @@ const SceneMap(
 )
 ```
 
-Any widget below a `SceneMap` can reach the controller with
-`SceneMap.controllerOf(context)`, which is how to build zoom buttons, a
+Any widget below a `GpuMap` can reach the controller with
+`GpuMap.controllerOf(context)`, which is how to build zoom buttons, a
 compass or a scale bar.
 
 ### Your own 3D content
@@ -291,11 +291,11 @@ in meters; `MapViewport.latLngToScene` gives raw coordinates.
 | Right-button drag, or Ctrl + drag | Rotate and tilt |
 | Double tap | Zoom in |
 
-`SceneMap(interactive: false)` turns them off.
+`GpuMap(interactive: false)` turns them off.
 
 ## Attribution
 
-OpenStreetMap data must be credited. `SceneMap` shows the attribution of its
+OpenStreetMap data must be credited. `GpuMap` shows the attribution of its
 layers in the bottom right corner. If you set `showAttribution: false`, show
 it yourself.
 

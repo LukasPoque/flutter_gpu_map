@@ -2,15 +2,15 @@ import 'package:flutter/widgets.dart';
 
 import '../camera/map_controller.dart';
 import '../geo/lat_lng.dart';
-import 'scene_map.dart';
+import 'gpu_map.dart';
 
 /// A widget pinned to a place on the map: a pin, a label, an avatar,
 /// anything.
 ///
-/// Put markers in [SceneMap.children]:
+/// Put markers in [GpuMap.children]:
 ///
 /// ```dart
-/// SceneMap(
+/// GpuMap(
 ///   children: const [
 ///     MapMarker(
 ///       position: LatLng(52.5163, 13.3777),
@@ -49,7 +49,7 @@ class MapMarker extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final controller = SceneMap.controllerOf(context);
+    final controller = GpuMap.controllerOf(context);
     return ListenableBuilder(
       listenable: controller,
       child: child,

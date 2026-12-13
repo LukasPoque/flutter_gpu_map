@@ -47,7 +47,7 @@ double _log2(double x) => math.log(x) / math.ln2;
 /// streamed 3D content such as photogrammetry meshes and city models.
 ///
 /// ```dart
-/// SceneMap(
+/// GpuMap(
 ///   layers: [
 ///     const VectorTileLayer(),
 ///     Tiles3DLayer(url: 'https://example.com/city/tileset.json'),

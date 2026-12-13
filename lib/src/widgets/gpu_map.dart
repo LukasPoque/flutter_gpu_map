@@ -18,13 +18,13 @@ import 'map_marker.dart';
 /// With no arguments it shows OpenStreetMap vector tiles of the whole world:
 ///
 /// ```dart
-/// const SceneMap()
+/// const GpuMap()
 /// ```
 ///
 /// Usually you say where to look and what to draw:
 ///
 /// ```dart
-/// SceneMap(
+/// GpuMap(
 ///   initialCamera: const MapCamera(
 ///     center: LatLng(52.52, 13.405),
 ///     zoom: 15,
@@ -36,9 +36,9 @@ import 'map_marker.dart';
 ///
 /// The map fills the space it is given. Move it from code with a
 /// [MapController].
-class SceneMap extends StatefulWidget {
+class GpuMap extends StatefulWidget {
   /// Creates a map.
-  const SceneMap({
+  const GpuMap({
     super.key,
     this.initialCamera,
     this.controller,
@@ -108,26 +108,26 @@ class SceneMap extends StatefulWidget {
   /// The controller of the map that [context] is inside of: for widgets in
   /// [children] that follow or move the camera.
   static MapController controllerOf(BuildContext context) {
-    final scope = context.dependOnInheritedWidgetOfExactType<_SceneMapScope>();
-    assert(scope != null, 'No SceneMap found above this widget.');
+    final scope = context.dependOnInheritedWidgetOfExactType<_GpuMapScope>();
+    assert(scope != null, 'No GpuMap found above this widget.');
     return scope!.controller;
   }
 
   @override
-  State<SceneMap> createState() => _SceneMapState();
+  State<GpuMap> createState() => _GpuMapState();
 }
 
-class _SceneMapScope extends InheritedWidget {
-  const _SceneMapScope({required this.controller, required super.child});
+class _GpuMapScope extends InheritedWidget {
+  const _GpuMapScope({required this.controller, required super.child});
 
   final MapController controller;
 
   @override
-  bool updateShouldNotify(_SceneMapScope oldWidget) =>
+  bool updateShouldNotify(_GpuMapScope oldWidget) =>
       oldWidget.controller != controller;
 }
 
-class _SceneMapState extends State<SceneMap>
+class _GpuMapState extends State<GpuMap>
     with SingleTickerProviderStateMixin
     implements MapLayerHost {
   // Null when Flutter GPU is not available: in widget tests, or in an app
@@ -171,7 +171,7 @@ class _SceneMapState extends State<SceneMap>
   }
 
   @override
-  void didUpdateWidget(SceneMap oldWidget) {
+  void didUpdateWidget(GpuMap oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       final previous = oldWidget.controller ?? _ownController!;
@@ -203,9 +203,9 @@ class _SceneMapState extends State<SceneMap>
       if (!_warned) {
         _warned = true;
         debugPrint(
-          'scene_map: Flutter GPU is not available, so the map draws no '
+          'flutter_gpu_map: Flutter GPU is not available, so the map draws no '
           'layers. Enable Flutter GPU for this platform (see "Setup" in the '
-          'scene_map README). This is expected in widget tests.\n$error',
+          'flutter_gpu_map README). This is expected in widget tests.\n$error',
         );
       }
       return;
@@ -377,7 +377,7 @@ class _SceneMapState extends State<SceneMap>
             maxPitch: widget.maxPitch,
           );
         }
-        return _SceneMapScope(
+        return _GpuMapScope(
           controller: _controller,
           child: ClipRect(
             child: Stack(
@@ -445,7 +445,7 @@ class _Unavailable extends StatelessWidget {
           kDebugMode
               ? 'The map cannot be drawn: Flutter GPU is not available.\n'
                     'Enable it for this platform, see "Setup" in the '
-                    'scene_map README.\n\n$details'
+                    'flutter_gpu_map README.\n\n$details'
               : 'The map cannot be shown on this device.',
           textAlign: TextAlign.center,
           maxLines: 12,
