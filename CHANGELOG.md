@@ -1,5 +1,16 @@
 ## Unreleased
 
+* The map is a globe when zoomed out (`MapProjection.globe`, the default):
+  round below zoom 5, flat from 6.5, changing smoothly in between. Vector
+  and image tiles, labels, markers, gestures, hit-testing, tile choice and
+  Google's 3D Tiles follow it. `GpuMap.projection` selects the flat map
+  instead, `GpuMap.spaceColor` what is around the globe; `MapViewport.globe`
+  (`MapGlobe`) and `setGlobe` are there for custom layers. **Breaking:**
+  maps zoomed out below 6.5 look different; pass
+  `projection: MapProjection.mercator` for the old look.
+* `ContourLayer` writes the heights of its major lines on them, in meters:
+  `labels`, `labelSize`, `labelColor`, `labelHaloColor`.
+
 * `MapCache`: a cache for everything a map downloads (vector, raster and
   elevation tiles, styles, sprites, 3D Tiles), given to the map as
   `GpuMap.cache` or used as `cache.client` wherever an `http.Client` is

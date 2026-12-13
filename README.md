@@ -108,6 +108,28 @@ controller.visibleBounds;
 The controller is a `ChangeNotifier`; `GpuMap.onCameraChanged` reports the
 same changes as a callback. `onTap` and `onLongPress` report the tapped place.
 
+### Globe
+
+Zoomed out, the map is a globe: below zoom 5 a sphere in space, from zoom
+6.5 up the flat map, and in between it changes smoothly from one into the
+other while you zoom. It is the same map on another shape, so everything
+works as before: vector and image maps, labels, markers, gestures (the place
+you grab stays under the pointer), `screenToLatLng`, tile caching, and
+Google's 3D Tiles, which are a model of the round Earth to begin with.
+
+```dart
+const GpuMap(
+  projection: MapProjection.mercator, // the flat map at every zoom instead
+  spaceColor: Color(0xFF0B1220),      // what is around the globe
+)
+```
+
+For layers of your own: scene positions stay those of the flat map, and
+`MapViewport.globe` says how they are bent. `viewport.transformAt` and
+`latLngToScreen` take it into account; a material that draws on the ground
+has to bend its vertices itself, like the package's own do (see
+`assets/materials/` and `setGlobe`).
+
 ### Styles and themes
 
 ```dart
@@ -397,6 +419,13 @@ strength), `lightDirection` and `exaggeration` tune the look.
 out, it follows the zoom, from 500 m on a map of a mountain range to 20 m on
 a hiking map. Every `majorEvery`-th line is drawn in `majorColor` and
 `majorWidth`. The layer hides below `minZoom` (9).
+
+The major lines carry their height in meters above sea level, written along
+the line the way a printed map has it: the numbers follow the line, keep to
+its straighter stretches, interrupt it under them and make room for each
+other. `labels: false` turns them off; `labelSize`, `labelColor` and
+`labelHaloColor` (best close to the color of the map) style them. Without
+major lines (`majorEvery: 0`) every line is labeled.
 
 ### 3D Tiles
 
@@ -705,6 +734,11 @@ it yourself.
   package knows; for custom layers pass their addresses yourself. Models
   that a 3D tile refers to in other files (external `.gltf` buffers,
   instanced models kept apart) are not followed.
+* **Globe:** the caps beyond 85° north and south, where the tiles of the
+  flat map end, are filled with the map's background color. Buildings,
+  terrain relief, point clouds and lit 3D models are not bent with the
+  globe; none of them shows at the zooms where the map is round. There is no
+  atmosphere or star field, just `spaceColor`.
 * **No sky.** Above the horizon the background color shows, which is why the
   default `maxPitch` is 60°.
 
