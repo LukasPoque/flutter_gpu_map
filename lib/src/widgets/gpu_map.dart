@@ -13,6 +13,7 @@ import '../layers/map_layer.dart';
 import '../layers/vector_tile_layer.dart';
 import '../terrain/map_terrain.dart';
 import '../terrain/terrain_provider.dart';
+import '../tiles3d/cutout.dart';
 import 'map_gestures.dart';
 import 'map_marker.dart';
 
@@ -170,6 +171,12 @@ class _GpuMapState extends State<GpuMap>
 
   @override
   MapTerrainSurface? get terrain => _terrain;
+
+  @override
+  List<MapCutout> cutoutsAbove(MapLayerRenderer renderer) => [
+    for (final other in _renderers)
+      if (other.order > renderer.order) ...other.cutouts,
+  ];
 
   @override
   void initState() {

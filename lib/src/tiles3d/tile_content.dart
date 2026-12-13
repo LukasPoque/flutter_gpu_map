@@ -1,5 +1,8 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
+
+import 'ecef.dart';
 
 /// A glTF binary found in a 3D Tiles content file.
 class TileModel {
@@ -14,23 +17,342 @@ class TileModel {
   final List<double>? rtcCenter;
 }
 
-/// Extracts the glTF models from a 3D Tiles content file: `.b3dm` (batched
-/// 3D model), `.cmpt` (composite) or plain `.glb`.
-///
-/// Instanced models (`.i3dm`) and point clouds (`.pnts`) are skipped.
-List<TileModel> decodeTileContent(Uint8List bytes) {
-  final models = <TileModel>[];
-  _decode(bytes, models);
-  return models;
+/// One model drawn many times (an `.i3dm` file): trees, street lamps.
+class InstancedModel {
+  /// Creates an instanced model.
+  InstancedModel({this.glb, this.uri, required this.transforms});
+
+  /// The GLB bytes, when the model is inside the file.
+  final Uint8List? glb;
+
+  /// The address of the model, relative to the content file, when it is
+  /// not.
+  final String? uri;
+
+  /// One 4x4 matrix (column-major) per copy, placing the model, already
+  /// turned from glTF's y-up to z-up, in the tile's coordinates.
+  final List<Float64List> transforms;
 }
 
-void _decode(Uint8List bytes, List<TileModel> out) {
+/// The points of a `.pnts` file.
+class PointCloud {
+  /// Creates a point cloud.
+  PointCloud({
+    required this.positions,
+    this.colors,
+    this.constantColor = const [0.3, 0.3, 0.3, 1],
+    this.rtcCenter,
+  });
+
+  /// `x, y, z` per point, in the tile's coordinates.
+  final Float32List positions;
+
+  /// `r, g, b, a` per point (0 to 255), or null when all points share
+  /// [constantColor].
+  final Uint8List? colors;
+
+  /// The color of every point when [colors] is null, 0 to 1.
+  final List<double> constantColor;
+
+  /// An offset in the tile's coordinates to add to every position.
+  final List<double>? rtcCenter;
+
+  /// The number of points.
+  int get length => positions.length ~/ 3;
+}
+
+/// Everything found in a 3D Tiles content file.
+class TileContents {
+  /// The batched models and plain glTF models.
+  final models = <TileModel>[];
+
+  /// The instanced models.
+  final instances = <InstancedModel>[];
+
+  /// The point clouds.
+  final points = <PointCloud>[];
+
+  /// Whether the file held nothing that can be drawn.
+  bool get isEmpty => models.isEmpty && instances.isEmpty && points.isEmpty;
+}
+
+/// Reads a 3D Tiles content file: `.b3dm` (batched 3D model), `.i3dm`
+/// (instanced model), `.pnts` (point cloud), `.cmpt` (several of these) or a
+/// plain `.glb`.
+TileContents decodeTile(Uint8List bytes) {
+  final contents = TileContents();
+  _decode(bytes, contents);
+  return contents;
+}
+
+/// The glTF models of a 3D Tiles content file; see [decodeTile] for
+/// everything in it.
+List<TileModel> decodeTileContent(Uint8List bytes) => decodeTile(bytes).models;
+
+/// The feature table of a tile format: its JSON and its binary part.
+class _FeatureTable {
+  _FeatureTable(this.json, this.binary);
+
+  final Map<String, Object?> json;
+  final Uint8List binary;
+
+  int? integer(String name) => (json[name] as num?)?.toInt();
+
+  List<double>? numbers(String name, int count) {
+    final value = json[name];
+    if (value is! List || value.length < count) return null;
+    return [for (final v in value) (v as num).toDouble()];
+  }
+
+  /// The start of the binary values of [name], or null when it is absent.
+  int? offset(String name) {
+    final value = json[name];
+    if (value is! Map) return null;
+    return (value['byteOffset'] as num?)?.toInt();
+  }
+
+  /// [count] little-endian float32 values of [name].
+  Float32List? floats(String name, int count) {
+    final start = offset(name);
+    if (start == null || start + count * 4 > binary.length) return null;
+    final data = ByteData.sublistView(binary, start, start + count * 4);
+    return Float32List.fromList([
+      for (var i = 0; i < count; i++) data.getFloat32(i * 4, Endian.little),
+    ]);
+  }
+
+  /// [count] little-endian uint16 values of [name].
+  Uint16List? shorts(String name, int count) {
+    final start = offset(name);
+    if (start == null || start + count * 2 > binary.length) return null;
+    final data = ByteData.sublistView(binary, start, start + count * 2);
+    return Uint16List.fromList([
+      for (var i = 0; i < count; i++) data.getUint16(i * 2, Endian.little),
+    ]);
+  }
+
+  /// [count] bytes of [name].
+  Uint8List? bytes(String name, int count) {
+    final start = offset(name);
+    if (start == null || start + count > binary.length) return null;
+    return Uint8List.sublistView(binary, start, start + count);
+  }
+
+  /// `x, y, z` per item: `POSITION`, or `POSITION_QUANTIZED` spread over
+  /// its volume.
+  Float32List? positions(int count) {
+    final plain = floats('POSITION', count * 3);
+    if (plain != null) return plain;
+    final quantized = shorts('POSITION_QUANTIZED', count * 3);
+    final origin = numbers('QUANTIZED_VOLUME_OFFSET', 3);
+    final scale = numbers('QUANTIZED_VOLUME_SCALE', 3);
+    if (quantized == null || origin == null || scale == null) return null;
+    final out = Float32List(count * 3);
+    for (var i = 0; i < out.length; i++) {
+      out[i] = origin[i % 3] + quantized[i] / 65535 * scale[i % 3];
+    }
+    return out;
+  }
+}
+
+/// Reads the feature table that follows a header of [headerLength] bytes
+/// whose lengths start at byte 12.
+_FeatureTable? _featureTable(Uint8List bytes, int headerLength) {
+  final data = ByteData.sublistView(bytes);
+  final jsonLength = data.getUint32(12, Endian.little);
+  final binaryLength = data.getUint32(16, Endian.little);
+  if (headerLength + jsonLength + binaryLength > bytes.length) return null;
+  Map<String, Object?> json = const {};
+  if (jsonLength > 0) {
+    try {
+      final Object? decoded = jsonDecode(
+        utf8.decode(
+          Uint8List.sublistView(bytes, headerLength, headerLength + jsonLength),
+        ),
+      );
+      if (decoded is Map<String, Object?>) json = decoded;
+    } on FormatException {
+      return null;
+    }
+  }
+  final start = headerLength + jsonLength;
+  return _FeatureTable(
+    json,
+    Uint8List.sublistView(bytes, start, start + binaryLength),
+  );
+}
+
+/// A unit vector from its 16-bit octahedral encoding.
+(double, double, double) _octDecode(int x, int y) {
+  var fx = x / 65535 * 2 - 1, fy = y / 65535 * 2 - 1;
+  final fz = 1 - fx.abs() - fy.abs();
+  if (fz < 0) {
+    final ox = fx;
+    fx = (1 - fy.abs()) * (ox < 0 ? -1 : 1);
+    fy = (1 - ox.abs()) * (fy < 0 ? -1 : 1);
+  }
+  final length = math.sqrt(fx * fx + fy * fy + fz * fz);
+  return (fx / length, fy / length, fz / length);
+}
+
+InstancedModel? _instanced(Uint8List bytes) {
+  if (bytes.length < 32) return null;
+  final data = ByteData.sublistView(bytes);
+  final table = _featureTable(bytes, 32);
+  final count = table?.integer('INSTANCES_LENGTH');
+  if (table == null || count == null || count <= 0) return null;
+  final positions = table.positions(count);
+  if (positions == null) return null;
+  final rtc = table.numbers('RTC_CENTER', 3);
+
+  final up = table.floats('NORMAL_UP', count * 3);
+  final right = table.floats('NORMAL_RIGHT', count * 3);
+  final upOct = table.shorts('NORMAL_UP_OCT32P', count * 2);
+  final rightOct = table.shorts('NORMAL_RIGHT_OCT32P', count * 2);
+  final scales = table.floats('SCALE', count);
+  final scales3 = table.floats('SCALE_NON_UNIFORM', count * 3);
+  final eastNorthUp = table.json['EAST_NORTH_UP'] == true;
+
+  final transforms = <Float64List>[];
+  for (var i = 0; i < count; i++) {
+    final x = positions[i * 3] + (rtc?[0] ?? 0);
+    final y = positions[i * 3 + 1] + (rtc?[1] ?? 0);
+    final z = positions[i * 3 + 2] + (rtc?[2] ?? 0);
+    // The columns of the rotation: where the model's x, y and z go.
+    var rx = 1.0, ry = 0.0, rz = 0.0;
+    var ux = 0.0, uy = 1.0, uz = 0.0;
+    var hasFrame = false;
+    if (up != null && right != null) {
+      rx = right[i * 3];
+      ry = right[i * 3 + 1];
+      rz = right[i * 3 + 2];
+      ux = up[i * 3];
+      uy = up[i * 3 + 1];
+      uz = up[i * 3 + 2];
+      hasFrame = true;
+    } else if (upOct != null && rightOct != null) {
+      (rx, ry, rz) = _octDecode(rightOct[i * 2], rightOct[i * 2 + 1]);
+      (ux, uy, uz) = _octDecode(upOct[i * 2], upOct[i * 2 + 1]);
+      hasFrame = true;
+    }
+    var fx = ry * uz - rz * uy;
+    var fy = rz * ux - rx * uz;
+    var fz = rx * uy - ry * ux;
+    if (!hasFrame && eastNorthUp && x * x + y * y + z * z > 1e6) {
+      // East, north and up at the instance, which is in ECEF.
+      final (lat, lon, _) = Wgs84.toGeodetic(x, y, z);
+      final sinLat = math.sin(lat), cosLat = math.cos(lat);
+      final sinLon = math.sin(lon), cosLon = math.cos(lon);
+      rx = -sinLon;
+      ry = cosLon;
+      rz = 0;
+      ux = -sinLat * cosLon;
+      uy = -sinLat * sinLon;
+      uz = cosLat;
+      fx = cosLat * cosLon;
+      fy = cosLat * sinLon;
+      fz = sinLat;
+    }
+    final sx = scales3?[i * 3] ?? scales?[i] ?? 1.0;
+    final sy = scales3?[i * 3 + 1] ?? scales?[i] ?? 1.0;
+    final sz = scales3?[i * 3 + 2] ?? scales?[i] ?? 1.0;
+    transforms.add(
+      Float64List(16)
+        ..[0] = rx * sx
+        ..[1] = ry * sx
+        ..[2] = rz * sx
+        ..[4] = ux * sy
+        ..[5] = uy * sy
+        ..[6] = uz * sy
+        ..[8] = fx * sz
+        ..[9] = fy * sz
+        ..[10] = fz * sz
+        ..[12] = x
+        ..[13] = y
+        ..[14] = z
+        ..[15] = 1,
+    );
+  }
+
+  final batchJson = data.getUint32(20, Endian.little);
+  final batchBinary = data.getUint32(24, Endian.little);
+  final embedded = data.getUint32(28, Endian.little) == 1;
+  final start =
+      32 +
+      data.getUint32(12, Endian.little) +
+      data.getUint32(16, Endian.little) +
+      batchJson +
+      batchBinary;
+  if (start >= bytes.length) return null;
+  final payload = bytes.sublist(start);
+  if (embedded) {
+    return InstancedModel(glb: modernizeGlb(payload), transforms: transforms);
+  }
+  final uri = utf8
+      .decode(payload, allowMalformed: true)
+      .replaceAll('\u0000', '')
+      .trim();
+  return uri.isEmpty ? null : InstancedModel(uri: uri, transforms: transforms);
+}
+
+PointCloud? _pointCloud(Uint8List bytes) {
+  if (bytes.length < 28) return null;
+  final table = _featureTable(bytes, 28);
+  final count = table?.integer('POINTS_LENGTH');
+  if (table == null || count == null || count <= 0) return null;
+  // Draco-compressed points keep their positions elsewhere.
+  final positions = table.positions(count);
+  if (positions == null) return null;
+
+  Uint8List? colors;
+  final rgba = table.bytes('RGBA', count * 4);
+  final rgb = table.bytes('RGB', count * 3);
+  final rgb565 = table.shorts('RGB565', count);
+  if (rgba != null) {
+    colors = Uint8List.fromList(rgba);
+  } else if (rgb != null) {
+    colors = Uint8List(count * 4);
+    for (var i = 0; i < count; i++) {
+      colors[i * 4] = rgb[i * 3];
+      colors[i * 4 + 1] = rgb[i * 3 + 1];
+      colors[i * 4 + 2] = rgb[i * 3 + 2];
+      colors[i * 4 + 3] = 255;
+    }
+  } else if (rgb565 != null) {
+    colors = Uint8List(count * 4);
+    for (var i = 0; i < count; i++) {
+      final v = rgb565[i];
+      colors[i * 4] = ((v >> 11) & 0x1F) * 255 ~/ 31;
+      colors[i * 4 + 1] = ((v >> 5) & 0x3F) * 255 ~/ 63;
+      colors[i * 4 + 2] = (v & 0x1F) * 255 ~/ 31;
+      colors[i * 4 + 3] = 255;
+    }
+  }
+  final constant = table.numbers('CONSTANT_RGBA', 4);
+  return PointCloud(
+    positions: positions,
+    colors: colors,
+    constantColor: constant == null
+        ? const [0.3, 0.3, 0.3, 1]
+        : [for (final c in constant) c / 255],
+    rtcCenter: table.numbers('RTC_CENTER', 3),
+  );
+}
+
+void _decode(Uint8List bytes, TileContents out) {
   if (bytes.length < 12) return;
   final data = ByteData.sublistView(bytes);
   final magic = String.fromCharCodes(bytes, 0, 4);
   switch (magic) {
+    case 'i3dm':
+      final instanced = _instanced(bytes);
+      if (instanced != null) out.instances.add(instanced);
+    case 'pnts':
+      final cloud = _pointCloud(bytes);
+      if (cloud != null) out.points.add(cloud);
     case 'glTF':
-      out.add(TileModel(bytes, rtcCenter: _cesiumRtc(bytes)));
+      final glb = modernizeGlb(bytes);
+      out.models.add(TileModel(glb, rtcCenter: _cesiumRtc(glb)));
     case 'b3dm':
       if (bytes.length < 28) return;
       final featureJson = data.getUint32(12, Endian.little);
@@ -54,8 +376,8 @@ void _decode(Uint8List bytes, List<TileModel> out) {
       final start = 28 + featureJson + featureBinary + batchJson + batchBinary;
       if (start >= bytes.length) return;
       // A copy, so the model owns bytes that start at offset zero.
-      final glb = bytes.sublist(start);
-      out.add(TileModel(glb, rtcCenter: rtc ?? _cesiumRtc(glb)));
+      final glb = modernizeGlb(bytes.sublist(start));
+      out.models.add(TileModel(glb, rtcCenter: rtc ?? _cesiumRtc(glb)));
     case 'cmpt':
       if (bytes.length < 16) return;
       final count = data.getUint32(12, Endian.little);
@@ -67,6 +389,90 @@ void _decode(Uint8List bytes, List<TileModel> out) {
         offset += length;
       }
   }
+}
+
+/// Rewrites a GLB whose materials are written with the retired
+/// `KHR_techniques_webgl` extension (shaders of their own, common in older
+/// tilesets) so that it can be read: every such material becomes a plain
+/// one with the same texture or color. Other GLBs are returned as they are.
+Uint8List modernizeGlb(Uint8List glb) {
+  if (glb.length < 20) return glb;
+  final data = ByteData.sublistView(glb);
+  if (data.getUint32(0, Endian.little) != 0x46546C67) return glb; // "glTF"
+  final jsonLength = data.getUint32(12, Endian.little);
+  if (data.getUint32(16, Endian.little) != 0x4E4F534A) return glb; // "JSON"
+  if (20 + jsonLength > glb.length) return glb;
+  final chunk = Uint8List.sublistView(glb, 20, 20 + jsonLength);
+  if (!_contains(chunk, 'KHR_techniques_webgl')) return glb;
+
+  final Map<String, Object?> json;
+  try {
+    json = jsonDecode(utf8.decode(chunk)) as Map<String, Object?>;
+  } on Object {
+    return glb;
+  }
+  for (final key in ['extensionsRequired', 'extensionsUsed']) {
+    final list = json[key];
+    if (list is List) {
+      final kept = [
+        for (final name in list)
+          if (name != 'KHR_techniques_webgl') name,
+      ];
+      if (kept.isEmpty) {
+        json.remove(key);
+      } else {
+        json[key] = kept;
+      }
+    }
+  }
+  final extensions = json['extensions'];
+  if (extensions is Map) {
+    extensions.remove('KHR_techniques_webgl');
+    if (extensions.isEmpty) json.remove('extensions');
+  }
+  for (final material in (json['materials'] as List? ?? const [])) {
+    if (material is! Map) continue;
+    final own = material['extensions'];
+    if (own is! Map) continue;
+    final technique = own.remove('KHR_techniques_webgl');
+    if (own.isEmpty) material.remove('extensions');
+    if (technique is! Map || material['pbrMetallicRoughness'] != null) continue;
+    final values = technique['values'];
+    final diffuse = values is Map ? values['u_diffuse'] : null;
+    material['pbrMetallicRoughness'] = <String, Object?>{
+      // A texture, or a color.
+      if (diffuse is Map && diffuse['index'] is num)
+        'baseColorTexture': {
+          'index': diffuse['index'],
+          'texCoord': ?diffuse['texCoord'],
+        }
+      else if (diffuse is List && diffuse.length >= 3)
+        'baseColorFactor': [...diffuse.take(4), if (diffuse.length == 3) 1],
+      'metallicFactor': 0,
+      'roughnessFactor': 1,
+    };
+  }
+
+  var text = utf8.encode(jsonEncode(json));
+  final padding = (4 - text.length % 4) % 4;
+  if (padding > 0) {
+    text = Uint8List.fromList([
+      ...text,
+      for (var i = 0; i < padding; i++) 0x20,
+    ]);
+  }
+  final rest = Uint8List.sublistView(glb, 20 + jsonLength);
+  final out = Uint8List(20 + text.length + rest.length);
+  ByteData.sublistView(out)
+    ..setUint32(0, 0x46546C67, Endian.little)
+    ..setUint32(4, data.getUint32(4, Endian.little), Endian.little)
+    ..setUint32(8, out.length, Endian.little)
+    ..setUint32(12, text.length, Endian.little)
+    ..setUint32(16, 0x4E4F534A, Endian.little);
+  out
+    ..setAll(20, text)
+    ..setAll(20 + text.length, rest);
+  return out;
 }
 
 /// Reads the `CESIUM_RTC` extension of a GLB, if it has one.

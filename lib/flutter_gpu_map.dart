@@ -35,6 +35,7 @@ export 'src/style/style_layer.dart';
 export 'src/style/zoom_value.dart';
 export 'src/terrain/map_terrain.dart';
 export 'src/tiles/raster_sources.dart';
+export 'src/tiles3d/cutout.dart' show MapCutout;
 export 'src/tiles/tile_source.dart';
 export 'src/widgets/map_marker.dart';
 export 'src/widgets/gpu_map.dart';

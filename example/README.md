@@ -7,7 +7,10 @@ vector map.
 The layers button switches the ground between the vector map and image maps
 (OpenStreetMap, OpenTopoMap, CyclOSM, Humanitarian) and adds a hiking or
 cycling route overlay. The mountain button turns terrain on, the sun button
-hillshade, the waves button contour lines.
+hillshade, the waves button contour lines. In the 3D Tiles mode a menu
+offers the free sample tilesets of the 3D Tiles repository: levels of detail,
+instanced trees, a point cloud, implicit quadtree and octree, and a second
+tileset that replaces the first where it stands.
 
 ```sh
 flutter run -d chrome   # or any other device

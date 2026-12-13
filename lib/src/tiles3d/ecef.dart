@@ -71,6 +71,41 @@ abstract final class Wgs84 {
 /// matrices hold exactly, so tile transforms are composed here and only the
 /// final, camera-relative result is handed to the renderer.
 abstract final class Mat4d {
+  /// The matrix that takes local coordinates at a place on the globe (x
+  /// east, y north, z up, in meters) to ECEF: [latitude] and [longitude] in
+  /// radians, [height] in meters. The local frame is first enlarged by
+  /// [scale] and turned clockwise by [heading] radians.
+  static Float64List eastNorthUp(
+    double latitude,
+    double longitude,
+    double height, {
+    double heading = 0,
+    double scale = 1,
+  }) {
+    final (x, y, z) = Wgs84.toEcef(latitude, longitude, height);
+    final sinLat = math.sin(latitude), cosLat = math.cos(latitude);
+    final sinLon = math.sin(longitude), cosLon = math.cos(longitude);
+    final east = [-sinLon, cosLon, 0.0];
+    final north = [-sinLat * cosLon, -sinLat * sinLon, cosLat];
+    final up = [cosLat * cosLon, cosLat * sinLon, sinLat];
+    // Turning clockwise takes local x toward the south and y toward the east.
+    final c = math.cos(heading) * scale, s = math.sin(heading) * scale;
+    return Float64List(16)
+      ..[0] = east[0] * c - north[0] * s
+      ..[1] = east[1] * c - north[1] * s
+      ..[2] = east[2] * c - north[2] * s
+      ..[4] = east[0] * s + north[0] * c
+      ..[5] = east[1] * s + north[1] * c
+      ..[6] = east[2] * s + north[2] * c
+      ..[8] = up[0] * scale
+      ..[9] = up[1] * scale
+      ..[10] = up[2] * scale
+      ..[12] = x
+      ..[13] = y
+      ..[14] = z
+      ..[15] = 1;
+  }
+
   /// The identity matrix.
   static Float64List identity() => Float64List(16)
     ..[0] = 1

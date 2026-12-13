@@ -9,6 +9,15 @@
 * Street names bend with their roads, letter by letter, and turn around
   rather than read upside down.
 * `MapStyles.cycling()`: the vector map for cyclists.
+* 3D Tiles: implicit tiling (quadtrees and octrees, `.subtree` files),
+  instanced models (`.i3dm`), point clouds (`.pnts`), viewer request
+  volumes, and `Tiles3DLayer.ion` for Cesium ion assets.
+* Several 3D Tiles layers can share a map: one with `replaceBelow` cuts the
+  layers before it away where it stands (`footprint`). Custom layers take
+  part through `MapLayerRenderer.cutouts` and `MapLayerHost.cutoutsAbove`.
+* `Tiles3DLayer.origin`, `originHeight`, `heading` and `scale` place a
+  tileset that has no location of its own.
+
 * Terrain: `GpuMap.terrain` (`MapTerrain`, `ElevationSource`,
   `ElevationSources.terrarium`) gives the ground real heights from elevation
   tiles in Terrarium or Mapbox Terrain-RGB encoding. Vector and raster

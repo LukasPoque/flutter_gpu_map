@@ -48,11 +48,30 @@ enum BaseMap {
 
 const _brandenburgGate = LatLng(52.5163, 13.3777);
 
-/// A sample tileset published by Cesium (Apache 2.0): a few city blocks
-/// and a tower near Philadelphia.
-const _sampleTileset =
-    'https://raw.githubusercontent.com/CesiumGS/3d-tiles-samples/main/'
-    '1.0/TilesetWithRequestVolume/tileset.json';
+/// The free sample tilesets of the 3D Tiles repository (Apache 2.0). The
+/// 1.0 samples stand near Philadelphia; the 1.1 samples have no place on the
+/// globe and are put there.
+enum Tileset {
+  city('City blocks', '1.0/TilesetWithRequestVolume'),
+  dragon('Dragon, levels of detail', '1.0/TilesetWithDiscreteLOD'),
+  trees('Instanced trees', '1.0/TilesetWithTreeBillboards'),
+  quadtree('Implicit quadtree', '1.1/SparseImplicitQuadtree', local: true),
+  octree('Implicit octree', '1.1/SparseImplicitOctree', local: true),
+  contents('Several contents', '1.1/MultipleContents', local: true);
+
+  const Tileset(this.label, this.path, {this.local = false});
+
+  final String label;
+  final String path;
+
+  /// Whether the tileset is a model in its own coordinates.
+  final bool local;
+
+  String get url =>
+      'https://raw.githubusercontent.com/CesiumGS/3d-tiles-samples/main/'
+      '$path/tileset.json';
+}
+
 const _sampleTilesetCenter = LatLng(40.0425, -75.6125);
 
 /// Only the buildings of the vector map, to stand on an image map.
@@ -84,6 +103,11 @@ class _MapPageState extends State<MapPage> {
   /// A style read from a MapLibre style document (the `style` parameter).
   MapStyle? _jsonStyle;
 
+  /// The tileset of the 3D Tiles mode, and one put on top of it that
+  /// replaces it where it stands.
+  Tileset _tileset = Tileset.city;
+  Tileset? _overlay;
+
   @override
   void initState() {
     super.initState();
@@ -103,6 +127,9 @@ class _MapPageState extends State<MapPage> {
     _terrain = query['terrain'] == '1';
     _hillshade = query['hillshade'] == '1';
     _contours = query['contours'] == '1';
+    // &tiles=quadtree&overlay=dragon
+    _tileset = Tileset.values.asNameMap()[query['tiles']] ?? Tileset.city;
+    _overlay = Tileset.values.asNameMap()[query['overlay']];
     // &style=https://tiles.openfreemap.org/styles/liberty
     if (query['style'] case final url?) _loadStyle(url);
     final start = _cameraFor(_demo);
@@ -162,6 +189,16 @@ class _MapPageState extends State<MapPage> {
     );
   }
 
+  Tiles3DLayer _tilesLayer(Tileset tileset, {bool replaceBelow = false}) =>
+      Tiles3DLayer(
+        url: tileset.url,
+        replaceBelow: replaceBelow,
+        // The samples without a place on the globe are unit cubes: made 60 m
+        // wide and put beside the tower.
+        origin: tileset.local ? const LatLng(40.0420, -75.6131) : null,
+        scale: tileset.local ? 60 : 1,
+      );
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -169,6 +206,7 @@ class _MapPageState extends State<MapPage> {
         controller: _controller,
         terrain: _terrain ? const MapTerrain() : null,
         maxPitch: _terrain ? 75 : 60,
+        maxZoom: 24,
         // Bottom layer first.
         layers: [
           if (_base.source case final source?) ...[
@@ -189,7 +227,12 @@ class _MapPageState extends State<MapPage> {
           if (_contours) const ContourLayer(),
           if (_trails case final kind?)
             RasterTileLayer(source: RasterSources.waymarkedTrails(kind)),
-          if (_demo == Demo.tiles3d) const Tiles3DLayer(url: _sampleTileset),
+          if (_demo == Demo.tiles3d) ...[
+            _tilesLayer(_tileset),
+            // A later layer replaces the earlier ones where it stands.
+            if (_overlay case final overlay?)
+              _tilesLayer(overlay, replaceBelow: true),
+          ],
         ],
         children: [
           const MapMarker(
@@ -237,6 +280,13 @@ class _MapPageState extends State<MapPage> {
                       onBase: (base) => setState(() => _base = base),
                       onTrails: (kind) => setState(() => _trails = kind),
                     ),
+                    if (_demo == Demo.tiles3d)
+                      _TilesetButton(
+                        tileset: _tileset,
+                        overlay: _overlay,
+                        onTileset: (value) => setState(() => _tileset = value),
+                        onOverlay: (value) => setState(() => _overlay = value),
+                      ),
                     _MapButton(
                       icon: _terrain ? Icons.terrain : Icons.landscape_outlined,
                       tooltip: 'Terrain',
@@ -348,6 +398,48 @@ class _LayersButton extends StatelessWidget {
       builder: (context, controller, _) => _MapButton(
         icon: Icons.layers_outlined,
         tooltip: 'Map layers',
+        onPressed: () =>
+            controller.isOpen ? controller.close() : controller.open(),
+      ),
+    );
+  }
+}
+
+/// Opens a menu to pick the sample tileset and one to put on top of it.
+class _TilesetButton extends StatelessWidget {
+  const _TilesetButton({
+    required this.tileset,
+    required this.overlay,
+    required this.onTileset,
+    required this.onOverlay,
+  });
+
+  final Tileset tileset;
+  final Tileset? overlay;
+  final ValueChanged<Tileset> onTileset;
+  final ValueChanged<Tileset?> onOverlay;
+
+  @override
+  Widget build(BuildContext context) {
+    return MenuAnchor(
+      menuChildren: [
+        for (final value in Tileset.values)
+          RadioMenuButton<Tileset>(
+            value: value,
+            groupValue: tileset,
+            onChanged: (value) => onTileset(value!),
+            child: Text(value.label),
+          ),
+        const Divider(height: 8),
+        CheckboxMenuButton(
+          value: overlay != null,
+          onChanged: (on) => onOverlay(on! ? Tileset.octree : null),
+          child: const Text('Cubes on top, replacing what is under them'),
+        ),
+      ],
+      builder: (context, controller, _) => _MapButton(
+        icon: Icons.view_in_ar_outlined,
+        tooltip: '3D Tiles samples',
         onPressed: () =>
             controller.isOpen ? controller.close() : controller.open(),
       ),

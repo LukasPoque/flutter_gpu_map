@@ -424,6 +424,60 @@ lowers a tileset that does not sit on the map's ground (the map is flat, at
 ellipsoid height 0), `headers` carries API keys, and `onLoaded` tells you where
 the tileset is.
 
+What is read of 3D Tiles 1.0 and 1.1:
+
+| | |
+| --- | --- |
+| Tile trees | explicit, nested tilesets, and implicit quadtrees and octrees with `.subtree` files |
+| Content | `.b3dm`, `.i3dm` (instanced models), `.pnts` (point clouds), `.cmpt`, `.glb`, `.gltf`; several contents per tile |
+| glTF | Draco and meshopt compression, KTX2 / Basis textures, WebP, quantized meshes, `CESIUM_RTC` |
+| Bounding volumes | box, region, sphere; viewer request volumes |
+| Refinement | `ADD` and `REPLACE`, by screen space error |
+
+**Cesium ion.** `Tiles3DLayer.ion` streams an asset of your ion account, or
+one from its asset depot:
+
+```dart
+const Tiles3DLayer.ion(assetId: 96188, accessToken: '...')
+```
+
+**Several tilesets, one replacing the other.** Layers are ordered: give the
+detailed tileset `replaceBelow` and put it after the coarse one. Where it
+stands, the 3D Tiles layers before it are cut away, so a drone capture of
+one house replaces that house in a city model:
+
+```dart
+GpuMap(
+  layers: [
+    const VectorTileLayer(),
+    const Tiles3DLayer(url: 'https://example.com/city/tileset.json'),
+    const Tiles3DLayer.ion(
+      assetId: 123456,
+      accessToken: '...',
+      replaceBelow: true,
+      // The outline of the house; left out, the ground under the
+      // tileset's bounding volume is cleared.
+      footprint: [LatLng(52.5201, 13.4049), LatLng(52.5201, 13.4053), ...],
+    ),
+  ],
+)
+```
+
+A photorealistic base such as Google's 3D Tiles goes in as the coarse layer:
+`Tiles3DLayer(url: 'https://tile.googleapis.com/v1/3dtiles/root.json?key=...')`.
+
+**Models without a place on the globe.** `origin`, `originHeight`, `heading`
+and `scale` put a tileset that is in its own coordinates (x east, y north,
+z up) somewhere:
+
+```dart
+const Tiles3DLayer(
+  url: 'https://example.com/model/tileset.json',
+  origin: LatLng(40.0425, -75.6125),
+  scale: 10,
+)
+```
+
 ### Markers and overlays
 
 `GpuMap.children` are ordinary widgets on top of the map. `MapMarker` pins
@@ -508,9 +562,11 @@ it yourself.
 
 * **Android, iOS, Linux and Windows are untested.** Only the web and macOS
   builds have been run so far.
-* **3D Tiles:** explicit tiling with `b3dm`, `glb`, `gltf` and `cmpt` content.
-  Implicit tiling, instanced models (`i3dm`) and point clouds (`pnts`) are not
-  supported yet. Tested with Cesium's sample tilesets only.
+* **3D Tiles:** no metadata (properties of features cannot be read or
+  styled), no Draco-compressed point clouds, and bounding volumes are
+  handled as spheres. A layer that replaces the ones below removes whole
+  triangles, so the edge of the cut is as fine as the mesh. Tested with the
+  sample tilesets of the 3D Tiles repository.
 * **Contour lines** carry no height labels yet. Terrain, hillshade and
   contours each download their own copy of the elevation tiles.
 * **Terrain:** off by default. 3D Tiles are placed by ellipsoid height and

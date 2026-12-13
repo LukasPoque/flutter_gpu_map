@@ -59,11 +59,28 @@ double _log2(double x) => math.log(x) / math.ln2;
 /// lines up with the vector map beneath it. Use it on its own for a map made
 /// only of 3D Tiles.
 ///
-/// Supported: tilesets 1.0 and 1.1 with explicit tile trees, nested
-/// tilesets, box, region and sphere bounding volumes, `ADD` and `REPLACE`
-/// refinement, and `.b3dm`, `.glb`, `.gltf` and `.cmpt` content. Not yet
-/// supported: implicit tiling, instanced models (`.i3dm`) and point clouds
-/// (`.pnts`).
+/// Supported: tilesets 1.0 and 1.1 with explicit and implicit tile trees
+/// (quadtrees and octrees), nested tilesets, box, region and sphere bounding
+/// volumes, viewer request volumes, `ADD` and `REPLACE` refinement, several
+/// contents per tile, and `.b3dm`, `.i3dm`, `.pnts`, `.cmpt`, `.glb` and
+/// `.gltf` content, including Draco, meshopt and KTX2 compressed glTF.
+///
+/// Several tilesets can share a map. Give the detailed one [replaceBelow]
+/// and put it after the coarse one, and the coarse one is cut away where the
+/// detailed one stands:
+///
+/// ```dart
+/// GpuMap(
+///   layers: [
+///     const Tiles3DLayer(url: 'https://example.com/city/tileset.json'),
+///     const Tiles3DLayer.ion(
+///       assetId: 123456,
+///       accessToken: '...',
+///       replaceBelow: true,
+///     ),
+///   ],
+/// )
+/// ```
 class Tiles3DLayer extends MapLayer {
   /// Creates a 3D Tiles layer for the tileset at [url].
   const Tiles3DLayer({
@@ -73,13 +90,84 @@ class Tiles3DLayer extends MapLayer {
     this.heightOffset = 0,
     this.maxLoadedTiles = 96,
     this.moveCameraOnLoad = false,
+    this.replaceBelow = false,
+    this.footprint,
+    this.pointSize = 3,
+    this.origin,
+    this.originHeight = 0,
+    this.heading = 0,
+    this.scale = 1,
     this.attribution,
     this.onLoaded,
     this.httpClient,
-  });
+  }) : ionAssetId = null,
+       ionAccessToken = null,
+       ionServer = '';
 
-  /// The URL of the `tileset.json`.
+  /// Creates a 3D Tiles layer for an asset of [Cesium ion](https://ion.cesium.com):
+  /// a tileset you uploaded, or one from its asset depot. [accessToken] is
+  /// a token of your ion account that may read the asset.
+  const Tiles3DLayer.ion({
+    required int assetId,
+    required String accessToken,
+    this.ionServer = 'https://api.cesium.com',
+    this.headers = const {},
+    this.maximumScreenSpaceError = 16,
+    this.heightOffset = 0,
+    this.maxLoadedTiles = 96,
+    this.moveCameraOnLoad = false,
+    this.replaceBelow = false,
+    this.footprint,
+    this.pointSize = 3,
+    this.origin,
+    this.originHeight = 0,
+    this.heading = 0,
+    this.scale = 1,
+    this.attribution,
+    this.onLoaded,
+    this.httpClient,
+  }) : url = '',
+       ionAssetId = assetId,
+       ionAccessToken = accessToken;
+
+  /// The URL of the `tileset.json`. Empty for a Cesium ion asset.
   final String url;
+
+  /// The Cesium ion asset to show, or null for a tileset at [url].
+  final int? ionAssetId;
+
+  /// The Cesium ion access token for [ionAssetId].
+  final String? ionAccessToken;
+
+  /// The Cesium ion server.
+  final String ionServer;
+
+  /// Whether this tileset replaces what the 3D Tiles layers before it in
+  /// `GpuMap.layers` show where it stands: their triangles inside this
+  /// tileset's [footprint] are not drawn.
+  final bool replaceBelow;
+
+  /// The outline of the area [replaceBelow] clears. Null uses the ground
+  /// under the tileset's bounding volume, which is often larger than the
+  /// model; give the true outline for a clean edge.
+  final List<LatLng>? footprint;
+
+  /// The size of the points of point clouds, in logical pixels.
+  final double pointSize;
+
+  /// Where to put a tileset that has no place on the globe (a model in its
+  /// own coordinates, x east, y north and z up in meters): its origin goes
+  /// here. Null (the default) for a tileset that says where it is.
+  final LatLng? origin;
+
+  /// The height of [origin] above the ellipsoid, in meters.
+  final double originHeight;
+
+  /// With [origin]: turns the tileset clockwise by this many degrees.
+  final double heading;
+
+  /// With [origin]: enlarges the tileset.
+  final double scale;
 
   /// Extra HTTP headers for every request (an API key, for example).
   final Map<String, String> headers;

@@ -1,0 +1,45 @@
+// A point cloud: every point is a small square facing the camera, the same
+// size in pixels at any distance.
+//
+// Vertex streams:
+//   position  the point, four times
+//   normal    corner x, corner y (-1 or 1), 0
+//   color     linear rgba
+material {
+  name: "GpuMapPoints",
+  shading_model: unlit,
+  blending: opaque,
+  culling: none,
+
+  parameters: [
+    // The side of a point in logical pixels.
+    { type: float, name: point_size, default: 3.0 },
+    // Scene units covered by one logical pixel at the map center.
+    { type: float, name: units_per_pixel, default: 1.0 },
+    // Distance from the camera to the map center.
+    { type: float, name: camera_distance, default: 1.0 },
+    { type: vec3, name: camera_right, default: [1, 0, 0] },
+    { type: vec3, name: camera_up, default: [0, 0, 1] },
+    { type: vec3, name: view_direction, default: [0, -1, 0] },
+  ],
+}
+
+vertex {
+  void Vertex(inout VertexInputs vertex) {
+    vec3 center = vertex.world_position;
+    float depth = dot(center - vertex.camera_position, material_params.view_direction);
+    float half_side = 0.5 * material_params.point_size * material_params.units_per_pixel *
+        depth / material_params.camera_distance;
+    vertex.world_position = center +
+        (material_params.camera_right * vertex.normal.x +
+         material_params.camera_up * vertex.normal.y) * half_side;
+    vertex.world_normal = vec3(0.0, 1.0, 0.0);
+  }
+}
+
+fragment {
+  void Surface(inout MaterialInputs material) {
+    material.base_color = vec4(GetVertexColor().rgb, 1.0);
+    PrepareMaterial(material);
+  }
+}
