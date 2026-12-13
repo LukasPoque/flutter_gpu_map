@@ -97,6 +97,11 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
   @override
   void attach(MapLayerHost host) {
     super.attach(host);
+    // The map's cache, unless the layer brings a client of its own.
+    if (layer.httpClient == null && host.httpClient != null) {
+      _fetcher.close();
+      _fetcher = TileFetcher(client: host.httpClient);
+    }
     _loadMaterial();
     _resolveSource();
   }
@@ -105,7 +110,7 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
   void didUpdateLayer(ContourLayer oldLayer) {
     if (!identical(oldLayer.httpClient, layer.httpClient)) {
       _fetcher.close();
-      _fetcher = TileFetcher(client: layer.httpClient);
+      _fetcher = TileFetcher(client: layer.httpClient ?? host.httpClient);
     }
     if (oldLayer.source != layer.source) {
       _dem.clear();

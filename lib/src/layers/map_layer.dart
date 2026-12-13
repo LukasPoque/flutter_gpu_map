@@ -2,6 +2,7 @@ import 'dart:ui' show Color;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_scene/scene.dart';
+import 'package:http/http.dart' as http;
 
 import '../camera/map_controller.dart';
 import '../camera/map_viewport.dart';
@@ -35,6 +36,11 @@ abstract interface class MapLayerHost {
 
   /// The heights of the ground, or null when the map has no terrain.
   MapTerrainSurface? get terrain;
+
+  /// The HTTP client of the map's cache (`GpuMap.cache`), or null without
+  /// one. A layer that downloads should use it unless it was given a client
+  /// of its own, and must not close it.
+  http.Client? get httpClient;
 
   /// The areas that the layers after [renderer] in the map's layer list
   /// have claimed for themselves (see [MapLayerRenderer.cutouts]).

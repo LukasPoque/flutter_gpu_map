@@ -1,0 +1,557 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+
+import '../geo/lat_lng.dart';
+import '../geo/tile_id.dart';
+import '../geo/web_mercator.dart';
+import '../layers/contour_layer.dart';
+import '../layers/hillshade_layer.dart';
+import '../layers/map_layer.dart';
+import '../layers/raster_tile_layer.dart';
+import '../layers/tiles3d_layer.dart';
+import '../layers/vector_tile_layer.dart';
+import '../terrain/map_terrain.dart';
+import '../tiles/tile_fetcher.dart';
+import '../tiles/tile_source.dart';
+import '../tiles3d/cesium_ion.dart';
+import '../tiles3d/ecef.dart';
+import '../tiles3d/implicit_tiling.dart';
+import '../tiles3d/tileset.dart';
+import 'map_cache.dart';
+
+/// An area of the map and the zoom levels to have of it.
+@immutable
+class MapRegion {
+  /// Creates a region: [bounds] from [minZoom] to [maxZoom], both as the
+  /// camera counts zoom.
+  const MapRegion({
+    required this.bounds,
+    this.minZoom = 0,
+    required this.maxZoom,
+  }) : assert(minZoom <= maxZoom);
+
+  /// The area.
+  final LatLngBounds bounds;
+
+  /// The zoom levels the map will be looked at with.
+  final double minZoom, maxZoom;
+
+  /// The first and last column and row of the tiles of zoom [z] that touch
+  /// the area. When the area crosses the antimeridian, the first column is
+  /// higher than the last.
+  ({int west, int east, int north, int south}) tileRange(int z) {
+    final n = 1 << z;
+    int column(double lng) =>
+        (WebMercator.xFromLng(LatLng(0, lng).wrapped.longitude) * n)
+            .floor()
+            .clamp(0, n - 1);
+    int row(double lat) =>
+        (WebMercator.yFromLat(lat) * n).floor().clamp(0, n - 1);
+    return (
+      west: column(bounds.southwest.longitude),
+      east: column(bounds.northeast.longitude),
+      north: row(bounds.northeast.latitude),
+      south: row(bounds.southwest.latitude),
+    );
+  }
+
+  /// The tiles of zoom [z] that touch the area.
+  Iterable<TileId> tiles(int z) sync* {
+    final range = tileRange(z);
+    final n = 1 << z;
+    final columns = range.east >= range.west
+        ? range.east - range.west + 1
+        : n - range.west + range.east + 1;
+    for (var y = range.north; y <= range.south; y++) {
+      for (var i = 0; i < columns; i++) {
+        yield TileId(z, (range.west + i) % n, y);
+      }
+    }
+  }
+
+  /// How many tiles of zoom [z] touch the area.
+  int tileCount(int z) {
+    final range = tileRange(z);
+    final columns = range.east >= range.west
+        ? range.east - range.west + 1
+        : (1 << z) - range.west + range.east + 1;
+    return columns * (range.south - range.north + 1);
+  }
+
+  /// The tile zoom levels that a source with tiles from [sourceMinZoom] to
+  /// [sourceMaxZoom], [tileSize] pixels wide, is asked for when the map
+  /// shows this region. Sources stop at some zoom and are enlarged beyond
+  /// it, so a region zoomed in further still needs their last level.
+  ({int min, int max}) tileZooms({
+    required int sourceMinZoom,
+    required int sourceMaxZoom,
+    int tileSize = 512,
+  }) {
+    // A map of 512-pixel tiles at zoom z shows 256-pixel tiles of z + 1.
+    final offset = math.log(WebMercator.tileSize / tileSize) / math.ln2;
+    final low = (minZoom + offset).floor().clamp(sourceMinZoom, sourceMaxZoom);
+    final high = (maxZoom + offset).ceil().clamp(sourceMinZoom, sourceMaxZoom);
+    return (min: low, max: high);
+  }
+}
+
+/// How far a [MapDownload] is.
+@immutable
+class MapDownloadProgress {
+  /// Creates a progress report.
+  const MapDownloadProgress({
+    this.done = 0,
+    this.total = 0,
+    this.failed = 0,
+    this.bytes = 0,
+    this.isFinished = false,
+    this.isCancelled = false,
+    this.isTruncated = false,
+  });
+
+  /// Requests that are through, failed ones included.
+  final int done;
+
+  /// Requests known so far. It grows while tile sets are being read: what a
+  /// 3D tileset holds is only known tile by tile.
+  final int total;
+
+  /// Requests that failed for good.
+  final int failed;
+
+  /// Bytes received, from the network or from the store.
+  final int bytes;
+
+  /// Whether nothing is left to do.
+  final bool isFinished;
+
+  /// Whether the download was stopped by [MapDownload.cancel].
+  final bool isCancelled;
+
+  /// Whether the download stopped adding requests because it reached its
+  /// limit: the region is then not complete.
+  final bool isTruncated;
+
+  /// [done] of [total], from 0 to 1.
+  double get fraction => total == 0 ? 0 : done / total;
+
+  @override
+  String toString() =>
+      '$done of $total requests, $failed failed, '
+      '${(bytes / 1048576).toStringAsFixed(1)} MiB'
+      '${isTruncated ? ', truncated' : ''}'
+      '${isCancelled
+          ? ', cancelled'
+          : isFinished
+          ? ', finished'
+          : ''}';
+}
+
+/// A download of map data for offline use, started by
+/// `MapCache.download`.
+abstract class MapDownload {
+  /// How far the download is: a report after every request.
+  Stream<MapDownloadProgress> get progress;
+
+  /// The latest report.
+  MapDownloadProgress get current;
+
+  /// Completes with the last report when nothing is left to do, also after
+  /// [cancel]. Single requests that fail do not make it fail: see
+  /// [MapDownloadProgress.failed] and [errors].
+  Future<MapDownloadProgress> get done;
+
+  /// What went wrong with the first few requests that failed.
+  List<String> get errors;
+
+  /// Stops the download. What is in the store already stays there.
+  void cancel();
+}
+
+/// Downloads of whole areas into a [MapCache].
+extension MapCacheDownloads on MapCache {
+  /// Downloads everything the given layers, terrain and sources need to
+  /// show [region], and keeps it in the store as the region called [name]
+  /// until `removeRegion(name)`.
+  ///
+  /// ```dart
+  /// final download = cache.download(
+  ///   'berlin',
+  ///   MapRegion(
+  ///     bounds: LatLngBounds(
+  ///       southwest: LatLng(52.45, 13.25),
+  ///       northeast: LatLng(52.58, 13.50),
+  ///     ),
+  ///     minZoom: 10,
+  ///     maxZoom: 16,
+  ///   ),
+  ///   layers: const [VectorTileLayer()],
+  ///   terrain: const MapTerrain(),
+  /// );
+  /// download.progress.listen((p) => print(p.fraction));
+  /// await download.done;
+  /// ```
+  ///
+  /// Of the [layers], `VectorTileLayer` (tiles and sprites),
+  /// `RasterTileLayer`, `HillshadeLayer`, `ContourLayer` and `Tiles3DLayer`
+  /// are read; others are left out. [sources] and [urls] add tile sets and
+  /// single files of your own (a style document, a font).
+  ///
+  /// A 3D tileset has no zoom levels: [detail] says how fine its tiles
+  /// have to be, as their error in meters. Two meters is enough for a view
+  /// of a district; half a meter shows single buildings sharply and takes
+  /// many times the space.
+  ///
+  /// With [highDpi], images are fetched in double resolution where a source
+  /// has them, as maps on dense screens ask for them.
+  ///
+  /// The download makes at most [concurrency] requests at a time and stops
+  /// adding new ones after [limit]: large areas at high zoom are millions
+  /// of tiles. Mind the terms of the services you download from; many tile
+  /// servers do not allow bulk downloads.
+  MapDownload download(
+    String name,
+    MapRegion region, {
+    List<MapLayer> layers = const [],
+    MapTerrain? terrain,
+    List<TileSource> sources = const [],
+    List<Uri> urls = const [],
+    double detail = 2,
+    bool highDpi = false,
+    int concurrency = 6,
+    int limit = 100000,
+  }) {
+    final downloader = _Downloader(
+      clientFor(name),
+      region,
+      detail: detail,
+      highDpi: highDpi,
+      concurrency: concurrency,
+      limit: limit,
+    );
+    for (final layer in layers) {
+      switch (layer) {
+        case VectorTileLayer():
+          final style = layer.effectiveStyle;
+          downloader.addSource(style.source);
+          if (style.sprite case final sprite?) {
+            for (final suffix in const ['', '@2x']) {
+              downloader
+                ..addUrl(Uri.parse('$sprite$suffix.json'), optional: true)
+                ..addUrl(Uri.parse('$sprite$suffix.png'), optional: true);
+            }
+          }
+        case RasterTileLayer():
+          downloader.addSource(layer.source, tileSize: layer.source.tileSize);
+        case HillshadeLayer():
+          downloader.addSource(layer.source, elevation: true);
+        case ContourLayer():
+          downloader.addSource(layer.source, elevation: true);
+        case Tiles3DLayer():
+          downloader.addTileset(layer);
+      }
+    }
+    if (terrain != null) downloader.addSource(terrain.source, elevation: true);
+    for (final source in sources) {
+      downloader.addSource(
+        source,
+        tileSize: source is RasterTileSource ? source.tileSize : 512,
+      );
+    }
+    urls.forEach(downloader.addUrl);
+    downloader.start();
+    return downloader;
+  }
+}
+
+class _Downloader implements MapDownload {
+  _Downloader(
+    this._client,
+    this._region, {
+    required this.detail,
+    required this.highDpi,
+    required this.concurrency,
+    required this.limit,
+  }) : _fetcher = TileFetcher(client: _client);
+
+  final http.Client _client;
+  final TileFetcher _fetcher;
+  final MapRegion _region;
+  final double detail;
+  final bool highDpi;
+  final int concurrency;
+  final int limit;
+
+  final _queue = Queue<Future<void> Function()>();
+  final _progress = StreamController<MapDownloadProgress>.broadcast();
+  final _done = Completer<MapDownloadProgress>();
+  int _active = 0;
+  int _finished = 0, _total = 0, _failed = 0, _bytes = 0;
+  bool _cancelled = false, _truncated = false, _started = false;
+
+  @override
+  final List<String> errors = [];
+
+  @override
+  Stream<MapDownloadProgress> get progress => _progress.stream;
+
+  @override
+  Future<MapDownloadProgress> get done => _done.future;
+
+  @override
+  MapDownloadProgress get current => MapDownloadProgress(
+    done: _finished,
+    total: _total,
+    failed: _failed,
+    bytes: _bytes,
+    isFinished: _done.isCompleted,
+    isCancelled: _cancelled,
+    isTruncated: _truncated,
+  );
+
+  @override
+  void cancel() {
+    if (_done.isCompleted) return;
+    _cancelled = true;
+    _total -= _queue.length;
+    _queue.clear();
+    _pump();
+  }
+
+  void start() {
+    _started = true;
+    // Also when there is nothing to do, and never before the caller has
+    // the download in hand.
+    scheduleMicrotask(_pump);
+  }
+
+  /// Adds a piece of work; false when the limit is reached.
+  bool _add(Future<void> Function() work) {
+    if (_cancelled) return false;
+    if (_total >= limit) {
+      _truncated = true;
+      return false;
+    }
+    _total++;
+    _queue.add(work);
+    if (_started) _pump();
+    return true;
+  }
+
+  void _pump() {
+    while (_active < concurrency && _queue.isNotEmpty) {
+      _active++;
+      _run(_queue.removeFirst());
+    }
+    if (_active == 0 && _queue.isEmpty && !_done.isCompleted) {
+      _done.complete(
+        MapDownloadProgress(
+          done: _finished,
+          total: _total,
+          failed: _failed,
+          bytes: _bytes,
+          isFinished: true,
+          isCancelled: _cancelled,
+          isTruncated: _truncated,
+        ),
+      );
+      _progress
+        ..add(current)
+        ..close();
+    }
+  }
+
+  Future<void> _run(Future<void> Function() work) async {
+    try {
+      await work();
+    } on Object catch (error) {
+      _failed++;
+      if (errors.length < 20) errors.add(_describe(error));
+    }
+    _active--;
+    _finished++;
+    if (!_progress.isClosed) _progress.add(current);
+    _pump();
+  }
+
+  /// What to note for [error]: never an address with a key in it.
+  static String _describe(Object error) => switch (error) {
+    http.ClientException() => '${error.message} (${_shown(error.uri)})',
+    TileFetchException() => '${error.message} (${_shown(error.uri)})',
+    _ => '$error',
+  };
+
+  static String _shown(Uri? uri) => uri == null ? '' : MapCache.defaultKey(uri);
+
+  /// Downloads [uri], twice more when it fails. A file that is not there
+  /// counts as done: there is nothing to have.
+  Future<Uint8List> _get(
+    Uri uri, {
+    Map<String, String> headers = const {},
+    bool optional = true,
+  }) async {
+    for (var attempt = 0; ; attempt++) {
+      try {
+        final response = await _client.get(uri, headers: headers);
+        final status = response.statusCode;
+        if (status == 200 || (optional && (status == 204 || status == 404))) {
+          _bytes += response.bodyBytes.length;
+          return response.bodyBytes;
+        }
+        throw http.ClientException('HTTP $status', uri);
+      } on Exception {
+        if (attempt >= 2 || _cancelled) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 300 << attempt));
+      }
+    }
+  }
+
+  void addUrl(Uri uri, {bool optional = false}) =>
+      _add(() => _get(uri, optional: optional));
+
+  /// The tiles of [source] over the region. [elevation] sources are asked
+  /// for a level deeper than their images alone would need: terrain and
+  /// contours take their heights from the finer tiles.
+  void addSource(
+    TileSource source, {
+    int tileSize = 512,
+    bool elevation = false,
+  }) {
+    _add(() async {
+      final resolved = await _fetcher.resolve(source);
+      final zooms = _region.tileZooms(
+        sourceMinZoom: resolved.minZoom,
+        sourceMaxZoom: resolved.maxZoom,
+        tileSize: elevation ? 256 : tileSize,
+      );
+      final first = elevation
+          ? math.max(zooms.min - 1, resolved.minZoom)
+          : zooms.min;
+      for (var z = first; z <= zooms.max; z++) {
+        for (final tile in _region.tiles(z)) {
+          final uri = resolved.urlFor(tile, highDpi: highDpi);
+          if (!_add(() => _get(uri, headers: resolved.headers))) return;
+        }
+      }
+    });
+  }
+
+  /// Whether [tile] may lie over the region: whether the circle around
+  /// its middle reaches the area, whatever the heights.
+  bool _touches(Tile3D tile) {
+    // Tiles that span a good part of the Earth.
+    if (tile.radius > 2e6) return true;
+    const degrees = 180 / math.pi;
+    final reach = tile.radius / Wgs84.a * degrees;
+    final latitude = tile.latitude * degrees;
+    final bounds = _region.bounds;
+    if (latitude < bounds.southwest.latitude - reach ||
+        latitude > bounds.northeast.latitude + reach) {
+      return false;
+    }
+    // Degrees of longitude are shorter away from the equator.
+    final wide = reach / math.max(math.cos(tile.latitude), 0.01);
+    final west = bounds.southwest.longitude - wide;
+    var east = bounds.northeast.longitude + wide;
+    if (east < west) east += 360;
+    if (east - west >= 360) return true;
+    var longitude = tile.longitude * degrees;
+    while (longitude < west) {
+      longitude += 360;
+    }
+    while (longitude - 360 >= west) {
+      longitude -= 360;
+    }
+    return longitude <= east;
+  }
+
+  /// The tiles of the tileset of [layer] over the region, down to [detail].
+  void addTileset(Tiles3DLayer layer) {
+    _add(() async {
+      var headers = layer.headers;
+      var address = layer.url;
+      final asset = layer.ionAssetId;
+      if (asset != null) {
+        final endpoint = await resolveIonEndpoint(
+          _client,
+          assetId: asset,
+          accessToken: layer.ionAccessToken ?? '',
+          server: layer.ionServer,
+        );
+        address = endpoint.url;
+        headers = {...headers, ...endpoint.headers};
+      }
+      final uri = Uri.parse(address);
+      final origin = layer.origin;
+      final root = parseTileset(
+        _json(await _get(uri, headers: headers, optional: false), uri),
+        uri,
+        parentTransform: origin == null
+            ? null
+            : Mat4d.eastNorthUp(
+                origin.latitude * math.pi / 180,
+                origin.longitude * math.pi / 180,
+                layer.originHeight,
+                heading: layer.heading * math.pi / 180,
+                scale: layer.scale,
+              ),
+      );
+      if (root == null) throw FormatException('Tileset has no root');
+      _add(() => _visit(root, headers));
+    });
+  }
+
+  static Map<String, Object?> _json(Uint8List bytes, Uri uri) {
+    final Object? json = jsonDecode(utf8.decode(bytes));
+    if (json is! Map<String, Object?>) {
+      throw FormatException('Not a tileset: ${_shown(uri)}');
+    }
+    return json;
+  }
+
+  Future<void> _visit(Tile3D tile, Map<String, String> headers) async {
+    if (!_touches(tile)) return;
+    if (tile.isSubtreeRoot && tile.subtreeState != Tile3DState.ready) {
+      // The part of an implicit tree that starts here.
+      final uri = tile.subtreeUri;
+      final bytes = await _get(uri, headers: headers, optional: false);
+      final external = <String, Uint8List>{
+        for (final name in Subtree.externalBuffers(bytes))
+          name: await _get(uri.resolve(name), headers: headers),
+      };
+      tile.applySubtree(
+        Subtree.parse(
+          bytes,
+          octree: tile.implicit!.tiling.isOctree,
+          external: external,
+        ),
+      );
+    }
+    if (tile.hasExternalTileset) {
+      final uri = tile.contentUris.first;
+      final nested = parseTileset(
+        _json(await _get(uri, headers: headers, optional: false), uri),
+        uri,
+        parentTransform: tile.transform,
+        parentAdditive: tile.additive,
+        parent: tile,
+      );
+      if (nested != null) _add(() => _visit(nested, headers));
+      return;
+    }
+    for (final uri in tile.contentUris) {
+      if (!_add(() => _get(uri, headers: headers))) return;
+    }
+    // Finer tiles only while this one is coarser than asked for.
+    if (tile.geometricError > detail) {
+      for (final child in tile.children) {
+        if (!_add(() => _visit(child, headers))) return;
+      }
+    }
+  }
+}

@@ -2,8 +2,10 @@ import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_scene/scene.dart';
+import 'package:http/http.dart' as http;
 import 'package:vector_math/vector_math.dart' show Vector3;
 
+import '../cache/map_cache.dart';
 import '../camera/map_camera.dart';
 import '../camera/map_controller.dart';
 import '../camera/map_viewport.dart';
@@ -48,6 +50,7 @@ class GpuMap extends StatefulWidget {
     this.controller,
     this.layers = const [VectorTileLayer()],
     this.terrain,
+    this.cache,
     this.interactive = true,
     this.minZoom = 0,
     this.maxZoom = 22,
@@ -77,6 +80,11 @@ class GpuMap extends StatefulWidget {
   /// Gives the ground real heights, so that mountains rise when the camera
   /// is tilted. Null (the default) keeps the map flat.
   final MapTerrain? terrain;
+
+  /// Keeps what the map downloads, so that it is fast the next time and
+  /// there without a connection. Every layer and the terrain use it, except
+  /// layers that were given an `httpClient` of their own. See [MapCache].
+  final MapCache? cache;
 
   /// Whether the user can pan, zoom, rotate and tilt the map.
   final bool interactive;
@@ -173,6 +181,9 @@ class _GpuMapState extends State<GpuMap>
   MapTerrainSurface? get terrain => _terrain;
 
   @override
+  http.Client? get httpClient => widget.cache?.client;
+
+  @override
   List<MapCutout> cutoutsAbove(MapLayerRenderer renderer) => [
     for (final other in _renderers)
       if (other.order > renderer.order) ...other.cutouts,
@@ -207,7 +218,11 @@ class _GpuMapState extends State<GpuMap>
       terrain.dispose();
       _terrain = null;
     } else if (terrain == null) {
-      terrain = _terrain = TerrainProvider(wanted, onChanged: requestFrame);
+      terrain = _terrain = TerrainProvider(
+        wanted,
+        onChanged: requestFrame,
+        httpClient: widget.cache?.client,
+      );
       scene.add(terrain.node);
       terrain.load();
     } else {
@@ -230,6 +245,18 @@ class _GpuMapState extends State<GpuMap>
       }
       previous.terrain = null;
       _controller.addListener(_onCameraChanged);
+    }
+    if (!identical(oldWidget.cache, widget.cache)) {
+      // Everything that downloads starts over with the new client.
+      while (_renderers.isNotEmpty) {
+        _remove(_renderers.removeLast());
+      }
+      final terrain = _terrain;
+      if (terrain != null) {
+        _scene?.remove(terrain.node);
+        terrain.dispose();
+        _terrain = null;
+      }
     }
     _syncTerrain();
     _syncLayers();

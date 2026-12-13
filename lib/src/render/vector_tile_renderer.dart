@@ -172,6 +172,11 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   @override
   void attach(MapLayerHost host) {
     super.attach(host);
+    // The map's cache, unless the layer brings a client of its own.
+    if (layer.httpClient == null && host.httpClient != null) {
+      _fetcher.close();
+      _fetcher = TileFetcher(client: host.httpClient);
+    }
     _inspectStyle();
     _loadMaterials();
     _resolveSource();
@@ -191,7 +196,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     try {
       final sheet = await SpriteSheet.load(
         url,
-        httpClient: layer.httpClient,
+        httpClient: layer.httpClient ?? host.httpClient,
         headers: _style.source.headers,
         highDpi: _highDpi,
       ).timeout(const Duration(seconds: 10));
@@ -222,7 +227,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   void didUpdateLayer(VectorTileLayer oldLayer) {
     if (!identical(oldLayer.httpClient, layer.httpClient)) {
       _fetcher.close();
-      _fetcher = TileFetcher(client: layer.httpClient);
+      _fetcher = TileFetcher(client: layer.httpClient ?? host.httpClient);
     }
     if (oldLayer.showLabels != layer.showLabels) {
       // Tiles are meshed with or without label candidates; build them again.

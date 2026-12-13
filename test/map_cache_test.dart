@@ -1,0 +1,753 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:flutter_gpu_map/flutter_gpu_map.dart';
+import 'package:flutter_gpu_map/src/tiles3d/ecef.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+MapCacheEntry entry(int size, {DateTime? at, int fill = 7}) => MapCacheEntry(
+  bytes: Uint8List(size)..fillRange(0, size, fill),
+  storedAt: at ?? DateTime(2026),
+  headers: const {'content-type': 'image/png'},
+);
+
+/// A server that counts what it is asked.
+class Server {
+  final requests = <http.Request>[];
+  bool down = false;
+  int status = 200;
+  Map<String, String> headers = {'content-type': 'text/plain', 'etag': '"v1"'};
+  String Function(Uri uri) body = (uri) => 'data of ${uri.path}';
+
+  late final client = MockClient((request) async {
+    requests.add(request);
+    if (down) throw http.ClientException('no connection', request.url);
+    final etag = headers['etag'];
+    if (etag != null &&
+        request.headers['If-None-Match'] == etag &&
+        status == 200) {
+      return http.Response('', 304, headers: headers);
+    }
+    return http.Response(
+      status == 200 ? body(request.url) : '',
+      status,
+      headers: headers,
+    );
+  });
+}
+
+/// The behavior every store must have.
+void storeTests(String name, MapCacheStore Function({int maxBytes}) create) {
+  group(name, () {
+    test('keeps what it is given', () async {
+      final store = create(maxBytes: 1 << 20);
+      expect(await store.read('a'), isNull);
+      await store.write('a', entry(10, at: DateTime(2026, 3, 4, 5, 6)));
+      final back = (await store.read('a'))!;
+      expect(back.bytes, hasLength(10));
+      expect(back.bytes.first, 7);
+      expect(back.storedAt, DateTime(2026, 3, 4, 5, 6));
+      expect(back.statusCode, 200);
+      expect(back.headers['content-type'], 'image/png');
+      await store.write('a', entry(4, fill: 9));
+      expect((await store.read('a'))!.bytes, [9, 9, 9, 9]);
+      await store.remove('a');
+      expect(await store.read('a'), isNull);
+      await store.close();
+    });
+
+    test('drops what was used longest ago when it is full', () async {
+      final store = create(maxBytes: 3500);
+      for (final key in ['a', 'b', 'c']) {
+        await store.write(key, entry(1000));
+      }
+      // "a" is used again, so "b" is the oldest.
+      expect(await store.read('a'), isNotNull);
+      await store.write('d', entry(1000));
+      await store.write('e', entry(1000));
+      expect(await store.read('b'), isNull);
+      expect(await store.read('a'), isNotNull);
+      expect(await store.read('e'), isNotNull);
+      await store.close();
+    });
+
+    test('keeps the entries of a region however full it is', () async {
+      final store = create(maxBytes: 2500);
+      await store.write('kept', entry(1000), region: 'berlin');
+      for (var i = 0; i < 8; i++) {
+        await store.write('passing$i', entry(1000));
+      }
+      expect(await store.read('kept'), isNotNull);
+      expect(await store.read('passing0'), isNull);
+      // Emptying the cache does not touch it either.
+      await store.clear();
+      expect(await store.read('kept'), isNotNull);
+      expect(await store.read('passing7'), isNull);
+      await store.clear(regions: true);
+      expect(await store.read('kept'), isNull);
+      expect(await store.size(), 0);
+      await store.close();
+    });
+
+    test('lists regions and removes them one by one', () async {
+      final store = create(maxBytes: 1 << 20);
+      await store.write('a', entry(100), region: 'berlin');
+      await store.write('b', entry(200), region: 'berlin');
+      await store.write('b', entry(200), region: 'potsdam');
+      await store.write('c', entry(50));
+      final regions = await store.regions();
+      expect(regions.map((r) => r.name), ['berlin', 'potsdam']);
+      expect(regions[0].entries, 2);
+      expect(regions[0].bytes, greaterThanOrEqualTo(300));
+      expect(regions[1].entries, 1);
+
+      await store.removeRegion('berlin');
+      expect(await store.read('a'), isNull);
+      // Still part of the other region.
+      expect(await store.read('b'), isNotNull);
+      expect(await store.read('c'), isNotNull);
+      expect((await store.regions()).map((r) => r.name), ['potsdam']);
+      await store.removeRegion('potsdam');
+      expect(await store.read('b'), isNull);
+      await store.close();
+    });
+
+    test('a passing entry that a region asks for becomes part of it', () async {
+      final store = create(maxBytes: 1500);
+      await store.write('a', entry(1000));
+      await store.write('a', entry(1000), region: 'berlin');
+      await store.write('b', entry(1000));
+      await store.write('c', entry(1000));
+      expect(await store.read('a'), isNotNull);
+      await store.close();
+    });
+  });
+}
+
+void main() {
+  storeTests('MemoryCacheStore', ({int maxBytes = 1 << 20}) {
+    return MemoryCacheStore(maxBytes: maxBytes);
+  });
+
+  late Directory temp;
+  setUp(() => temp = Directory.systemTemp.createTempSync('map_cache_test'));
+  tearDown(() => temp.deleteSync(recursive: true));
+
+  storeTests('FileCacheStore', ({int maxBytes = 1 << 20}) {
+    return FileCacheStore(temp.path, maxBytes: maxBytes);
+  });
+
+  group('FileCacheStore', () {
+    test('is still there when the app starts again', () async {
+      var store = FileCacheStore(temp.path);
+      await store.write('https://example.com/a', entry(300));
+      await store.write('https://example.com/b', entry(500), region: 'berlin');
+      await store.close();
+
+      store = FileCacheStore(temp.path);
+      expect(
+        (await store.read('https://example.com/a'))!.bytes,
+        hasLength(300),
+      );
+      expect((await store.regions()).single.name, 'berlin');
+      expect(await store.size(), greaterThan(800));
+      // What was there before counts towards the limit.
+      final small = FileCacheStore(temp.path, maxBytes: 600);
+      await small.write('https://example.com/c', entry(400));
+      expect(await small.read('https://example.com/a'), isNull);
+      expect(await small.read('https://example.com/b'), isNotNull);
+    });
+
+    test('files that are not entries are left alone or tidied up', () async {
+      File('${temp.path}/notes.txt').writeAsStringSync('mine');
+      Directory('${temp.path}/ab').createSync();
+      final half = File('${temp.path}/ab/${'ab' * 16}.part')
+        ..writeAsStringSync('half a download');
+      File('${temp.path}/ab/${'ab' * 16}').writeAsStringSync('broken');
+      final store = FileCacheStore(temp.path);
+      expect(await store.size(), 0);
+      expect(half.existsSync(), isFalse);
+      expect(File('${temp.path}/notes.txt').existsSync(), isTrue);
+    });
+
+    test('addresses are not readable from the file names', () async {
+      final store = FileCacheStore(temp.path);
+      await store.write('https://example.com/secret/path', entry(10));
+      final names = temp
+          .listSync(recursive: true)
+          .whereType<File>()
+          .map((f) => f.uri.pathSegments.last);
+      expect(names.single, matches(RegExp(r'^[0-9a-f]{32}$')));
+    });
+  });
+
+  group('the name an answer is stored under', () {
+    test('leaves out keys, tokens and sessions', () {
+      String key(String url) => MapCache.defaultKey(Uri.parse(url));
+      expect(
+        key('https://tile.example.com/v1/3/4/5.glb?key=SECRET&session=abc'),
+        'https://tile.example.com/v1/3/4/5.glb',
+      );
+      expect(
+        key(
+          'https://api.example.com/tiles/1/2/3.png?style=dark&access_token=T&v=2',
+        ),
+        'https://api.example.com/tiles/1/2/3.png?style=dark&v=2',
+      );
+      expect(
+        key('https://a.example.com/x.json#part'),
+        'https://a.example.com/x.json',
+      );
+      expect(
+        key('https://a.example.com/x?API_KEY=1&Token=2&q=a%20b'),
+        'https://a.example.com/x?q=a%20b',
+      );
+    });
+  });
+
+  group('MapCache', () {
+    final tile = Uri.parse('https://tiles.example.com/5/6/7.png?key=SECRET');
+
+    test('asks the network once', () async {
+      final server = Server();
+      final cache = MapCache(httpClient: server.client);
+      final first = await cache.client.get(tile);
+      final second = await cache.client.get(tile);
+      expect(first.body, 'data of /5/6/7.png');
+      expect(second.body, first.body);
+      expect(second.headers['content-type'], 'text/plain');
+      expect(server.requests, hasLength(1));
+      expect(cache.stats.hits, 1);
+      expect(cache.stats.downloads, 1);
+      // The key is sent, but not stored.
+      expect(server.requests.single.url.queryParameters['key'], 'SECRET');
+      final store = cache.store as MemoryCacheStore;
+      expect(
+        await store.read('https://tiles.example.com/5/6/7.png'),
+        isNotNull,
+      );
+    });
+
+    test(
+      'asks again when an entry is too old, and keeps what is unchanged',
+      () async {
+        final server = Server();
+        var now = DateTime(2026, 1, 1);
+        final cache = MapCache(
+          httpClient: server.client,
+          maxAge: const Duration(days: 7),
+          clock: () => now,
+        );
+        await cache.client.get(tile);
+        now = DateTime(2026, 1, 5);
+        await cache.client.get(tile);
+        expect(server.requests, hasLength(1));
+
+        now = DateTime(2026, 1, 20);
+        final again = await cache.client.get(tile);
+        expect(server.requests, hasLength(2));
+        // The server was told what we have, said "unchanged", and the entry
+        // counts as new again.
+        expect(server.requests.last.headers['If-None-Match'], '"v1"');
+        expect(again.body, 'data of /5/6/7.png');
+        now = DateTime(2026, 1, 22);
+        await cache.client.get(tile);
+        expect(server.requests, hasLength(2));
+      },
+    );
+
+    test('an old entry is better than none when the network is gone', () async {
+      final server = Server();
+      var now = DateTime(2026, 1, 1);
+      final cache = MapCache(
+        httpClient: server.client,
+        maxAge: const Duration(hours: 1),
+        clock: () => now,
+      );
+      await cache.client.get(tile);
+      now = DateTime(2026, 2, 1);
+      server.down = true;
+      expect((await cache.client.get(tile)).body, 'data of /5/6/7.png');
+      // The same when the server is broken rather than away.
+      server
+        ..down = false
+        ..status = 503;
+      expect((await cache.client.get(tile)).statusCode, 200);
+      // Without an entry the failure comes through.
+      final other = Uri.parse('https://tiles.example.com/1/1/1.png');
+      expect((await cache.client.get(other)).statusCode, 503);
+      server.down = true;
+      expect(
+        () => cache.client.get(other),
+        throwsA(isA<http.ClientException>()),
+      );
+    });
+
+    test('network first prefers what is new', () async {
+      final server = Server();
+      final cache = MapCache(
+        httpClient: server.client,
+        policy: MapCachePolicy.networkFirst,
+      );
+      await cache.client.get(tile);
+      server
+        ..body = ((uri) => 'newer')
+        ..headers = {'etag': '"v2"'};
+      expect((await cache.client.get(tile)).body, 'newer');
+      expect(server.requests, hasLength(2));
+      server.down = true;
+      expect((await cache.client.get(tile)).body, 'newer');
+    });
+
+    test('offline only the store is used', () async {
+      final server = Server();
+      final cache = MapCache(httpClient: server.client);
+      await cache.client.get(tile);
+      cache.policy = MapCachePolicy.cacheOnly;
+      expect((await cache.client.get(tile)).body, 'data of /5/6/7.png');
+      final missing = await cache.client.get(
+        Uri.parse('https://tiles.example.com/9/9/9.png'),
+      );
+      expect(missing.statusCode, 504);
+      expect(server.requests, hasLength(1));
+      expect(cache.stats.failures, 1);
+    });
+
+    test('"nothing here" is remembered, errors are not', () async {
+      final server = Server()..status = 404;
+      final cache = MapCache(httpClient: server.client);
+      expect((await cache.client.get(tile)).statusCode, 404);
+      expect((await cache.client.get(tile)).statusCode, 404);
+      expect(server.requests, hasLength(1));
+
+      final other = Uri.parse('https://tiles.example.com/2/2/2.png');
+      server.status = 500;
+      expect((await cache.client.get(other)).statusCode, 500);
+      server.status = 200;
+      expect((await cache.client.get(other)).statusCode, 200);
+      expect(server.requests, hasLength(3));
+    });
+
+    test('only what is asked for with GET is kept', () async {
+      final server = Server();
+      final cache = MapCache(httpClient: server.client);
+      await cache.client.post(tile, body: 'x');
+      await cache.client.post(tile, body: 'x');
+      expect(server.requests, hasLength(2));
+      expect(await cache.size(), 0);
+    });
+
+    test('services can be left out', () async {
+      final server = Server();
+      final cache = MapCache(
+        httpClient: server.client,
+        shouldCache: (uri) => uri.host != 'tile.googleapis.com',
+      );
+      final google = Uri.parse('https://tile.googleapis.com/v1/a.glb');
+      await cache.client.get(google);
+      await cache.client.get(google);
+      expect(server.requests, hasLength(2));
+      expect(await cache.size(), 0);
+    });
+
+    test('what servers say about their answers can be kept to', () async {
+      final server = Server()
+        ..headers = {'cache-control': 'private, max-age=3600'};
+      var now = DateTime(2026, 1, 1, 12);
+      final cache = MapCache(
+        httpClient: server.client,
+        honorServerExpiry: true,
+        clock: () => now,
+      );
+      await cache.client.get(tile);
+      now = DateTime(2026, 1, 1, 12, 30);
+      await cache.client.get(tile);
+      expect(server.requests, hasLength(1));
+      now = DateTime(2026, 1, 1, 14);
+      await cache.client.get(tile);
+      expect(server.requests, hasLength(2));
+
+      // Not to be stored at all.
+      server.headers = {'cache-control': 'no-store'};
+      final other = Uri.parse('https://tiles.example.com/3/3/3.png');
+      await cache.client.get(other);
+      await cache.client.get(other);
+      expect(server.requests, hasLength(4));
+    });
+  });
+
+  group('MapRegion', () {
+    const berlin = MapRegion(
+      bounds: LatLngBounds(
+        southwest: LatLng(52.45, 13.25),
+        northeast: LatLng(52.58, 13.50),
+      ),
+      minZoom: 10,
+      maxZoom: 14,
+    );
+
+    test('knows the tiles that touch it', () {
+      // Zoom 10: Berlin lies in column 549 and 550, row 335 and 336.
+      final range = berlin.tileRange(10);
+      expect(range.west, 549);
+      expect(range.east, 550);
+      expect(range.north, 335);
+      expect(range.south, 336);
+      expect(berlin.tileCount(10), 4);
+      expect(berlin.tiles(10).toSet(), hasLength(4));
+      expect(berlin.tiles(10), contains(const TileId(10, 550, 335)));
+      // Four times as many, more or less, with every level.
+      expect(berlin.tileCount(12), greaterThan(8));
+      expect(berlin.tiles(12).length, berlin.tileCount(12));
+    });
+
+    test('goes across the antimeridian', () {
+      const fiji = MapRegion(
+        bounds: LatLngBounds(
+          southwest: LatLng(-19, 177),
+          northeast: LatLng(-16, -178),
+        ),
+        maxZoom: 6,
+      );
+      final tiles = fiji.tiles(6).toList();
+      expect(tiles.length, fiji.tileCount(6));
+      final columns = tiles.map((t) => t.x).toSet();
+      expect(columns, containsAll([63, 0]));
+      expect(columns.every((x) => x == 63 || x == 0), isTrue);
+    });
+
+    test('asks sources for the zoom levels they have', () {
+      // A vector source that ends at 14 serves a map zoomed in to 18.
+      const close = MapRegion(
+        bounds: LatLngBounds(southwest: LatLng(0, 0), northeast: LatLng(1, 1)),
+        minZoom: 16,
+        maxZoom: 18,
+      );
+      expect(close.tileZooms(sourceMinZoom: 0, sourceMaxZoom: 14), (
+        min: 14,
+        max: 14,
+      ));
+      expect(berlin.tileZooms(sourceMinZoom: 0, sourceMaxZoom: 14), (
+        min: 10,
+        max: 14,
+      ));
+      // Image tiles of 256 pixels are one level ahead.
+      expect(
+        berlin.tileZooms(sourceMinZoom: 0, sourceMaxZoom: 19, tileSize: 256),
+        (min: 11, max: 15),
+      );
+    });
+  });
+
+  group('downloading a region', () {
+    const region = MapRegion(
+      bounds: LatLngBounds(
+        southwest: LatLng(52.45, 13.25),
+        northeast: LatLng(52.58, 13.50),
+      ),
+      minZoom: 10,
+      maxZoom: 11,
+    );
+    const source = RasterTileSource.xyz(
+      'https://tiles.example.com/{z}/{x}/{y}.png?key=SECRET',
+      tileSize: 512,
+      maxZoom: 19,
+    );
+
+    test('fetches every tile and keeps it', () async {
+      final server = Server();
+      final cache = MapCache(httpClient: server.client);
+      final download = cache.download('berlin', region, sources: [source]);
+      final all = download.progress.toList();
+      final result = await download.done;
+      final reports = await all;
+
+      final tiles = region.tileCount(10) + region.tileCount(11);
+      expect(server.requests, hasLength(tiles));
+      // One more piece of work: finding out about the source.
+      expect(result.total, tiles + 1);
+      expect(result.done, tiles + 1);
+      expect(result.failed, 0);
+      expect(result.isFinished, isTrue);
+      expect(result.bytes, greaterThan(0));
+      expect(reports.last.fraction, 1);
+      expect(reports.length, greaterThanOrEqualTo(tiles));
+
+      final kept = (await cache.regions()).single;
+      expect(kept.name, 'berlin');
+      expect(kept.entries, tiles);
+
+      // Offline the map finds them, and nothing else.
+      cache.policy = MapCachePolicy.cacheOnly;
+      final tile = region.tiles(11).first;
+      final offline = await cache.client.get(
+        Uri.parse('https://tiles.example.com/11/${tile.x}/${tile.y}.png'),
+      );
+      expect(offline.statusCode, 200);
+      expect(server.requests, hasLength(tiles));
+
+      await cache.removeRegion('berlin');
+      expect(await cache.size(), 0);
+    });
+
+    test(
+      'works while the map itself is offline, and skips what is there',
+      () async {
+        final server = Server();
+        final cache = MapCache(
+          httpClient: server.client,
+          policy: MapCachePolicy.cacheOnly,
+        );
+        await cache.download('a', region, sources: [source]).done;
+        final count = server.requests.length;
+        expect(count, greaterThan(0));
+        // A second region over the same area needs no new download.
+        final again = await cache.download('b', region, sources: [source]).done;
+        expect(server.requests, hasLength(count));
+        expect(again.failed, 0);
+        expect((await cache.regions()).map((r) => r.name), ['a', 'b']);
+        // Removing one leaves the other whole.
+        await cache.removeRegion('a');
+        expect((await cache.regions()).single.entries, count);
+      },
+    );
+
+    test('counts what fails and says why, without the key', () async {
+      final server = Server()..status = 500;
+      final cache = MapCache(httpClient: server.client);
+      final download = cache.download(
+        'berlin',
+        const MapRegion(
+          bounds: LatLngBounds(
+            southwest: LatLng(52.5, 13.3),
+            northeast: LatLng(52.51, 13.31),
+          ),
+          minZoom: 10,
+          maxZoom: 10,
+        ),
+        sources: [source],
+      );
+      final result = await download.done;
+      expect(result.failed, 1);
+      expect(result.isFinished, isTrue);
+      // Tried three times.
+      expect(server.requests, hasLength(3));
+      expect(download.errors.single, contains('HTTP 500'));
+      expect(download.errors.single, isNot(contains('SECRET')));
+    });
+
+    test('can be stopped', () async {
+      final server = Server();
+      final cache = MapCache(httpClient: server.client);
+      final download = cache.download(
+        'wide',
+        const MapRegion(
+          bounds: LatLngBounds(
+            southwest: LatLng(40, 0),
+            northeast: LatLng(55, 20),
+          ),
+          minZoom: 8,
+          maxZoom: 11,
+        ),
+        sources: [source],
+        concurrency: 2,
+      );
+      await download.progress.first;
+      download.cancel();
+      final result = await download.done;
+      expect(result.isCancelled, isTrue);
+      expect(result.done, lessThan(2000));
+      expect(server.requests.length, lessThan(2000));
+    });
+
+    test('stops adding requests at its limit', () async {
+      final server = Server();
+      final cache = MapCache(httpClient: server.client);
+      final result = await cache
+          .download(
+            'wide',
+            const MapRegion(
+              bounds: LatLngBounds(
+                southwest: LatLng(40, 0),
+                northeast: LatLng(55, 20),
+              ),
+              minZoom: 8,
+              maxZoom: 12,
+            ),
+            sources: [source],
+            limit: 50,
+          )
+          .done;
+      expect(result.isTruncated, isTrue);
+      expect(result.total, 50);
+      expect(server.requests.length, lessThan(50));
+    });
+
+    test('takes what a vector layer needs: tiles and sprites', () async {
+      final server = Server()
+        ..body = (uri) => uri.path.endsWith('tiles.json')
+            ? jsonEncode({
+                'tiles': ['https://vector.example.com/{z}/{x}/{y}.pbf'],
+                'minzoom': 0,
+                'maxzoom': 14,
+              })
+            : 'x';
+      final cache = MapCache(httpClient: server.client);
+      final style = MapStyles.openFreeMap().copyWith(
+        source: const VectorTileSource.tileJson(
+          'https://vector.example.com/tiles.json',
+        ),
+        sprite: 'https://vector.example.com/sprites/basic',
+      );
+      final result = await cache
+          .download('berlin', region, layers: [VectorTileLayer(style: style)])
+          .done;
+      expect(result.failed, 0);
+      final paths = server.requests.map((r) => r.url.path).toSet();
+      expect(
+        paths,
+        containsAll([
+          '/tiles.json',
+          '/sprites/basic.json',
+          '/sprites/basic.png',
+          '/sprites/basic@2x.json',
+          '/sprites/basic@2x.png',
+        ]),
+      );
+      final tiles = region.tileCount(10) + region.tileCount(11);
+      expect(paths.where((p) => p.endsWith('.pbf')), hasLength(tiles));
+    });
+
+    test('takes elevation tiles a level deeper', () async {
+      final server = Server();
+      final cache = MapCache(httpClient: server.client);
+      await cache
+          .download(
+            'berlin',
+            region,
+            terrain: const MapTerrain(
+              source: ElevationSource.xyz(
+                'https://dem.example.com/{z}/{x}/{y}.png',
+                maxZoom: 13,
+              ),
+            ),
+          )
+          .done;
+      final zooms = server.requests
+          .map((r) => int.parse(r.url.pathSegments.first))
+          .toSet();
+      expect(zooms, {10, 11, 12});
+    });
+
+    test(
+      'walks a 3D tileset down to the detail asked for, in the area',
+      () async {
+        // A tileset at Berlin: a root, a nested tileset, fine tiles under it,
+        // and one branch far away.
+        Map<String, Object?> sphere(double lat, double lng, double radius) {
+          final (x, y, z) = Wgs84.toEcef(
+            lat * math.pi / 180,
+            lng * math.pi / 180,
+            40,
+          );
+          return {
+            'sphere': [x, y, z, radius],
+          };
+        }
+
+        final files = <String, Object>{
+          '/city/tileset.json': {
+            'asset': {'version': '1.0'},
+            'root': {
+              'geometricError': 100,
+              'boundingVolume': sphere(52.5, 13.4, 20000),
+              'content': {'uri': 'root.b3dm'},
+              'children': [
+                {
+                  'geometricError': 20,
+                  'boundingVolume': sphere(52.5, 13.4, 5000),
+                  'content': {'uri': 'nested/tileset.json'},
+                },
+                {
+                  'geometricError': 20,
+                  'boundingVolume': sphere(48.1, 11.5, 5000),
+                  'content': {'uri': 'munich.b3dm'},
+                },
+              ],
+            },
+          },
+          '/city/nested/tileset.json': {
+            'asset': {'version': '1.0'},
+            'root': {
+              'geometricError': 20,
+              'boundingVolume': sphere(52.5, 13.4, 5000),
+              'content': {'uri': 'mid.b3dm'},
+              'children': [
+                {
+                  'geometricError': 4,
+                  'boundingVolume': sphere(52.5, 13.4, 1000),
+                  'content': {'uri': 'fine.b3dm'},
+                  'children': [
+                    {
+                      'geometricError': 0.5,
+                      'boundingVolume': sphere(52.5, 13.4, 300),
+                      'content': {'uri': 'finest.b3dm'},
+                    },
+                  ],
+                },
+                // A block five kilometers east of the area: near, but not
+                // over it.
+                {
+                  'geometricError': 4,
+                  'boundingVolume': sphere(52.5, 13.58, 300),
+                  'content': {'uri': 'beside.b3dm'},
+                },
+              ],
+            },
+          },
+        };
+        final server = Server()
+          ..body = (uri) {
+            final file = files[uri.path];
+            return file == null ? 'model' : jsonEncode(file);
+          };
+        final cache = MapCache(httpClient: server.client);
+        final layer = Tiles3DLayer(
+          url: 'https://tiles.example.com/city/tileset.json?key=SECRET',
+        );
+
+        var result = await cache
+            .download('coarse', region, layers: [layer], detail: 5)
+            .done;
+        expect(result.failed, 0);
+        var paths = server.requests.map((r) => r.url.path).toSet();
+        expect(paths, {
+          '/city/tileset.json',
+          '/city/root.b3dm',
+          '/city/nested/tileset.json',
+          '/city/nested/mid.b3dm',
+          '/city/nested/fine.b3dm',
+        });
+        // The key went along to every file.
+        expect(
+          server.requests.every(
+            (r) => r.url.queryParameters['key'] == 'SECRET',
+          ),
+          isTrue,
+        );
+
+        // Finer, the next level comes too; what is there is not fetched again.
+        final before = server.requests.length;
+        result = await cache
+            .download('fine', region, layers: [layer], detail: 1)
+            .done;
+        paths = server.requests.skip(before).map((r) => r.url.path).toSet();
+        expect(paths, {'/city/nested/finest.b3dm'});
+      },
+    );
+  });
+}

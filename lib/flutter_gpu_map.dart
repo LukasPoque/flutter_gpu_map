@@ -11,6 +11,10 @@
 /// ```
 library;
 
+export 'src/cache/file_cache_store.dart';
+export 'src/cache/map_cache.dart';
+export 'src/cache/map_cache_store.dart';
+export 'src/cache/map_download.dart';
 export 'src/camera/map_camera.dart';
 export 'src/camera/map_controller.dart';
 export 'src/camera/map_viewport.dart'

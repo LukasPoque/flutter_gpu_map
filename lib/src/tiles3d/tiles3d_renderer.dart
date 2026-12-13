@@ -202,7 +202,17 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   @override
   void attach(MapLayerHost host) {
     super.attach(host);
+    _useMapClient();
     _loadRoot();
+  }
+
+  /// Takes the client of the map's cache, unless the layer brings its own.
+  void _useMapClient() {
+    final shared = host.httpClient;
+    if (layer.httpClient != null || shared == null) return;
+    if (_ownsClient) _client.close();
+    _client = shared;
+    _ownsClient = false;
   }
 
   @override
@@ -211,6 +221,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       if (_ownsClient) _client.close();
       _client = layer.httpClient ?? http.Client();
       _ownsClient = layer.httpClient == null;
+      _useMapClient();
     }
     if (oldLayer.url != layer.url ||
         oldLayer.ionAssetId != layer.ionAssetId ||
