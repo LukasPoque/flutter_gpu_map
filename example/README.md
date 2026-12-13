@@ -10,7 +10,9 @@ cycling route overlay. The mountain button turns terrain on, the sun button
 hillshade, the waves button contour lines. In the 3D Tiles mode a menu
 offers the free sample tilesets of the 3D Tiles repository: levels of detail,
 instanced trees, a point cloud, implicit quadtree and octree, and a second
-tileset that replaces the first where it stands.
+tileset that replaces the first where it stands. With keys (see below) it
+also offers Google's Photorealistic 3D Tiles and any Cesium ion asset on top
+of them, replacing them where it stands.
 
 ```sh
 flutter run -d chrome   # or any other device
@@ -26,3 +28,25 @@ pass the same string at build time:
 ```sh
 flutter run -d macos --dart-define='MAP_QUERY=base=topo&lat=47.42&lng=10.98&zoom=12'
 ```
+
+## Keys
+
+Google's Photorealistic 3D Tiles need a Google Maps Platform key with the
+Map Tiles API enabled, Cesium ion assets an ion access token. Put them in a
+file that stays out of version control (the repository ignores `.env`):
+
+```
+GOOGLE_MAPS_API_KEY=...
+CESIUM_ION_TOKEN=...
+```
+
+and hand it to the build:
+
+```sh
+flutter run -d macos --dart-define-from-file=../.env \
+  --dart-define='MAP_QUERY=demo=tiles3d&tiles=google&lat=52.5163&lng=13.3777&zoom=16.5&pitch=60'
+```
+
+`tiles=google` starts on Google's tiles, `asset=<id>` puts a Cesium ion
+asset on top, and `replace=0` leaves what is under that asset in place, to
+compare. Without the keys the menu entries are left out.

@@ -48,10 +48,18 @@ enum BaseMap {
 
 const _brandenburgGate = LatLng(52.5163, 13.3777);
 
-/// The free sample tilesets of the 3D Tiles repository (Apache 2.0). The
-/// 1.0 samples stand near Philadelphia; the 1.1 samples have no place on the
-/// globe and are put there.
+/// Keys for the services that need one. Keep them out of the source: put
+/// `GOOGLE_MAPS_API_KEY=...` and `CESIUM_ION_TOKEN=...` in a file and run
+/// with `--dart-define-from-file=<that file>`.
+const _googleKey = String.fromEnvironment('GOOGLE_MAPS_API_KEY');
+const _ionToken = String.fromEnvironment('CESIUM_ION_TOKEN');
+
+/// What the 3D Tiles mode shows: Google's photorealistic model of the Earth
+/// (with a key), or one of the free sample tilesets of the 3D Tiles
+/// repository (Apache 2.0). The 1.0 samples stand near Philadelphia; the 1.1
+/// samples have no place on the globe and are put there.
 enum Tileset {
+  google('Google photorealistic', ''),
   city('City blocks', '1.0/TilesetWithRequestVolume'),
   dragon('Dragon, levels of detail', '1.0/TilesetWithDiscreteLOD'),
   trees('Instanced trees', '1.0/TilesetWithTreeBillboards'),
@@ -108,6 +116,14 @@ class _MapPageState extends State<MapPage> {
   Tileset _tileset = Tileset.city;
   Tileset? _overlay;
 
+  /// A Cesium ion asset put on top of everything (a survey of a building,
+  /// say), replacing what is under it.
+  int? _ionAsset;
+
+  /// Whether the tilesets on top replace what is under them (`&replace=0`
+  /// turns that off, to compare).
+  bool _replace = true;
+
   @override
   void initState() {
     super.initState();
@@ -128,8 +144,14 @@ class _MapPageState extends State<MapPage> {
     _hillshade = query['hillshade'] == '1';
     _contours = query['contours'] == '1';
     // &tiles=quadtree&overlay=dragon
+    // &tiles=google&asset=<Cesium ion asset id>
     _tileset = Tileset.values.asNameMap()[query['tiles']] ?? Tileset.city;
+    if (_tileset == Tileset.google && _googleKey.isEmpty) {
+      _tileset = Tileset.city;
+    }
     _overlay = Tileset.values.asNameMap()[query['overlay']];
+    if (_ionToken.isNotEmpty) _ionAsset = int.tryParse(query['asset'] ?? '');
+    _replace = query['replace'] != '0';
     // &style=https://tiles.openfreemap.org/styles/liberty
     if (query['style'] case final url?) _loadStyle(url);
     final start = _cameraFor(_demo);
@@ -189,27 +211,82 @@ class _MapPageState extends State<MapPage> {
     );
   }
 
-  Tiles3DLayer _tilesLayer(Tileset tileset, {bool replaceBelow = false}) =>
-      Tiles3DLayer(
-        url: tileset.url,
-        replaceBelow: replaceBelow,
-        // The samples without a place on the globe are unit cubes: made 60 m
-        // wide and put beside the tower.
-        origin: tileset.local ? const LatLng(40.0420, -75.6131) : null,
-        scale: tileset.local ? 60 : 1,
-      );
+  Tiles3DLayer _tilesLayer(Tileset tileset) => tileset == Tileset.google
+      ? const Tiles3DLayer.google(apiKey: _googleKey)
+      : Tiles3DLayer(
+          url: tileset.url,
+          // The samples without a place on the globe are unit cubes: made
+          // 60 m wide and put beside the tower.
+          origin: tileset.local ? const LatLng(40.0420, -75.6131) : null,
+          scale: tileset.local ? 60 : 1,
+        );
+
+  /// Whether the map is Google's model of the Earth, which needs no other
+  /// ground under it.
+  bool get _photorealistic =>
+      _demo == Demo.tiles3d && _tileset == Tileset.google;
+
+  /// Asks for a Cesium ion asset and puts it on the map.
+  Future<void> _pickIonAsset() async {
+    final text = TextEditingController(text: '${_ionAsset ?? ''}');
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Cesium ion asset'),
+        content: TextField(
+          controller: text,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            labelText: 'Asset id',
+            helperText: 'Empty to take the asset off the map',
+          ),
+          onSubmitted: (value) => Navigator.pop(context, value),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, text.text),
+            child: const Text('Show'),
+          ),
+        ],
+      ),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _ionAsset = int.tryParse(picked.trim());
+      _flyToAsset = _ionAsset != null;
+    });
+  }
+
+  bool _flyToAsset = false;
+
+  void _onAssetLoaded(Tileset3DInfo info) {
+    if (!_flyToAsset) return;
+    _flyToAsset = false;
+    _controller.flyTo(
+      center: info.center,
+      zoom: info.zoomToFit(600),
+      pitch: 55,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       body: GpuMap(
         controller: _controller,
-        terrain: _terrain ? const MapTerrain() : null,
-        maxPitch: _terrain ? 75 : 60,
+        terrain: _terrain && !_photorealistic ? const MapTerrain() : null,
+        maxPitch: _terrain || _photorealistic ? 75 : 60,
         maxZoom: 24,
         // Bottom layer first.
         layers: [
-          if (_base.source case final source?) ...[
+          if (_photorealistic)
+            ...[]
+          else if (_base.source case final source?) ...[
             RasterTileLayer(source: source),
             if (_demo != Demo.flat) VectorTileLayer(style: _buildingsOnly),
           ] else
@@ -223,15 +300,21 @@ class _MapPageState extends State<MapPage> {
                           buildings3d: _demo != Demo.flat,
                         )),
             ),
-          if (_hillshade) const HillshadeLayer(),
-          if (_contours) const ContourLayer(),
-          if (_trails case final kind?)
+          if (_hillshade && !_photorealistic) const HillshadeLayer(),
+          if (_contours && !_photorealistic) const ContourLayer(),
+          if (_trails case final kind? when !_photorealistic)
             RasterTileLayer(source: RasterSources.waymarkedTrails(kind)),
           if (_demo == Demo.tiles3d) ...[
             _tilesLayer(_tileset),
             // A later layer replaces the earlier ones where it stands.
-            if (_overlay case final overlay?)
-              _tilesLayer(overlay, replaceBelow: true),
+            if (_overlay case final overlay?) _tilesLayer(overlay),
+            if (_ionAsset case final asset?)
+              Tiles3DLayer.ion(
+                assetId: asset,
+                accessToken: _ionToken,
+                replaceBelow: _replace,
+                onLoaded: _onAssetLoaded,
+              ),
           ],
         ],
         children: [
@@ -286,6 +369,7 @@ class _MapPageState extends State<MapPage> {
                         overlay: _overlay,
                         onTileset: (value) => setState(() => _tileset = value),
                         onOverlay: (value) => setState(() => _overlay = value),
+                        onIonAsset: _ionToken.isEmpty ? null : _pickIonAsset,
                       ),
                     _MapButton(
                       icon: _terrain ? Icons.terrain : Icons.landscape_outlined,
@@ -412,6 +496,7 @@ class _TilesetButton extends StatelessWidget {
     required this.overlay,
     required this.onTileset,
     required this.onOverlay,
+    required this.onIonAsset,
   });
 
   final Tileset tileset;
@@ -419,23 +504,32 @@ class _TilesetButton extends StatelessWidget {
   final ValueChanged<Tileset> onTileset;
   final ValueChanged<Tileset?> onOverlay;
 
+  /// Opens the choice of a Cesium ion asset; null without an ion token.
+  final VoidCallback? onIonAsset;
+
   @override
   Widget build(BuildContext context) {
     return MenuAnchor(
       menuChildren: [
         for (final value in Tileset.values)
-          RadioMenuButton<Tileset>(
-            value: value,
-            groupValue: tileset,
-            onChanged: (value) => onTileset(value!),
-            child: Text(value.label),
-          ),
+          if (value != Tileset.google || _googleKey.isNotEmpty)
+            RadioMenuButton<Tileset>(
+              value: value,
+              groupValue: tileset,
+              onChanged: (value) => onTileset(value!),
+              child: Text(value.label),
+            ),
         const Divider(height: 8),
         CheckboxMenuButton(
           value: overlay != null,
           onChanged: (on) => onOverlay(on! ? Tileset.octree : null),
           child: const Text('Cubes on top, replacing what is under them'),
         ),
+        if (onIonAsset != null)
+          MenuItemButton(
+            onPressed: onIonAsset,
+            child: const Text('Cesium ion asset on top…'),
+          ),
       ],
       builder: (context, controller, _) => _MapButton(
         icon: Icons.view_in_ar_outlined,
