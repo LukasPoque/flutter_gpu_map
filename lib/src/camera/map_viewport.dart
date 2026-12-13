@@ -50,6 +50,15 @@ abstract interface class ViewportTerrain {
   double sceneHeightAt(double mercatorX, double mercatorY);
 }
 
+/// A ground the camera of a map can stand on: terrain, or a 3D model of the
+/// world.
+abstract interface class MapGroundSurface implements ViewportTerrain {
+  /// Moves [centerElevation] toward the ground under the middle of the view
+  /// ([centerX], [centerY] in normalized Mercator). Called before every
+  /// frame. Returns whether the height is still moving.
+  bool advance(double deltaSeconds, double centerX, double centerY);
+}
+
 /// The geometry of one camera pose over one widget size: converts between
 /// screen, map and scene coordinates and decides which tiles are in view.
 ///

@@ -7,7 +7,7 @@ import 'ecef.dart';
 /// A glTF binary found in a 3D Tiles content file.
 class TileModel {
   /// Creates a model.
-  TileModel(this.glb, {this.rtcCenter});
+  TileModel(this.glb, {this.rtcCenter, this.gltfOffset, this.copyright});
 
   /// The GLB bytes.
   final Uint8List glb;
@@ -15,6 +15,15 @@ class TileModel {
   /// A "relative to center" offset in ECEF meters to add to every position,
   /// from a batched model's feature table or the `CESIUM_RTC` extension.
   final List<double>? rtcCenter;
+
+  /// A translation in the model's own (glTF) coordinates that was taken off
+  /// its root nodes, to add back in double precision: models that state
+  /// their place on the globe in a node (millions of meters) lose half a
+  /// meter when that is read as 32-bit numbers.
+  final List<double>? gltfOffset;
+
+  /// The `asset.copyright` of the model: whose data it shows.
+  final String? copyright;
 }
 
 /// One model drawn many times (an `.i3dm` file): trees, street lamps.
@@ -351,8 +360,7 @@ void _decode(Uint8List bytes, TileContents out) {
       final cloud = _pointCloud(bytes);
       if (cloud != null) out.points.add(cloud);
     case 'glTF':
-      final glb = modernizeGlb(bytes);
-      out.models.add(TileModel(glb, rtcCenter: _cesiumRtc(glb)));
+      out.models.add(prepareGlb(bytes));
     case 'b3dm':
       if (bytes.length < 28) return;
       final featureJson = data.getUint32(12, Endian.little);
@@ -376,8 +384,7 @@ void _decode(Uint8List bytes, TileContents out) {
       final start = 28 + featureJson + featureBinary + batchJson + batchBinary;
       if (start >= bytes.length) return;
       // A copy, so the model owns bytes that start at offset zero.
-      final glb = modernizeGlb(bytes.sublist(start));
-      out.models.add(TileModel(glb, rtcCenter: rtc ?? _cesiumRtc(glb)));
+      out.models.add(prepareGlb(bytes.sublist(start), rtcCenter: rtc));
     case 'cmpt':
       if (bytes.length < 16) return;
       final count = data.getUint32(12, Endian.little);
@@ -391,26 +398,46 @@ void _decode(Uint8List bytes, TileContents out) {
   }
 }
 
-/// Rewrites a GLB whose materials are written with the retired
-/// `KHR_techniques_webgl` extension (shaders of their own, common in older
-/// tilesets) so that it can be read: every such material becomes a plain
-/// one with the same texture or color. Other GLBs are returned as they are.
-Uint8List modernizeGlb(Uint8List glb) {
-  if (glb.length < 20) return glb;
+/// The JSON chunk of a GLB, or null when [glb] is not one.
+Uint8List? _jsonChunk(Uint8List glb) {
+  if (glb.length < 20) return null;
   final data = ByteData.sublistView(glb);
-  if (data.getUint32(0, Endian.little) != 0x46546C67) return glb; // "glTF"
+  if (data.getUint32(0, Endian.little) != 0x46546C67) return null; // "glTF"
   final jsonLength = data.getUint32(12, Endian.little);
-  if (data.getUint32(16, Endian.little) != 0x4E4F534A) return glb; // "JSON"
-  if (20 + jsonLength > glb.length) return glb;
-  final chunk = Uint8List.sublistView(glb, 20, 20 + jsonLength);
-  if (!_contains(chunk, 'KHR_techniques_webgl')) return glb;
+  if (data.getUint32(16, Endian.little) != 0x4E4F534A) return null; // "JSON"
+  if (20 + jsonLength > glb.length) return null;
+  return Uint8List.sublistView(glb, 20, 20 + jsonLength);
+}
 
-  final Map<String, Object?> json;
-  try {
-    json = jsonDecode(utf8.decode(chunk)) as Map<String, Object?>;
-  } on Object {
-    return glb;
+/// [glb] with its JSON chunk replaced by [json].
+Uint8List _withJson(Uint8List glb, Map<String, Object?> json) {
+  final data = ByteData.sublistView(glb);
+  final jsonLength = data.getUint32(12, Endian.little);
+  var text = utf8.encode(jsonEncode(json));
+  final padding = (4 - text.length % 4) % 4;
+  if (padding > 0) {
+    text = Uint8List.fromList([
+      ...text,
+      for (var i = 0; i < padding; i++) 0x20,
+    ]);
   }
+  final rest = Uint8List.sublistView(glb, 20 + jsonLength);
+  final out = Uint8List(20 + text.length + rest.length);
+  ByteData.sublistView(out)
+    ..setUint32(0, 0x46546C67, Endian.little)
+    ..setUint32(4, data.getUint32(4, Endian.little), Endian.little)
+    ..setUint32(8, out.length, Endian.little)
+    ..setUint32(12, text.length, Endian.little)
+    ..setUint32(16, 0x4E4F534A, Endian.little);
+  out
+    ..setAll(20, text)
+    ..setAll(20 + text.length, rest);
+  return out;
+}
+
+/// Replaces the materials of the retired `KHR_techniques_webgl` extension in
+/// [json] with plain ones. Returns whether anything changed.
+bool _replaceTechniques(Map<String, Object?> json) {
   for (final key in ['extensionsRequired', 'extensionsUsed']) {
     final list = json[key];
     if (list is List) {
@@ -452,51 +479,135 @@ Uint8List modernizeGlb(Uint8List glb) {
       'roughnessFactor': 1,
     };
   }
-
-  var text = utf8.encode(jsonEncode(json));
-  final padding = (4 - text.length % 4) % 4;
-  if (padding > 0) {
-    text = Uint8List.fromList([
-      ...text,
-      for (var i = 0; i < padding; i++) 0x20,
-    ]);
-  }
-  final rest = Uint8List.sublistView(glb, 20 + jsonLength);
-  final out = Uint8List(20 + text.length + rest.length);
-  ByteData.sublistView(out)
-    ..setUint32(0, 0x46546C67, Endian.little)
-    ..setUint32(4, data.getUint32(4, Endian.little), Endian.little)
-    ..setUint32(8, out.length, Endian.little)
-    ..setUint32(12, text.length, Endian.little)
-    ..setUint32(16, 0x4E4F534A, Endian.little);
-  out
-    ..setAll(20, text)
-    ..setAll(20 + text.length, rest);
-  return out;
+  return true;
 }
 
-/// Reads the `CESIUM_RTC` extension of a GLB, if it has one.
-List<double>? _cesiumRtc(Uint8List glb) {
-  if (glb.length < 20) return null;
-  final data = ByteData.sublistView(glb);
-  final length = data.getUint32(12, Endian.little);
-  if (data.getUint32(16, Endian.little) != 0x4E4F534A) return null; // "JSON"
-  if (20 + length > glb.length) return null;
-  final chunk = Uint8List.sublistView(glb, 20, 20 + length);
-  // Avoid parsing megabytes of JSON for the common case.
-  if (!_contains(chunk, 'CESIUM_RTC')) return null;
-  try {
-    final json = jsonDecode(utf8.decode(chunk)) as Map<String, Object?>;
-    final extensions = json['extensions'] as Map<String, Object?>?;
-    final rtc = extensions?['CESIUM_RTC'] as Map<String, Object?>?;
-    final center = rtc?['center'];
-    if (center is List && center.length == 3) {
-      return [for (final v in center) (v as num).toDouble()];
+/// How far from the origin a root node must be for its translation to be
+/// taken off: beyond this, 32-bit numbers are coarser than a centimeter.
+const double _farTranslation = 50000;
+
+/// Takes a large translation off the root nodes of the scene in [json] and
+/// returns it, or null when the scene is near its origin.
+List<double>? _liftRootTranslation(Map<String, Object?> json) {
+  final scenes = json['scenes'];
+  final nodes = json['nodes'];
+  if (scenes is! List || nodes is! List || scenes.isEmpty) return null;
+  final index = (json['scene'] as num?)?.toInt() ?? 0;
+  final scene = scenes[index.clamp(0, scenes.length - 1)];
+  final roots = scene is Map ? scene['nodes'] : null;
+  if (roots is! List) return null;
+
+  List<double>? offset;
+  for (final root in roots) {
+    final node = root is num && root >= 0 && root < nodes.length
+        ? nodes[root.toInt()]
+        : null;
+    if (node is! Map) continue;
+    final matrix = node['matrix'], translation = node['translation'];
+    final t = matrix is List && matrix.length == 16
+        ? [for (var i = 12; i < 15; i++) (matrix[i] as num).toDouble()]
+        : translation is List && translation.length == 3
+        ? [for (final v in translation) (v as num).toDouble()]
+        : null;
+    if (t == null) continue;
+    if (t[0].abs() + t[1].abs() + t[2].abs() > _farTranslation) {
+      offset = t;
+      break;
     }
-  } on Object {
-    return null;
   }
-  return null;
+  if (offset == null) return null;
+  for (final root in roots) {
+    final node = root is num && root >= 0 && root < nodes.length
+        ? nodes[root.toInt()]
+        : null;
+    if (node is! Map) continue;
+    final matrix = node['matrix'], translation = node['translation'];
+    if (matrix is List && matrix.length == 16) {
+      node['matrix'] = [
+        for (var i = 0; i < 16; i++)
+          i >= 12 && i < 15 ? (matrix[i] as num) - offset[i - 12] : matrix[i],
+      ];
+    } else {
+      node['translation'] = [
+        for (var i = 0; i < 3; i++)
+          (translation is List && translation.length == 3
+                  ? (translation[i] as num).toDouble()
+                  : 0.0) -
+              offset[i],
+      ];
+    }
+  }
+  return offset;
+}
+
+/// Makes a GLB ready for the importer and reads what the map needs from it:
+///
+/// * materials of the retired `KHR_techniques_webgl` extension (shaders of
+///   their own, common in older tilesets) become plain ones with the same
+///   texture or color,
+/// * a place on the globe stated in the root nodes is taken off and returned
+///   as [TileModel.gltfOffset],
+/// * the `CESIUM_RTC` center and the copyright are read.
+///
+/// A GLB that needs none of this is returned as it is.
+TileModel prepareGlb(Uint8List glb, {List<double>? rtcCenter}) {
+  final chunk = _jsonChunk(glb);
+  if (chunk == null) return TileModel(glb, rtcCenter: rtcCenter);
+  final techniques = _contains(chunk, 'KHR_techniques_webgl');
+  final hasRtc = _contains(chunk, 'CESIUM_RTC');
+  // Large documents are only parsed when something in them asks for it.
+  if (chunk.length > 1 << 18 && !techniques && !hasRtc) {
+    return TileModel(glb, rtcCenter: rtcCenter);
+  }
+  final Map<String, Object?> json;
+  try {
+    json = jsonDecode(utf8.decode(chunk)) as Map<String, Object?>;
+  } on Object {
+    return TileModel(glb, rtcCenter: rtcCenter);
+  }
+  var changed = false;
+  if (techniques) changed = _replaceTechniques(json);
+  List<double>? offset;
+  try {
+    offset = _liftRootTranslation(json);
+  } on Object {
+    offset = null;
+  }
+  if (offset != null) changed = true;
+
+  var rtc = rtcCenter;
+  if (rtc == null && hasRtc) {
+    final extensions = json['extensions'];
+    final extension = extensions is Map ? extensions['CESIUM_RTC'] : null;
+    final center = extension is Map ? extension['center'] : null;
+    if (center is List && center.length == 3) {
+      rtc = [for (final v in center) (v as num).toDouble()];
+    }
+  }
+  final asset = json['asset'];
+  final copyright = asset is Map ? asset['copyright'] : null;
+  return TileModel(
+    changed ? _withJson(glb, json) : glb,
+    rtcCenter: rtc,
+    gltfOffset: offset,
+    copyright: copyright is String && copyright.isNotEmpty ? copyright : null,
+  );
+}
+
+/// Rewrites a GLB whose materials are written with the retired
+/// `KHR_techniques_webgl` extension so that it can be read; see
+/// [prepareGlb]. Other GLBs are returned as they are.
+Uint8List modernizeGlb(Uint8List glb) {
+  final chunk = _jsonChunk(glb);
+  if (chunk == null || !_contains(chunk, 'KHR_techniques_webgl')) return glb;
+  final Map<String, Object?> json;
+  try {
+    json = jsonDecode(utf8.decode(chunk)) as Map<String, Object?>;
+  } on Object {
+    return glb;
+  }
+  _replaceTechniques(json);
+  return _withJson(glb, json);
 }
 
 bool _contains(Uint8List haystack, String needle) {

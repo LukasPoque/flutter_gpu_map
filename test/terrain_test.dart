@@ -3,7 +3,6 @@ import 'dart:typed_data';
 import 'dart:ui' show Color, Offset, Size;
 
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
-import 'package:flutter_gpu_map/src/camera/map_viewport.dart';
 import 'package:flutter_gpu_map/src/geometry/terrain_drape.dart';
 import 'package:flutter_gpu_map/src/geometry/tile_builder.dart';
 import 'package:flutter_gpu_map/src/geometry/tile_mesh.dart';

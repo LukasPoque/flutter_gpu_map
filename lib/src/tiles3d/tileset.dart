@@ -18,6 +18,10 @@ sealed class TileVolume {
   /// The volume of the implicit tile ([x], [y], [z]) at [level] below a
   /// root with this volume.
   TileVolume subdivide(int level, int x, int y, int z, {required bool octree});
+
+  /// How far the ECEF point ([x], [y], [z]) is from the volume, in meters; 0
+  /// inside it.
+  double distanceTo(double x, double y, double z);
 }
 
 /// An oriented box: a center and three half axes.
@@ -39,6 +43,21 @@ class BoxVolume extends TileVolume {
       sum += a * a;
     }
     return (center[0], center[1], center[2], math.sqrt(sum));
+  }
+
+  @override
+  double distanceTo(double x, double y, double z) {
+    final dx = x - center[0], dy = y - center[1], dz = z - center[2];
+    var sum = 0.0;
+    for (var axis = 0; axis < 9; axis += 3) {
+      final ax = axes[axis], ay = axes[axis + 1], az = axes[axis + 2];
+      final length = math.sqrt(ax * ax + ay * ay + az * az);
+      // A box without thickness this way: the distance along it is unknown.
+      if (length == 0) continue;
+      final beyond = (dx * ax + dy * ay + dz * az).abs() / length - length;
+      if (beyond > 0) sum += beyond * beyond;
+    }
+    return math.sqrt(sum);
   }
 
   @override
@@ -105,6 +124,27 @@ class RegionVolume extends TileVolume {
   }
 
   @override
+  double distanceTo(double x, double y, double z) {
+    final (lat, lon, h) = Wgs84.toGeodetic(x, y, z);
+    // The longitude nearest to the region, around the globe either way.
+    var longitude = lon;
+    while (longitude < west) {
+      longitude += 2 * math.pi;
+    }
+    if (longitude > east) {
+      final before = west - (longitude - 2 * math.pi);
+      longitude = before < longitude - east ? west : east;
+    }
+    final (nx, ny, nz) = Wgs84.toEcef(
+      lat.clamp(south, north),
+      longitude,
+      h.clamp(minHeight, maxHeight),
+    );
+    final dx = x - nx, dy = y - ny, dz = z - nz;
+    return math.sqrt(dx * dx + dy * dy + dz * dz);
+  }
+
+  @override
   TileVolume subdivide(int level, int x, int y, int z, {required bool octree}) {
     if (level == 0) return this;
     final n = (1 << level).toDouble();
@@ -134,6 +174,12 @@ class SphereVolume extends TileVolume {
 
   @override
   (double, double, double, double) get sphere => (x, y, z, radius);
+
+  @override
+  double distanceTo(double x, double y, double z) {
+    final dx = x - this.x, dy = y - this.y, dz = z - this.z;
+    return math.max(math.sqrt(dx * dx + dy * dy + dz * dz) - radius, 0);
+  }
 
   // The specification has no implicit tiling of spheres.
   @override
@@ -226,6 +272,7 @@ class Tile3D {
        ix = 0,
        iy = 0,
        iz = 0,
+       depth = parent == null ? 0 : parent.depth + 1,
        _statedError = (json['geometricError'] as num?)?.toDouble() ?? 0,
        additive = switch (json['refine']) {
          'ADD' || 'add' => true,
@@ -305,7 +352,8 @@ class Tile3D {
     this.ix,
     this.iy,
     this.iz,
-  ) : _statedError = set.rootGeometricError / (1 << level),
+  ) : depth = parent.depth + 1,
+      _statedError = set.rootGeometricError / (1 << level),
       additive = set.additive,
       transform = set.transform {
     implicit = set;
@@ -323,6 +371,9 @@ class Tile3D {
 
   /// The tile above, or null for the root.
   final Tile3D? parent;
+
+  /// How many tiles are above this one, nested tilesets included.
+  final int depth;
 
   /// The implicit tileset this tile is part of, or null for a tile that the
   /// tileset lists itself.
@@ -440,8 +491,53 @@ class Tile3D {
   /// The center's position in normalized Web Mercator.
   double mercatorX = 0.5, mercatorY = 0.5;
 
-  /// Scene units per meter at the tile (the Mercator stretch).
+  /// Scene units per meter at the tile (the Mercator stretch): what
+  /// heights are multiplied with, here as everywhere on the map.
   double unitsPerMeter = 1;
+
+  /// Scene units per meter towards the east and towards the north at the
+  /// tile. Web Mercator takes the Earth for a sphere, so on the real,
+  /// flattened one the two differ from each other and from
+  /// [unitsPerMeter], by up to 0.7 %: enough to pull neighboring tiles
+  /// apart when it is left out.
+  double eastUnitsPerMeter = 1, northUnitsPerMeter = 1;
+
+  /// The radius in meters above which a tile is drawn [isProjected].
+  static const double projectedRadius = 2500;
+
+  /// Whether the tile is too large to be put on the map as one stiff piece:
+  /// the map is flat and stretched towards the poles, the tile is a piece of
+  /// a round Earth. Each corner of its models is put where the map has that
+  /// place instead.
+  bool get isProjected => radius > projectedRadius;
+
+  /// Where the point ([x], [y], [z]) of this tile's local scene frame (see
+  /// [ecefToLocalScene]) is on the map, in the same frame: `x` east and `z`
+  /// north of the tile's middle as the map has them, `y` its height.
+  (double, double, double) projectLocal(double x, double y, double z) {
+    final sinLat = math.sin(latitude), cosLat = math.cos(latitude);
+    final sinLon = math.sin(longitude), cosLon = math.cos(longitude);
+    final k = unitsPerMeter;
+    final e = x / eastUnitsPerMeter, u = y / k, n = z / northUnitsPerMeter;
+    // Back to ECEF: along east, up and north from the center.
+    final px =
+        centerX + e * -sinLon + u * cosLat * cosLon + n * -sinLat * cosLon;
+    final py =
+        centerY + e * cosLon + u * cosLat * sinLon + n * -sinLat * sinLon;
+    final pz = centerZ + u * sinLat + n * cosLat;
+    final (lat, lon, h) = Wgs84.toGeodetic(px, py, pz);
+    final limit = WebMercator.maxLatitude * math.pi / 180;
+    final clamped = lat.clamp(-limit, limit);
+    var dx = WebMercator.xFromLng(lon * 180 / math.pi) - mercatorX;
+    if (dx > 0.5) dx -= 1;
+    if (dx < -0.5) dx += 1;
+    final dy = WebMercator.yFromLat(clamped * 180 / math.pi) - mercatorY;
+    return (
+      dx * WebMercator.worldSize,
+      h / math.max(math.cos(clamped), 0.01) - height * k,
+      -dy * WebMercator.worldSize,
+    );
+  }
 
   // Runtime state, owned by the renderer.
 
@@ -457,6 +553,12 @@ class Tile3D {
 
   /// Which set of cutouts the tile's models were last trimmed with.
   int cutVersion = -1;
+
+  /// Whether the tile stays loaded however long it has not been drawn.
+  bool pinned = false;
+
+  /// Whose data the tile's models show (their `asset.copyright`).
+  List<String> copyrights = const [];
 
   /// Download failures so far.
   int failures = 0;
@@ -572,7 +674,65 @@ class Tile3D {
     mercatorY = WebMercator.yFromLat(
       degrees.clamp(-WebMercator.maxLatitude, WebMercator.maxLatitude),
     );
-    unitsPerMeter = 1 / math.max(math.cos(lat), 0.01);
+    final cosLat = math.max(math.cos(lat), 0.01);
+    unitsPerMeter = 1 / cosLat;
+    // The radii of the ellipsoid's curvature across and along the
+    // meridian, at the height of the tile: how many meters a step in
+    // longitude or latitude is.
+    final s = 1 - Wgs84.e2 * math.sin(lat) * math.sin(lat);
+    final above = h.clamp(-10000.0, 100000.0);
+    final across = Wgs84.a / math.sqrt(s) + above;
+    final along = Wgs84.a * (1 - Wgs84.e2) / (s * math.sqrt(s)) + above;
+    eastUnitsPerMeter = WebMercator.earthRadius / (across * cosLat);
+    northUnitsPerMeter = WebMercator.earthRadius / (along * cosLat);
+  }
+
+  // glTF is y-up, 3D Tiles is z-up: (x, y, z) -> (x, -z, y).
+  static final Float64List _yUpToZUp = Float64List(16)
+    ..[0] = 1
+    ..[6] = 1
+    ..[9] = -1
+    ..[15] = 1;
+
+  // The glTF importer mirrors z to enter the engine's left-handed space;
+  // this undoes it, because the tile matrix does the whole conversion.
+  static final Float64List _unmirror = Mat4d.identity()..[10] = -1;
+
+  /// The matrix that takes a model of this tile, as the glTF importer hands
+  /// it over (z mirrored), to the tile's local scene frame.
+  ///
+  /// [toLocal] is [ecefToLocalScene] when the caller has it already.
+  /// [rtcCenter] is the model's offset in the tile's coordinates, [instance]
+  /// the placement of one copy of an instanced model, [gltfOffset] what was
+  /// taken off the model's root nodes (in its own coordinates), and
+  /// [gltfIsZUp] whether the tileset says its models have z up already.
+  ///
+  /// Everything is multiplied in double precision; the result holds small
+  /// numbers only, which 32 bits keep exactly enough.
+  Float64List modelToLocalScene({
+    Float64List? toLocal,
+    List<double>? rtcCenter,
+    Float64List? instance,
+    List<double>? gltfOffset,
+    bool gltfIsZUp = false,
+  }) {
+    var matrix = Mat4d.multiply(toLocal ?? ecefToLocalScene, transform);
+    if (rtcCenter != null) {
+      matrix = Mat4d.multiply(
+        matrix,
+        Mat4d.translation(rtcCenter[0], rtcCenter[1], rtcCenter[2]),
+      );
+    }
+    if (instance != null) matrix = Mat4d.multiply(matrix, instance);
+    if (!gltfIsZUp) matrix = Mat4d.multiply(matrix, _yUpToZUp);
+    if (gltfOffset != null) {
+      // What was taken off the model's root nodes, back in full precision.
+      matrix = Mat4d.multiply(
+        matrix,
+        Mat4d.translation(gltfOffset[0], gltfOffset[1], gltfOffset[2]),
+      );
+    }
+    return Mat4d.multiply(matrix, _unmirror);
   }
 
   /// The matrix that takes ECEF meters to this tile's local scene frame:
@@ -586,17 +746,18 @@ class Tile3D {
     final nx = -sinLat * cosLon, ny = -sinLat * sinLon, nz = cosLat;
     final ux = cosLat * cosLon, uy = cosLat * sinLon, uz = sinLat;
     final k = unitsPerMeter;
+    final kEast = eastUnitsPerMeter, kNorth = northUnitsPerMeter;
     // Rows are east, up, north: scene x, y, z.
     final rotation = Float64List(16)
-      ..[0] = ex * k
-      ..[4] = ey * k
-      ..[8] = ez * k
+      ..[0] = ex * kEast
+      ..[4] = ey * kEast
+      ..[8] = ez * kEast
       ..[1] = ux * k
       ..[5] = uy * k
       ..[9] = uz * k
-      ..[2] = nx * k
-      ..[6] = ny * k
-      ..[10] = nz * k
+      ..[2] = nx * kNorth
+      ..[6] = ny * kNorth
+      ..[10] = nz * kNorth
       ..[15] = 1;
     return Mat4d.multiply(
       rotation,

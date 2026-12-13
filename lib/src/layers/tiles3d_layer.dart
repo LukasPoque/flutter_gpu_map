@@ -65,22 +65,24 @@ double _log2(double x) => math.log(x) / math.ln2;
 /// contents per tile, and `.b3dm`, `.i3dm`, `.pnts`, `.cmpt`, `.glb` and
 /// `.gltf` content, including Draco, meshopt and KTX2 compressed glTF.
 ///
-/// Several tilesets can share a map. Give the detailed one [replaceBelow]
-/// and put it after the coarse one, and the coarse one is cut away where the
-/// detailed one stands:
+/// Several tilesets can share a map, and a later one replaces the earlier
+/// ones where it stands: over the ground that its models cover, the models
+/// of the layers before it in `GpuMap.layers` are pressed down under them.
+/// So a survey of one building stands in a model of the whole city, without
+/// the city's older version of that building showing through, and without a
+/// hole around it:
 ///
 /// ```dart
 /// GpuMap(
 ///   layers: [
-///     const Tiles3DLayer(url: 'https://example.com/city/tileset.json'),
-///     const Tiles3DLayer.ion(
-///       assetId: 123456,
-///       accessToken: '...',
-///       replaceBelow: true,
-///     ),
+///     const Tiles3DLayer.google(apiKey: '...'),
+///     const Tiles3DLayer.ion(assetId: 123456, accessToken: '...'),
 ///   ],
 /// )
 /// ```
+///
+/// Set [replaceBelow] to false for a tileset that adds to what is under it
+/// (trees, lamps, a point cloud to compare).
 class Tiles3DLayer extends MapLayer {
   /// Creates a 3D Tiles layer for the tileset at [url].
   const Tiles3DLayer({
@@ -90,8 +92,10 @@ class Tiles3DLayer extends MapLayer {
     this.heightOffset = 0,
     this.maxLoadedTiles = 96,
     this.moveCameraOnLoad = false,
-    this.replaceBelow = false,
+    this.isGround = false,
+    this.replaceBelow = true,
     this.footprint,
+    this.footprintInset = 0,
     this.pointSize = 3,
     this.origin,
     this.originHeight = 0,
@@ -116,8 +120,10 @@ class Tiles3DLayer extends MapLayer {
     this.heightOffset = 0,
     this.maxLoadedTiles = 96,
     this.moveCameraOnLoad = false,
-    this.replaceBelow = false,
+    this.isGround = false,
+    this.replaceBelow = true,
     this.footprint,
+    this.footprintInset = 0,
     this.pointSize = 3,
     this.origin,
     this.originHeight = 0,
@@ -129,6 +135,39 @@ class Tiles3DLayer extends MapLayer {
   }) : url = '',
        ionAssetId = assetId,
        ionAccessToken = accessToken;
+
+  /// Creates a layer of Google's
+  /// [Photorealistic 3D Tiles](https://developers.google.com/maps/documentation/tile/3d-tiles):
+  /// a textured 3D model of the whole Earth, detailed down to single
+  /// buildings in many cities. [apiKey] is a Google Maps Platform key with
+  /// the Map Tiles API enabled.
+  ///
+  /// The layer is the ground of the map ([isGround]): put it first, on its
+  /// own or under other 3D Tiles layers. Google's terms ask for its credit
+  /// line, which the map shows, to stay visible.
+  const Tiles3DLayer.google({
+    required String apiKey,
+    this.headers = const {},
+    this.maximumScreenSpaceError = 16,
+    this.heightOffset = 0,
+    this.maxLoadedTiles = 400,
+    this.moveCameraOnLoad = false,
+    this.isGround = true,
+    this.replaceBelow = true,
+    this.footprint,
+    this.footprintInset = 0,
+    this.pointSize = 3,
+    this.attribution,
+    this.onLoaded,
+    this.httpClient,
+  }) : url = 'https://tile.googleapis.com/v1/3dtiles/root.json?key=$apiKey',
+       ionAssetId = null,
+       ionAccessToken = null,
+       ionServer = '',
+       origin = null,
+       originHeight = 0,
+       heading = 0,
+       scale = 1;
 
   /// The URL of the `tileset.json`. Empty for a Cesium ion asset.
   final String url;
@@ -142,15 +181,29 @@ class Tiles3DLayer extends MapLayer {
   /// The Cesium ion server.
   final String ionServer;
 
+  /// Whether this tileset is the ground of the map, like terrain: the camera
+  /// stands on it and turns around the point of it in the middle of the
+  /// view, wherever that is, on a plain or on a mountain. For a model of
+  /// the whole landscape; false for single objects standing on a map.
+  final bool isGround;
+
   /// Whether this tileset replaces what the 3D Tiles layers before it in
-  /// `GpuMap.layers` show where it stands: their triangles inside this
-  /// tileset's [footprint] are not drawn.
+  /// `GpuMap.layers` show where it stands: inside its [footprint], whatever
+  /// of them would stick out of this tileset's models is lowered to just
+  /// under them. What lies lower already stays, and shows through holes.
   final bool replaceBelow;
 
-  /// The outline of the area [replaceBelow] clears. Null uses the ground
-  /// under the tileset's bounding volume, which is often larger than the
-  /// model; give the true outline for a clean edge.
+  /// The outline of the area [replaceBelow] works in. Null (the default)
+  /// takes the ground that the models of the tileset cover, read from its
+  /// coarsest tiles once they are loaded; point clouds and instanced models
+  /// (trees) do not count, they stand on the ground.
   final List<LatLng>? footprint;
+
+  /// With the outline taken from the models: how many meters to draw it in,
+  /// so that the layers below still reach under the rim of this one, where
+  /// surveys fray. Negative values let it out. 0 draws it in by one cell of
+  /// the grid the outline is made on, a 256th of the tileset's width.
+  final double footprintInset;
 
   /// The size of the points of point clouds, in logical pixels.
   final double pointSize;

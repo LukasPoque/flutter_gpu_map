@@ -179,6 +179,11 @@ class _GpuMapState extends State<GpuMap>
   ];
 
   @override
+  bool hasCuttableBelow(MapLayerRenderer renderer) => _renderers.any(
+    (other) => other.order < renderer.order && other.honorsCutouts,
+  );
+
+  @override
   void initState() {
     super.initState();
     _createScene();
@@ -354,13 +359,20 @@ class _GpuMapState extends State<GpuMap>
     _controller.tick(deltaSeconds);
 
     final terrain = _terrain;
-    if (terrain != null) {
+    // What the camera stands on: the terrain, or else the topmost layer
+    // that is a ground of its own.
+    MapGroundSurface? surface = terrain;
+    for (var i = _renderers.length - 1; surface == null && i >= 0; i--) {
+      surface = _renderers[i].surface;
+    }
+    _controller.terrain = surface;
+    if (surface != null) {
       final center = WebMercator.project(_controller.camera.center.wrapped);
-      if (terrain.advance(deltaSeconds, center.x, center.y)) {
+      if (surface.advance(deltaSeconds, center.x, center.y)) {
         _frameRequested = true;
       }
     }
-    final viewport = MapViewport(_controller.camera, _size, terrain: terrain);
+    final viewport = MapViewport(_controller.camera, _size, terrain: surface);
     terrain?.frame(viewport, _background);
     _sceneCamera = PerspectiveCamera(
       fovRadiansY: MapViewport.fieldOfView,

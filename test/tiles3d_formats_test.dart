@@ -470,7 +470,9 @@ void main() {
       expect(layer.replaceBelow, isTrue);
       const plain = Tiles3DLayer(url: 'https://example.com/tileset.json');
       expect(plain.ionAssetId, isNull);
-      expect(plain.replaceBelow, isFalse);
+      // A later tileset replaces the earlier ones unless told otherwise.
+      expect(plain.replaceBelow, isTrue);
+      expect(plain.isGround, isFalse);
     });
   });
 
@@ -634,6 +636,232 @@ void main() {
       // Everything gone.
       final all = Float64List.fromList([-5, -5, 20, -5, 20, 20, -5, 20]);
       expect(cut([all])!.indices, isEmpty);
+    });
+
+    test('a hole in a cutout is left standing', () {
+      // Three small triangles: in the cutout, in its hole, and outside.
+      final positions = Float32List.fromList([
+        10, 0, 10, 12, 0, 10, 11, 0, 12, //
+        49, 0, 49, 51, 0, 49, 50, 0, 51, //
+        200, 0, 200, 202, 0, 200, 201, 0, 202,
+      ]);
+      final outline = Float64List.fromList([0, 0, 100, 0, 100, 100, 0, 100]);
+      final hole = Float64List.fromList([40, 40, 60, 40, 60, 60, 40, 60]);
+      final cut = cutMesh(
+        positions: positions,
+        transform: identity,
+        polygons: [outline],
+        holes: [
+          [hole],
+        ],
+      )!;
+      expect(cut.indices, [3, 4, 5, 6, 7, 8]);
+
+      final cutout = MapCutout(outline, holes: [hole]);
+      expect(cutout.contains(10, 10), isTrue);
+      expect(cutout.contains(50, 50), isFalse);
+      expect(cutout.contains(200, 200), isFalse);
+    });
+
+    test('a triangle across the rim of a hole is cut along it', () {
+      final positions = Float32List.fromList([30, 0, 45, 50, 0, 45, 40, 0, 55]);
+      final outline = Float64List.fromList([0, 0, 100, 0, 100, 100, 0, 100]);
+      final hole = Float64List.fromList([40, 40, 60, 40, 60, 60, 40, 60]);
+      final cut = cutMesh(
+        positions: positions,
+        transform: identity,
+        polygons: [outline],
+        holes: [
+          [hole],
+        ],
+        maxDepth: 6,
+      )!;
+      // What is left lies in the hole (x from 40), not in the cutout.
+      expect(cut.indices, isNotEmpty);
+      for (final index in cut.indices) {
+        expect(cut.positions[index * 3], greaterThan(38));
+      }
+    });
+
+    group('pressing down', () {
+      // A level square of ground, 100 by 100 at height 10, as two
+      // triangles.
+      final ground = Float32List.fromList([
+        0, 10, 0, 100, 10, 0, 100, 10, 100, 0, 10, 100, //
+      ]);
+      const corners = [0, 1, 2, 0, 2, 3];
+      final middle = Float64List.fromList([40, 40, 60, 40, 60, 60, 40, 60]);
+
+      double areaOf(CutMesh mesh) {
+        var sum = 0.0;
+        for (var i = 0; i < mesh.indices.length; i += 3) {
+          final a = mesh.indices[i] * 3, b = mesh.indices[i + 1] * 3;
+          final c = mesh.indices[i + 2] * 3;
+          final p = mesh.positions;
+          sum +=
+              ((p[b] - p[a]) * (p[c + 2] - p[a + 2]) -
+                      (p[c] - p[a]) * (p[b + 2] - p[a + 2]))
+                  .abs() /
+              2;
+        }
+        return sum;
+      }
+
+      test('ground under a model is lowered, nothing is taken away', () {
+        final pressed = pressMesh(
+          positions: ground,
+          indices: corners,
+          transform: identity,
+          polygons: [middle],
+          floors: [(x, z) => 4],
+          minEdge: 0.5,
+          maxDepth: 9,
+        )!;
+        // Seen from above the ground is all there: no hole to look into.
+        expect(areaOf(pressed), closeTo(10000, 1));
+        var lowered = 0;
+        for (var i = 0; i < pressed.positions.length; i += 3) {
+          final x = pressed.positions[i], y = pressed.positions[i + 1];
+          final z = pressed.positions[i + 2];
+          final inside = x > 40 && x < 60 && z > 40 && z < 60;
+          final outside = x < 39 || x > 61 || z < 39 || z > 61;
+          if (inside) {
+            expect(y, closeTo(4, 1e-6), reason: 'at $x, $z');
+            lowered++;
+          }
+          if (outside) expect(y, closeTo(10, 1e-6), reason: 'at $x, $z');
+        }
+        expect(lowered, greaterThan(4));
+      });
+
+      test('ground that is lower already stays as it is', () {
+        expect(
+          pressMesh(
+            positions: ground,
+            indices: corners,
+            transform: identity,
+            polygons: [middle],
+            floors: [(x, z) => 25],
+          ),
+          isNull,
+        );
+        final beside = Float64List.fromList([200, 0, 300, 0, 300, 100]);
+        expect(
+          pressMesh(
+            positions: ground,
+            indices: corners,
+            transform: identity,
+            polygons: [beside],
+            floors: [(x, z) => 0],
+          ),
+          isNull,
+        );
+      });
+
+      test('the ground follows the floor, also inside large triangles', () {
+        // A pit: the floor drops towards the middle of the square.
+        final all = Float64List.fromList([-1, -1, 101, -1, 101, 101, -1, 101]);
+        double pit(double x, double z) =>
+            9 - 8 * math.max(0, 1 - ((x - 50).abs() + (z - 50).abs()) / 50);
+        final pressed = pressMesh(
+          positions: ground,
+          indices: corners,
+          transform: identity,
+          polygons: [all],
+          floors: [pit],
+          maxInsideEdge: 8,
+          maxDepth: 8,
+        )!;
+        var deepest = 10.0;
+        for (var i = 0; i < pressed.positions.length; i += 3) {
+          final x = pressed.positions[i], y = pressed.positions[i + 1];
+          final z = pressed.positions[i + 2];
+          expect(y, lessThanOrEqualTo(pit(x, z) + 1e-4));
+          deepest = math.min(deepest, y);
+        }
+        // Two corners alone would have left the middle standing.
+        expect(deepest, lessThan(2));
+      });
+
+      test('a hole in the outline is left standing', () {
+        final outline = Float64List.fromList([
+          -1, -1, 101, -1, 101, 101, -1, 101, //
+        ]);
+        final pressed = pressMesh(
+          positions: ground,
+          indices: corners,
+          transform: identity,
+          polygons: [outline],
+          holes: [
+            [middle],
+          ],
+          floors: [(x, z) => 4],
+          minEdge: 0.5,
+          maxDepth: 9,
+        )!;
+        var kept = 0;
+        for (var i = 0; i < pressed.positions.length; i += 3) {
+          final x = pressed.positions[i], y = pressed.positions[i + 1];
+          final z = pressed.positions[i + 2];
+          if (x > 41 && x < 59 && z > 41 && z < 59) {
+            expect(y, closeTo(10, 1e-6));
+            kept++;
+          }
+          if (x < 39 || x > 61 || z < 39 || z > 61) expect(y, closeTo(4, 1e-6));
+        }
+        expect(kept, greaterThan(0));
+      });
+
+      test('a turned and enlarged mesh is lowered straight down', () {
+        // The mesh has z up and is half the size: the transform turns it
+        // to y up and doubles it.
+        final turned = Float32List.fromList([
+          0, 0, 5, 50, 0, 5, 50, -50, 5, 0, -50, 5, //
+        ]);
+        final toFrame = Float64List(16)
+          ..[0] = 2
+          ..[6] = -2
+          ..[9] = 2
+          ..[15] = 1;
+        final pressed = pressMesh(
+          positions: turned,
+          indices: corners,
+          transform: toFrame,
+          polygons: [
+            Float64List.fromList([-1, -1, 101, -1, 101, 101, -1, 101]),
+          ],
+          floors: [(x, z) => 4],
+        )!;
+        for (var i = 0; i < pressed.positions.length; i += 3) {
+          // Height 4 in the frame is 2 along the mesh's own z.
+          expect(pressed.positions[i + 2], closeTo(2, 1e-6));
+        }
+        // Sideways nothing moved.
+        expect(pressed.positions.sublist(0, 2), [0, 0]);
+        expect(pressed.positions.sublist(3, 5), [50, 0]);
+      });
+
+      test('the other vertex streams grow with the positions', () {
+        final pressed = pressMesh(
+          positions: ground,
+          indices: corners,
+          texCoords: Float32List.fromList([0, 0, 1, 0, 1, 1, 0, 1]),
+          transform: identity,
+          polygons: [middle],
+          floors: [(x, z) => 4],
+          minEdge: 2,
+        )!;
+        final vertices = pressed.positions.length ~/ 3;
+        expect(vertices, greaterThan(4));
+        expect(pressed.texCoords!.length, vertices * 2);
+        // A corner made halfway along an edge has the texture of halfway.
+        for (var v = 0; v < vertices; v++) {
+          expect(
+            pressed.texCoords![v * 2],
+            closeTo(pressed.positions[v * 3] / 100, 1e-4),
+          );
+        }
+      });
     });
 
     test('a large triangle is cut along the outline, not dropped whole', () {

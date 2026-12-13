@@ -40,6 +40,11 @@ abstract interface class MapLayerHost {
   /// have claimed for themselves (see [MapLayerRenderer.cutouts]).
   List<MapCutout> cutoutsAbove(MapLayerRenderer renderer);
 
+  /// Whether a layer before [renderer] in the map's layer list leaves out
+  /// what later layers claim (see [MapLayerRenderer.honorsCutouts]): only
+  /// then is it worth working out [MapLayerRenderer.cutouts].
+  bool hasCuttableBelow(MapLayerRenderer renderer);
+
   /// Asks the map to draw another frame. A map stops drawing when nothing
   /// changes; call this whenever a layer has new content to show (a tile
   /// finished loading, an animation is running).
@@ -138,6 +143,16 @@ abstract class MapLayerRenderer<T extends MapLayer> {
   /// The areas in which the layers before this one should draw nothing,
   /// because this layer shows the same thing better.
   List<MapCutout> get cutouts => const [];
+
+  /// Whether this layer leaves out its content inside the [cutouts] of the
+  /// layers after it.
+  bool get honorsCutouts => false;
+
+  /// The ground this layer is, if it is one: the camera of the map then
+  /// stands on it and turns around the point of it in the middle of the
+  /// view. Terrain given to the map itself comes first, then the topmost
+  /// layer that has a surface.
+  MapGroundSurface? get surface => null;
 
   /// The color the map should show behind everything, if this layer has an
   /// opinion (a vector style's land color, for example).

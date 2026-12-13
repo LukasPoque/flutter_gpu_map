@@ -110,7 +110,7 @@ class _Slot {
 /// Every tile the camera needs (the "cover") owns a grid sampled from the
 /// elevation data. A layer tile inside a cover tile gets the matching part of
 /// that grid, so what layers drape on the ground lies exactly on it.
-class TerrainProvider implements MapTerrainSurface, ViewportTerrain {
+class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
   /// Creates the terrain described by [config]. [onChanged] is called when
   /// new heights arrive and the map should draw again.
   TerrainProvider(
@@ -268,6 +268,7 @@ class TerrainProvider implements MapTerrainSurface, ViewportTerrain {
   /// Moves the camera's ground height toward the terrain under [center]
   /// (normalized Mercator). Call before building the frame's viewport.
   /// Returns whether the height is still moving.
+  @override
   bool advance(double deltaSeconds, double centerX, double centerY) {
     _clock += deltaSeconds;
     final target = sceneHeightAt(centerX, centerY);
