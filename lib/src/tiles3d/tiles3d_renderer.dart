@@ -605,10 +605,8 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     final flat = <Node>[];
     var complete = true;
     void visit(Node node, Matrix4 toHolder) {
-      if (node.name == 'points') {
-        complete = false;
-        return;
-      }
+      // Points are put in their places when they are made.
+      if (node.name == 'points') return;
       final mesh = node.mesh;
       if (mesh != null) {
         for (final primitive in mesh.primitives) {
@@ -692,7 +690,9 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     }
     // All or nothing: half a tile in another place helps nobody.
     if (!complete || flat.isEmpty) return;
-    placed.forEach(holder.remove);
+    for (final node in placed) {
+      if (node.name != 'points') holder.remove(node);
+    }
     flat.forEach(holder.add);
   }
 
@@ -1187,6 +1187,17 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     Float64List toLocal,
     PreprocessedMaterial material,
   ) {
+    var matrix = Mat4d.multiply(toLocal, tile.transform);
+    final rtc = cloud.rtcCenter;
+    if (rtc != null) {
+      matrix = Mat4d.multiply(
+        matrix,
+        Mat4d.translation(rtc[0], rtc[1], rtc[2]),
+      );
+    }
+    // The points of a large tile are put where the map has their places,
+    // one by one, like the corners of a large model.
+    final projected = tile.isProjected;
     final count = cloud.length;
     final positions = Float32List(count * 12);
     final corners = Float32List(count * 12);
@@ -1198,11 +1209,18 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       final r = _linear(rgba == null ? constant[0] : rgba[i * 4] / 255);
       final g = _linear(rgba == null ? constant[1] : rgba[i * 4 + 1] / 255);
       final b = _linear(rgba == null ? constant[2] : rgba[i * 4 + 2] / 255);
+      var x = cloud.positions[i * 3].toDouble();
+      var y = cloud.positions[i * 3 + 1].toDouble();
+      var z = cloud.positions[i * 3 + 2].toDouble();
+      if (projected) {
+        final (lx, ly, lz) = Mat4d.transformPoint(matrix, x, y, z);
+        (x, y, z) = tile.projectLocal(lx, ly, lz);
+      }
       for (var v = 0; v < 4; v++) {
         final p = (i * 4 + v) * 3;
-        positions[p] = cloud.positions[i * 3];
-        positions[p + 1] = cloud.positions[i * 3 + 1];
-        positions[p + 2] = cloud.positions[i * 3 + 2];
+        positions[p] = x;
+        positions[p + 1] = y;
+        positions[p + 2] = z;
         corners[p] = v.isOdd ? 1 : -1;
         corners[p + 1] = v >= 2 ? 1 : -1;
         final c = (i * 4 + v) * 4;
@@ -1219,17 +1237,11 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       indices[o + 4] = base + 3;
       indices[o + 5] = base + 2;
     }
-    var matrix = Mat4d.multiply(toLocal, tile.transform);
-    final rtc = cloud.rtcCenter;
-    if (rtc != null) {
-      matrix = Mat4d.multiply(
-        matrix,
-        Mat4d.translation(rtc[0], rtc[1], rtc[2]),
-      );
-    }
     return Node(
         name: 'points',
-        localTransform: Matrix4.fromFloat32List(Float32List.fromList(matrix)),
+        localTransform: projected
+            ? Matrix4.identity()
+            : Matrix4.fromFloat32List(Float32List.fromList(matrix)),
       )
       ..frustumCulled = false
       ..mesh = Mesh(

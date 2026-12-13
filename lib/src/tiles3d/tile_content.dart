@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'draco_points.dart';
 import 'ecef.dart';
 
 /// A glTF binary found in a 3D Tiles content file.
@@ -304,12 +305,96 @@ InstancedModel? _instanced(Uint8List bytes) {
   return uri.isEmpty ? null : InstancedModel(uri: uri, transforms: transforms);
 }
 
+/// The points of a feature table that keeps them Draco-compressed
+/// (`3DTILES_draco_point_compression`), or null when it does not or they
+/// cannot be read.
+PointCloud? _dracoPoints(_FeatureTable table, int count) {
+  final extensions = table.json['extensions'];
+  final extension = extensions is Map
+      ? extensions['3DTILES_draco_point_compression']
+      : null;
+  if (extension is! Map) return null;
+  final properties = extension['properties'];
+  final start = (extension['byteOffset'] as num?)?.toInt() ?? 0;
+  final length = (extension['byteLength'] as num?)?.toInt();
+  if (properties is! Map ||
+      length == null ||
+      start < 0 ||
+      start + length > table.binary.length) {
+    return null;
+  }
+  final DracoPointCloud cloud;
+  try {
+    cloud = decodeDracoPointCloud(
+      Uint8List.sublistView(table.binary, start, start + length),
+    );
+  } on FormatException {
+    return null;
+  }
+  DracoPointAttribute? named(String name) {
+    final id = properties[name];
+    return id is num ? cloud.byId(id.toInt()) : null;
+  }
+
+  if (cloud.pointCount != count) return null;
+  Float32List? positions;
+  final plain = named('POSITION');
+  final quantized = named('POSITION_QUANTIZED');
+  if (plain != null && plain.components == 3) {
+    final values = plain.values;
+    positions = values is Float32List
+        ? values
+        : Float32List.fromList([for (final v in values) v.toDouble()]);
+  } else if (quantized != null && quantized.components == 3) {
+    final origin = table.numbers('QUANTIZED_VOLUME_OFFSET', 3);
+    final scale = table.numbers('QUANTIZED_VOLUME_SCALE', 3);
+    if (origin == null || scale == null) return null;
+    positions = Float32List(count * 3);
+    for (var i = 0; i < positions.length; i++) {
+      positions[i] = origin[i % 3] + quantized.values[i] / 65535 * scale[i % 3];
+    }
+  }
+  if (positions == null) return null;
+
+  Uint8List? colors;
+  final color = named('RGBA') ?? named('RGB');
+  if (color != null && color.components >= 3) {
+    final n = color.components;
+    // Colors are bytes; fractions (0 to 1) are stretched to bytes.
+    final fractions = color.dataType == DracoDataType.float32;
+    colors = Uint8List(count * 4);
+    for (var i = 0; i < count; i++) {
+      for (var c = 0; c < 4; c++) {
+        final value = c < n ? color.values[i * n + c] : (fractions ? 1 : 255);
+        colors[i * 4 + c] = fractions
+            ? (value * 255).round().clamp(0, 255)
+            : value.toInt().clamp(0, 255);
+      }
+    }
+  }
+  final constant = table.numbers('CONSTANT_RGBA', 4);
+  return PointCloud(
+    positions: positions,
+    colors: colors,
+    constantColor: constant == null
+        ? const [0.3, 0.3, 0.3, 1]
+        : [for (final c in constant) c / 255],
+    rtcCenter: table.numbers('RTC_CENTER', 3),
+  );
+}
+
 PointCloud? _pointCloud(Uint8List bytes) {
   if (bytes.length < 28) return null;
   final table = _featureTable(bytes, 28);
   final count = table?.integer('POINTS_LENGTH');
   if (table == null || count == null || count <= 0) return null;
-  // Draco-compressed points keep their positions elsewhere.
+  // Compressed points are in a Draco stream; the places the table names
+  // for them hold nothing that could be read instead.
+  final extensions = table.json['extensions'];
+  if (extensions is Map &&
+      extensions.containsKey('3DTILES_draco_point_compression')) {
+    return _dracoPoints(table, count);
+  }
   final positions = table.positions(count);
   if (positions == null) return null;
 
