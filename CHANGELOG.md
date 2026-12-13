@@ -8,6 +8,7 @@
   all of these.
 * Street names bend with their roads, letter by letter, and turn around
   rather than read upside down.
+* `MapStyles.cycling()`: the vector map for cyclists.
 * Terrain: `GpuMap.terrain` (`MapTerrain`, `ElevationSource`,
   `ElevationSources.terrarium`) gives the ground real heights from elevation
   tiles in Terrarium or Mapbox Terrain-RGB encoding. Vector and raster

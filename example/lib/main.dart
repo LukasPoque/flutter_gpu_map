@@ -32,6 +32,7 @@ enum Demo {
 /// What the ground is drawn from.
 enum BaseMap {
   vector('Vector (OpenFreeMap)', null),
+  cyclingVector('Vector, for cycling', null),
   osm('OpenStreetMap', RasterSources.osm),
   topo('OpenTopoMap', RasterSources.openTopoMap),
   cycle('CyclOSM', RasterSources.cyclOsm),
@@ -177,10 +178,12 @@ class _MapPageState extends State<MapPage> {
             VectorTileLayer(
               style:
                   _jsonStyle ??
-                  MapStyles.openFreeMap(
-                    theme: _dark ? MapTheme.dark : MapTheme.light,
-                    buildings3d: _demo != Demo.flat,
-                  ),
+                  (_base == BaseMap.cyclingVector
+                      ? MapStyles.cycling(buildings3d: _demo != Demo.flat)
+                      : MapStyles.openFreeMap(
+                          theme: _dark ? MapTheme.dark : MapTheme.light,
+                          buildings3d: _demo != Demo.flat,
+                        )),
             ),
           if (_hillshade) const HillshadeLayer(),
           if (_contours) const ContourLayer(),

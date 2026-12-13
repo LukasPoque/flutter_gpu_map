@@ -1,3 +1,5 @@
+import 'dart:ui' show Color;
+
 import '../mvt/vector_tile.dart';
 import '../tiles/tile_source.dart';
 import 'filter.dart';
@@ -39,6 +41,98 @@ abstract final class MapStyles {
     buildings3d: buildings3d,
     name: 'openfreemap',
   );
+
+  /// A map for cyclists, from OpenFreeMap's tiles: cycle ways stand out in
+  /// blue, ways open to bicycles are dashed, and the roads for cars step
+  /// back.
+  ///
+  /// Put signposted cycle routes on top with
+  /// `RasterTileLayer(source: RasterSources.waymarkedTrails(TrailKind.cycling))`,
+  /// and hills with `HillshadeLayer` and `ContourLayer`.
+  ///
+  /// [source] is any server with the OpenMapTiles schema; OpenFreeMap's by
+  /// default. [cycleColor] is the color of the cycle ways.
+  static MapStyle cycling({
+    VectorTileSource? source,
+    String? language,
+    bool buildings3d = false,
+    Color cycleColor = const Color(0xFF1F6FD6),
+  }) => _memoized(('cycling', source, language, buildings3d, cycleColor), () {
+    final base = _openMapTiles(
+      source ??
+          const VectorTileSource.tileJson(
+            'https://tiles.openfreemap.org/planet',
+            attribution: 'OpenFreeMap © OpenMapTiles Data from OpenStreetMap',
+          ),
+      // Roads for cars in quiet greys, so that the cycle ways lead the eye.
+      MapTheme.light.copyWith(
+        motorway: const Color(0xFFE4E1DC),
+        motorwayCasing: const Color(0xFFC4C0B9),
+        major: const Color(0xFFF1EFEA),
+        majorCasing: const Color(0xFFCFCBC4),
+        path: const Color(0xFFBFB5AB),
+      ),
+      language,
+      buildings3d,
+      'cycling',
+    );
+    const isLine = Filter.geometry(GeometryType.lineString);
+    // Built for bicycles: a cycle way, or a path signed for them.
+    const dedicated = Filter.all([
+      isLine,
+      Filter.isIn('class', ['path', 'track']),
+      Filter.any([
+        Filter.eq('subclass', 'cycleway'),
+        Filter.eq('bicycle', 'designated'),
+      ]),
+    ]);
+    // Open to bicycles, but not built for them.
+    const allowed = Filter.all([
+      isLine,
+      Filter.isIn('class', ['path', 'track']),
+      Filter.notEq('subclass', 'cycleway'),
+      Filter.isIn('bicycle', ['yes', 'permissive']),
+    ]);
+    const width = ZoomDouble.stops([(11, 0.9), (14, 2.4), (18, 7)], base: 1.3);
+    final cycleLayers = <StyleLayer>[
+      const LineStyle(
+        id: 'cycle-allowed',
+        sourceLayer: 'transportation',
+        filter: allowed,
+        minZoom: 12,
+        color: ZoomColor(Color(0xFF5B93E0)),
+        width: ZoomDouble.stops([(12, 0.8), (14, 1.6), (18, 4)], base: 1.3),
+        dash: [3, 2],
+      ),
+      const LineStyle(
+        id: 'cycle-way-casing',
+        sourceLayer: 'transportation',
+        filter: dedicated,
+        minZoom: 11,
+        color: ZoomColor(Color(0xCCFFFFFF)),
+        width: ZoomDouble(1),
+        gapWidth: width,
+        cap: LineCap.round,
+        join: LineJoin.round,
+      ),
+      LineStyle(
+        id: 'cycle-way',
+        sourceLayer: 'transportation',
+        filter: dedicated,
+        minZoom: 11,
+        color: ZoomColor(cycleColor),
+        width: width,
+        cap: LineCap.round,
+        join: LineJoin.round,
+      ),
+    ];
+    // Above the roads, below the buildings and the labels.
+    final layers = [...base.layers];
+    var at = layers.indexWhere((l) => l is ExtrusionStyle || l is SymbolStyle);
+    if (at < 0) at = layers.length;
+    layers.insertAll(at, cycleLayers);
+    return base.copyWith(layers: layers);
+  });
 
   /// OpenStreetMap data from the OpenStreetMap Foundation's vector tile
   /// server, in the Shortbread schema.

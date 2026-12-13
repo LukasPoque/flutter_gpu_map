@@ -259,6 +259,22 @@ const MapStyle(
 )
 ```
 
+### A map for cycling
+
+`MapStyles.cycling()` is the vector map with cycle ways in blue, ways open
+to bicycles dashed, and the roads for cars in quiet greys. Signposted routes
+and hills come from the layers above:
+
+```dart
+GpuMap(
+  layers: [
+    VectorTileLayer(style: MapStyles.cycling()),
+    const HillshadeLayer(),
+    RasterTileLayer(source: RasterSources.waymarkedTrails(TrailKind.cycling)),
+  ],
+)
+```
+
 ### Image maps: OpenStreetMap, topo, cycling
 
 `RasterTileLayer` draws a map from image tiles. The pictures lie on the
