@@ -124,6 +124,13 @@ class _MapPageState extends State<MapPage> {
   /// turns that off, to compare).
   bool _replace = true;
 
+  /// Keeps what the map downloads, in the app's own folder; null until it
+  /// is open. `&offline=1` starts without the network, `&download=1`
+  /// saves the first view for that.
+  MapCache? _cache;
+  bool _offline = false;
+  String? _cacheStatus;
+
   @override
   void initState() {
     super.initState();
@@ -152,6 +159,8 @@ class _MapPageState extends State<MapPage> {
     _overlay = Tileset.values.asNameMap()[query['overlay']];
     if (_ionToken.isNotEmpty) _ionAsset = int.tryParse(query['asset'] ?? '');
     _replace = query['replace'] != '0';
+    _offline = query['offline'] == '1';
+    _openCache(downloadView: query['download'] == '1');
     // &style=https://tiles.openfreemap.org/styles/liberty
     if (query['style'] case final url?) _loadStyle(url);
     final start = _cameraFor(_demo);
@@ -166,10 +175,84 @@ class _MapPageState extends State<MapPage> {
     );
   }
 
+  Future<void> _openCache({bool downloadView = false}) async {
+    final cache = await MapCache.open(
+      policy: _offline ? MapCachePolicy.cacheOnly : MapCachePolicy.cacheFirst,
+      // Google's terms do not allow keeping its tiles.
+      shouldCache: (uri) => uri.host != 'tile.googleapis.com',
+    );
+    if (!mounted) return;
+    setState(() {
+      _cache = cache;
+      if (_offline) _cacheStatus = 'Offline: showing saved data only';
+    });
+    if (downloadView) {
+      // Once the map knows its size.
+      WidgetsBinding.instance.addPostFrameCallback((_) => _saveView());
+    }
+    if (_offline) {
+      // Started offline: say what the cache could answer.
+      Future<void>.delayed(const Duration(seconds: 10), () {
+        debugPrint('Offline: ${cache.stats}');
+      });
+    }
+  }
+
+  void _setOffline(bool offline) {
+    setState(() {
+      _offline = offline;
+      _cacheStatus = offline ? 'Offline: showing saved data only' : null;
+    });
+    _cache?.policy = offline
+        ? MapCachePolicy.cacheOnly
+        : MapCachePolicy.cacheFirst;
+  }
+
+  /// Saves what the map shows, and three zoom levels further in, for use
+  /// without a connection.
+  Future<void> _saveView() async {
+    final cache = _cache;
+    final bounds = _controller.visibleBounds;
+    if (cache == null || bounds == null) return;
+    final zoom = _controller.camera.zoom;
+    final download = cache.download(
+      'saved view',
+      MapRegion(bounds: bounds, minZoom: zoom - 1, maxZoom: zoom + 3),
+      layers: _layers,
+      terrain: _terrain && !_photorealistic ? const MapTerrain() : null,
+      // 3D Tiles as fine as the deepest zoom shows them: 16 pixels of
+      // error there.
+      detail:
+          16 *
+          WebMercator.metersPerPixel(
+            _controller.camera.center.latitude,
+            zoom + 3,
+          ),
+      highDpi: MediaQuery.devicePixelRatioOf(context) >= 1.5,
+    );
+    download.progress.listen((progress) {
+      if (mounted && progress.done % 20 == 0) {
+        setState(() => _cacheStatus = 'Saving: $progress');
+      }
+    });
+    final result = await download.done;
+    debugPrint('Saved the view for offline use: $result');
+    for (final error in download.errors.take(3)) {
+      debugPrint('  failed: $error');
+    }
+    if (mounted) setState(() => _cacheStatus = 'Saved: $result');
+  }
+
+  Future<void> _clearCache() async {
+    await _cache?.clear(regions: true);
+    if (mounted) setState(() => _cacheStatus = 'Cache emptied');
+  }
+
   Future<void> _loadStyle(String url) async {
     try {
       final style = await MapStyleJson.load(
         url,
+        httpClient: _cache?.client,
         onWarning: (warning) => debugPrint('style: $warning'),
       );
       if (mounted) setState(() => _jsonStyle = style);
@@ -274,49 +357,52 @@ class _MapPageState extends State<MapPage> {
     );
   }
 
+  /// What the map draws, bottom layer first.
+  List<MapLayer> get _layers => [
+    if (_photorealistic)
+      ...[]
+    else if (_base.source case final source?) ...[
+      RasterTileLayer(source: source),
+      if (_demo != Demo.flat) VectorTileLayer(style: _buildingsOnly),
+    ] else
+      VectorTileLayer(
+        style:
+            _jsonStyle ??
+            (_base == BaseMap.cyclingVector
+                ? MapStyles.cycling(buildings3d: _demo != Demo.flat)
+                : MapStyles.openFreeMap(
+                    theme: _dark ? MapTheme.dark : MapTheme.light,
+                    buildings3d: _demo != Demo.flat,
+                  )),
+      ),
+    if (_hillshade && !_photorealistic) const HillshadeLayer(),
+    if (_contours && !_photorealistic) const ContourLayer(),
+    if (_trails case final kind? when !_photorealistic)
+      RasterTileLayer(source: RasterSources.waymarkedTrails(kind)),
+    if (_demo == Demo.tiles3d) ...[
+      _tilesLayer(_tileset),
+      // A later layer replaces the earlier ones where it stands.
+      if (_overlay case final overlay?) _tilesLayer(overlay),
+      if (_ionAsset case final asset?)
+        Tiles3DLayer.ion(
+          assetId: asset,
+          accessToken: _ionToken,
+          replaceBelow: _replace,
+          onLoaded: _onAssetLoaded,
+        ),
+    ],
+  ];
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       body: GpuMap(
         controller: _controller,
+        cache: _cache,
         terrain: _terrain && !_photorealistic ? const MapTerrain() : null,
         maxPitch: _terrain || _photorealistic ? 75 : 60,
         maxZoom: 24,
-        // Bottom layer first.
-        layers: [
-          if (_photorealistic)
-            ...[]
-          else if (_base.source case final source?) ...[
-            RasterTileLayer(source: source),
-            if (_demo != Demo.flat) VectorTileLayer(style: _buildingsOnly),
-          ] else
-            VectorTileLayer(
-              style:
-                  _jsonStyle ??
-                  (_base == BaseMap.cyclingVector
-                      ? MapStyles.cycling(buildings3d: _demo != Demo.flat)
-                      : MapStyles.openFreeMap(
-                          theme: _dark ? MapTheme.dark : MapTheme.light,
-                          buildings3d: _demo != Demo.flat,
-                        )),
-            ),
-          if (_hillshade && !_photorealistic) const HillshadeLayer(),
-          if (_contours && !_photorealistic) const ContourLayer(),
-          if (_trails case final kind? when !_photorealistic)
-            RasterTileLayer(source: RasterSources.waymarkedTrails(kind)),
-          if (_demo == Demo.tiles3d) ...[
-            _tilesLayer(_tileset),
-            // A later layer replaces the earlier ones where it stands.
-            if (_overlay case final overlay?) _tilesLayer(overlay),
-            if (_ionAsset case final asset?)
-              Tiles3DLayer.ion(
-                assetId: asset,
-                accessToken: _ionToken,
-                replaceBelow: _replace,
-                onLoaded: _onAssetLoaded,
-              ),
-          ],
-        ],
+        layers: _layers,
         children: [
           const MapMarker(
             position: _brandenburgGate,
@@ -348,6 +434,26 @@ class _MapPageState extends State<MapPage> {
               ),
             ),
           ),
+          if (_cacheStatus case final status?)
+            SafeArea(
+              child: Align(
+                alignment: Alignment.bottomCenter,
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 28),
+                  child: Material(
+                    elevation: 2,
+                    borderRadius: BorderRadius.circular(16),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      child: Text(status),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           SafeArea(
             child: Align(
               alignment: Alignment.bottomLeft,
@@ -362,6 +468,10 @@ class _MapPageState extends State<MapPage> {
                       trails: _trails,
                       onBase: (base) => setState(() => _base = base),
                       onTrails: (kind) => setState(() => _trails = kind),
+                      offline: _offline,
+                      onOffline: _cache == null ? null : _setOffline,
+                      onSave: _cache == null ? null : _saveView,
+                      onClear: _cache == null ? null : _clearCache,
                     ),
                     if (_demo == Demo.tiles3d)
                       _TilesetButton(
@@ -448,12 +558,23 @@ class _LayersButton extends StatelessWidget {
     required this.trails,
     required this.onBase,
     required this.onTrails,
+    required this.offline,
+    required this.onOffline,
+    required this.onSave,
+    required this.onClear,
   });
 
   final BaseMap base;
   final TrailKind? trails;
   final ValueChanged<BaseMap> onBase;
   final ValueChanged<TrailKind?> onTrails;
+
+  /// Whether the map uses saved data only; the actions are null until the
+  /// cache is open.
+  final bool offline;
+  final ValueChanged<bool>? onOffline;
+  final VoidCallback? onSave;
+  final VoidCallback? onClear;
 
   static const _overlays = [null, TrailKind.hiking, TrailKind.cycling];
 
@@ -478,6 +599,20 @@ class _LayersButton extends StatelessWidget {
               kind == null ? 'No trail overlay' : '${kind.name} routes',
             ),
           ),
+        const Divider(height: 8),
+        MenuItemButton(
+          onPressed: onSave,
+          child: const Text('Save this view for offline use'),
+        ),
+        CheckboxMenuButton(
+          value: offline,
+          onChanged: onOffline == null ? null : (on) => onOffline!(on!),
+          child: const Text('Offline: saved data only'),
+        ),
+        MenuItemButton(
+          onPressed: onClear,
+          child: const Text('Empty the cache'),
+        ),
       ],
       builder: (context, controller, _) => _MapButton(
         icon: Icons.layers_outlined,

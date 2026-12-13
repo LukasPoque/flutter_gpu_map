@@ -48,5 +48,19 @@ flutter run -d macos --dart-define-from-file=../.env \
 ```
 
 `tiles=google` starts on Google's tiles, `asset=<id>` puts a Cesium ion
-asset on top, and `replace=0` leaves what is under that asset in place, to
-compare. Without the keys the menu entries are left out.
+asset on top (a mesh or a point cloud), and `replace=0` leaves what is under
+that asset in place, to compare. Without the keys the menu entries are left
+out.
+
+## Cache and offline use
+
+The app keeps what it downloads in its support folder (`MapCache.open()`),
+except Google's tiles, whose terms do not allow it. The layers menu saves
+the current view, three zoom levels deep, for offline use, switches to
+offline (saved data only) and empties the cache. `download=1` saves the
+first view at start, `offline=1` starts offline:
+
+```sh
+flutter run -d macos --dart-define='MAP_QUERY=demo=buildings&terrain=1&lat=47.2692&lng=11.4041&zoom=13&download=1'
+flutter run -d macos --dart-define='MAP_QUERY=demo=buildings&terrain=1&lat=47.2692&lng=11.4041&zoom=14.5&offline=1'
+```
