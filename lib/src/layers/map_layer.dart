@@ -9,9 +9,9 @@ import '../camera/map_viewport.dart';
 /// Something drawn on a `GpuMap`: a description of what to show, the way
 /// a widget describes a piece of UI.
 ///
-/// The package ships `VectorTileLayer` and `Tiles3DLayer`. To draw your own
-/// content with `flutter_scene`, extend this class and return a
-/// [MapLayerRenderer] that adds nodes to the map's scene.
+/// The package ships `VectorTileLayer`, `RasterTileLayer` and `Tiles3DLayer`.
+/// To draw your own content with `flutter_scene`, extend this class and
+/// return a [MapLayerRenderer] that adds nodes to the map's scene.
 @immutable
 abstract class MapLayer {
   /// Const constructor for subclasses.
@@ -84,6 +84,19 @@ abstract class MapLayerRenderer<T extends MapLayer> {
 
   /// Whether [attach] has run and [dispose] has not.
   bool get isAttached => _host != null;
+
+  /// The position of this layer among the map's layers: 0 for the bottom
+  /// one. Set by the map before [attach]; it does not change afterwards.
+  int order = 0;
+
+  /// The `Node.renderOrder` for content that lies on the ground, so that the
+  /// ground content of the map's layers is painted in layer order. A layer
+  /// may use the nine values above it for its own sub-layers.
+  double get groundRenderOrder => order * 10.0;
+
+  /// The `Node.renderOrder` for content drawn over every layer of the map,
+  /// such as labels.
+  double get overlayRenderOrder => 100000 + order * 10.0;
 
   /// Called once, before the first [frame].
   @mustCallSuper

@@ -306,13 +306,20 @@ class MapViewport {
   ///
   /// Tiles far from the camera in a tilted view come from lower zoom levels,
   /// since they cover fewer pixels. [maxTiles] bounds the result.
+  ///
+  /// Zoom levels count 512 pixel tiles. [zoomOffset] is added to the camera
+  /// zoom to pick tiles of another size: 1 for 256 pixel tiles, and another
+  /// 0.5 to switch levels halfway between two zooms instead of at the next
+  /// whole one.
   List<CoveredTile> coverTiles({
     required int minZoom,
     required int maxZoom,
     int maxTiles = 96,
     double featureHeight = 0,
+    double zoomOffset = 0,
   }) {
-    final idealZoom = camera.zoom.floor().clamp(minZoom, maxZoom);
+    final zoom = camera.zoom + zoomOffset;
+    final idealZoom = zoom.floor().clamp(minZoom, maxZoom);
     final result = <CoveredTile>[];
     final far = farDistance;
     final worldSize = WebMercator.worldSize;
@@ -336,7 +343,7 @@ class MapViewport {
       // detail. Half a level of slack keeps the whole view at one zoom while
       // looking straight down.
       final falloff = math.max(0.0, math.log(dist / distance) / math.ln2 - 0.6);
-      final wanted = (camera.zoom - falloff).floor().clamp(minZoom, idealZoom);
+      final wanted = (zoom - falloff).floor().clamp(minZoom, idealZoom);
       if (z >= wanted) {
         result.add(CoveredTile(TileId(z, x, y), wrap, dist));
         return;

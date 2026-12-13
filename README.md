@@ -2,7 +2,8 @@
 
 A map widget for Flutter that draws everything with the
 [flutter_scene](https://github.com/bdero/flutter_scene) 3D engine:
-OpenStreetMap vector maps, 2.5D maps with extruded buildings, and OGC 3D Tiles.
+OpenStreetMap vector maps, image maps (standard OSM, topo, cycling), 2.5D maps
+with extruded buildings, and OGC 3D Tiles.
 
 | 2D vector map | 2.5D buildings | 3D Tiles |
 | --- | --- | --- |
@@ -22,8 +23,8 @@ tilted, pan / pinch / rotate / tilt gestures, and the attribution line.
 
 ## Status
 
-Version 0.1.0, a first working version. The web build is the one that has been
-built and exercised end to end. Android, iOS, macOS, Linux and Windows run the
+Version 0.1.0, a first working version. The web and macOS builds are the ones
+that have been built and exercised. Android, iOS, Linux and Windows run the
 same Dart code on flutter_scene's native backend, and the example carries the
 setup for each of them, but those builds have not been run yet. See
 [Limitations](#limitations).
@@ -191,6 +192,56 @@ const MapStyle(
 
 Mapbox / MapLibre style JSON is not read.
 
+### Image maps: OpenStreetMap, topo, cycling
+
+`RasterTileLayer` draws a map from image tiles. The pictures lie on the
+ground, so the map still rotates and tilts.
+
+```dart
+const GpuMap(layers: [RasterTileLayer(source: RasterSources.openTopoMap)])
+```
+
+| Source | Map |
+| --- | --- |
+| `RasterSources.osm` | The standard OpenStreetMap map. The default. |
+| `RasterSources.openTopoMap` | OpenTopoMap: contour lines, hill shading, hiking paths. |
+| `RasterSources.cyclOsm` | CyclOSM: cycle ways, routes, bike parking. |
+| `RasterSources.cyclOsmLite` | Only the cycling infrastructure, transparent, for on top of another map. |
+| `RasterSources.osmHumanitarian` | The Humanitarian OpenStreetMap Team style. |
+| `RasterSources.waymarkedTrails(TrailKind.hiking)` | Signposted routes, transparent: `hiking`, `cycling`, `mtb`, `riding`, `skating`, `slopes`. |
+| `RasterSources.thunderforest(apiKey: ...)` | OpenCycleMap, Outdoors, Transport and more. Needs a key. |
+| `RasterTileSource.xyz('https://.../{z}/{x}/{y}.png')` | Any XYZ or TMS server; also `RasterTileSource.tileJson`. |
+
+Layers draw in list order, bottom first, so an overlay goes after the map it
+belongs on, and vector buildings can stand on an image map:
+
+```dart
+GpuMap(
+  layers: [
+    const VectorTileLayer(),
+    RasterTileLayer(
+      source: RasterSources.waymarkedTrails(TrailKind.hiking),
+      opacity: 0.8,
+    ),
+  ],
+)
+```
+
+The ready-made sources are free community servers with usage policies: light
+use only, and a `User-Agent` that names your app. The package sends
+`flutter_gpu_map` unless you set your own, which you should before shipping:
+
+```dart
+RasterSources.osm.copyWith(headers: {'User-Agent': 'com.example.myapp'})
+```
+
+URL templates understand `{z}`, `{x}`, `{y}`, `{-y}` (TMS rows), `{s}`
+(`subdomains`) and `{r}` (`@2x` on dense screens). `tileSize` is 256 for
+classic tiles and 512 for tiles cut on the vector grid.
+
+Text in image tiles is part of the picture: it turns with the map and is
+sharp only at whole zoom levels. Use a vector layer where that matters.
+
 ### 2.5D
 
 The default style already extrudes buildings from zoom 14. Tilt the camera
@@ -280,6 +331,11 @@ Scene units are Web Mercator meters with x east, y up and z north, relative
 to the camera center. `MapViewport.transformAt` hides that for models built
 in meters; `MapViewport.latLngToScene` gives raw coordinates.
 
+A renderer knows its place among the map's layers (`order`). Content that
+lies flat on the ground should set `Node.renderOrder` to `groundRenderOrder`
+so that it is painted in layer order; `overlayRenderOrder` is for content
+drawn over every layer, like labels.
+
 ## Gestures
 
 | Gesture | Effect |
@@ -301,7 +357,8 @@ it yourself.
 
 ## Limitations
 
-* **Native platforms are untested.** Only the web build has been run so far.
+* **Android, iOS, Linux and Windows are untested.** Only the web and macOS
+  builds have been run so far.
 * **3D Tiles:** explicit tiling with `b3dm`, `glb`, `gltf` and `cmpt` content.
   Implicit tiling, instanced models (`i3dm`) and point clouds (`pnts`) are not
   supported yet. Tested with Cesium's sample tilesets only.
@@ -328,11 +385,13 @@ only renders while something is changing.
 
 ## Example
 
-`example/` is a small app with the three modes shown above.
+`example/` is a small app with the three modes shown above and a menu of
+base maps and trail overlays.
 
 ```sh
 cd example
 flutter run -d chrome
+flutter run -d macos --dart-define='MAP_QUERY=base=topo&lat=47.42&lng=10.98&zoom=12'
 ```
 
 ## License

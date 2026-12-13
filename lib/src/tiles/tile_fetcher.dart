@@ -1,13 +1,13 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../geo/tile_id.dart';
 import 'gunzip.dart';
 import 'tile_source.dart';
 
-/// A [VectorTileSource] with its TileJSON document (if any) read: everything
+/// A [TileSource] with its TileJSON document (if any) read: everything
 /// needed to request tiles.
 class ResolvedTileSource {
   /// Creates a resolved source.
@@ -16,6 +16,7 @@ class ResolvedTileSource {
     required this.minZoom,
     required this.maxZoom,
     required this.headers,
+    this.subdomains = const [],
     this.attribution,
   });
 
@@ -32,18 +33,26 @@ class ResolvedTileSource {
   /// Extra HTTP headers for every request.
   final Map<String, String> headers;
 
+  /// The values of the `{s}` placeholder.
+  final List<String> subdomains;
+
   /// The credit line, with HTML tags removed.
   final String? attribution;
 
-  /// The URL of [tile].
-  Uri urlFor(TileId tile) {
-    final template = urlTemplates[(tile.x + tile.y) % urlTemplates.length];
-    return Uri.parse(
-      template
-          .replaceAll('{z}', '${tile.z}')
-          .replaceAll('{x}', '${tile.x}')
-          .replaceAll('{y}', '${tile.y}'),
-    );
+  /// The URL of [tile]. With [highDpi] the `{r}` placeholder asks for a
+  /// double-resolution image.
+  Uri urlFor(TileId tile, {bool highDpi = false}) {
+    final spread = tile.x + tile.y;
+    var url = urlTemplates[spread % urlTemplates.length]
+        .replaceAll('{z}', '${tile.z}')
+        .replaceAll('{x}', '${tile.x}')
+        .replaceAll('{y}', '${tile.y}')
+        .replaceAll('{-y}', '${(1 << tile.z) - 1 - tile.y}')
+        .replaceAll('{r}', highDpi ? '@2x' : '');
+    if (subdomains.isNotEmpty) {
+      url = url.replaceAll('{s}', subdomains[spread % subdomains.length]);
+    }
+    return Uri.parse(url);
   }
 }
 
@@ -62,7 +71,7 @@ class TileFetchException implements Exception {
   String toString() => 'TileFetchException: $message ($uri)';
 }
 
-/// Downloads TileJSON documents and vector tiles.
+/// Downloads TileJSON documents and tiles.
 class TileFetcher {
   /// Creates a fetcher. Pass [client] to share or customize the HTTP client;
   /// the fetcher only closes a client it created itself.
@@ -74,20 +83,35 @@ class TileFetcher {
   final bool _ownsClient;
   bool _closed = false;
 
+  /// The `User-Agent` sent when a source sets none. Tile servers ask for
+  /// one that is not a library default; apps should still send their own.
+  static const String defaultUserAgent = 'flutter_gpu_map';
+
+  /// [headers] with a `User-Agent`, where the platform lets us set one.
+  static Map<String, String> _withUserAgent(Map<String, String> headers) {
+    if (kIsWeb) return headers;
+    for (final name in headers.keys) {
+      if (name.toLowerCase() == 'user-agent') return headers;
+    }
+    return {...headers, 'User-Agent': defaultUserAgent};
+  }
+
   /// Reads the TileJSON of [source], or wraps its URL template.
-  Future<ResolvedTileSource> resolve(VectorTileSource source) async {
+  Future<ResolvedTileSource> resolve(TileSource source) async {
+    final headers = _withUserAgent(source.headers);
     final template = source.urlTemplate;
     if (template != null) {
       return ResolvedTileSource(
         urlTemplates: [template],
         minZoom: source.minZoom,
         maxZoom: source.maxZoom,
-        headers: source.headers,
+        headers: headers,
+        subdomains: source.subdomains,
         attribution: _plainText(source.attribution),
       );
     }
     final uri = Uri.parse(source.tileJsonUrl!);
-    final response = await _client.get(uri, headers: source.headers);
+    final response = await _client.get(uri, headers: headers);
     if (response.statusCode != 200) {
       throw TileFetchException(uri, 'HTTP ${response.statusCode}');
     }
@@ -106,9 +130,10 @@ class TileFetcher {
         for (final t in tiles.cast<String>())
           t.contains('://') ? t : Uri.decodeFull(uri.resolve(t).toString()),
       ],
-      minZoom: (json['minzoom'] as num?)?.toInt() ?? 0,
-      maxZoom: (json['maxzoom'] as num?)?.toInt() ?? 14,
-      headers: source.headers,
+      minZoom: (json['minzoom'] as num?)?.toInt() ?? source.minZoom,
+      maxZoom: (json['maxzoom'] as num?)?.toInt() ?? source.maxZoom,
+      headers: headers,
+      subdomains: source.subdomains,
       attribution: _plainText(
         source.attribution ?? json['attribution'] as String?,
       ),
@@ -116,9 +141,14 @@ class TileFetcher {
   }
 
   /// Downloads [tile]. Returns null when the server has no data there (an
-  /// empty ocean tile, for example).
-  Future<Uint8List?> fetch(ResolvedTileSource source, TileId tile) async {
-    final uri = source.urlFor(tile);
+  /// empty ocean tile, for example). See [ResolvedTileSource.urlFor] for
+  /// [highDpi].
+  Future<Uint8List?> fetch(
+    ResolvedTileSource source,
+    TileId tile, {
+    bool highDpi = false,
+  }) async {
+    final uri = source.urlFor(tile, highDpi: highDpi);
     final response = await _client.get(uri, headers: source.headers);
     switch (response.statusCode) {
       case 200:

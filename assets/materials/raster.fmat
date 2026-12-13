@@ -1,0 +1,58 @@
+// One image tile lying on the ground.
+//
+// The mesh is a unit square (x and z from -0.5 to 0.5, uv 0..1 with v growing
+// south); the node's transform puts it on the tile it shows. A tile can show
+// a part of a larger image (while its own is loading), chosen by uv_rect.
+material {
+  name: "GpuMapRaster",
+  shading_model: unlit,
+  blending: alpha,
+  culling: none,
+  // Tiles of one layer may overlap while one fades in over another; drawing
+  // order decides between them, not depth.
+  depth_write: false,
+
+  parameters: [
+    { type: sampler2d, name: image, hint: default_transparent },
+    // The part of the image to show: offset u, v and size u, v.
+    { type: vec4, name: uv_rect, default: [0, 0, 1, 1] },
+    { type: float, name: opacity, default: 1.0 },
+    // Distance from the eye at which the layer starts to fade out toward the
+    // horizon, and at which it is gone.
+    { type: vec2, name: fade_range, default: [1000000000, 2000000000] },
+  ],
+
+  varyings: [
+    { type: vec2, name: image_uv },
+    { type: float, name: fade },
+  ],
+}
+
+vertex {
+  void Vertex(inout VertexInputs vertex) {
+    image_uv = material_params.uv_rect.xy + vertex.uv * material_params.uv_rect.zw;
+    vertex.world_normal = vec3(0.0, 1.0, 0.0);
+    float distance_to_camera = length(vertex.world_position - vertex.camera_position);
+    fade = 1.0 - clamp(
+        (distance_to_camera - material_params.fade_range.x) /
+            max(material_params.fade_range.y - material_params.fade_range.x, 0.001),
+        0.0, 1.0);
+  }
+}
+
+fragment {
+  vec3 RasterToLinear(vec3 c) {
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+  }
+
+  void Surface(inout MaterialInputs material) {
+    // Image tiles are sRGB with straight alpha.
+    vec4 texel = texture(image, image_uv);
+    float alpha = texel.a * material_params.opacity * fade;
+    if (alpha < 0.004) {
+      discard;
+    }
+    material.base_color = vec4(RasterToLinear(texel.rgb), alpha);
+    PrepareMaterial(material);
+  }
+}

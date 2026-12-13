@@ -638,9 +638,9 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     // Ground layers of every tile share one plane and are painted in order;
     // buildings are ordinary depth-tested geometry; labels go on top of
     // everything.
-    slot.flatNode.renderOrder = 0;
+    slot.flatNode.renderOrder = groundRenderOrder;
     slot.labelNode
-      ..renderOrder = 10
+      ..renderOrder = overlayRenderOrder
       ..frustumCulled = false
       ..visible = false;
     node

@@ -239,7 +239,7 @@ class _GpuMapState extends State<GpuMap>
         }
         continue;
       }
-      final renderer = layer.createRenderer();
+      final renderer = layer.createRenderer()..order = i;
       if (i < _renderers.length) {
         _remove(_renderers[i]);
         _renderers[i] = renderer;

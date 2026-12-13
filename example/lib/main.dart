@@ -29,6 +29,22 @@ enum Demo {
   final IconData icon;
 }
 
+/// What the ground is drawn from.
+enum BaseMap {
+  vector('Vector (OpenFreeMap)', null),
+  osm('OpenStreetMap', RasterSources.osm),
+  topo('OpenTopoMap', RasterSources.openTopoMap),
+  cycle('CyclOSM', RasterSources.cyclOsm),
+  humanitarian('Humanitarian', RasterSources.osmHumanitarian);
+
+  const BaseMap(this.label, this.source);
+
+  final String label;
+
+  /// The image tiles of this map, or null for the vector map.
+  final RasterTileSource? source;
+}
+
 const _brandenburgGate = LatLng(52.5163, 13.3777);
 
 /// A sample tileset published by Cesium (Apache 2.0): a few city blocks
@@ -37,6 +53,15 @@ const _sampleTileset =
     'https://raw.githubusercontent.com/CesiumGS/3d-tiles-samples/main/'
     '1.0/TilesetWithRequestVolume/tileset.json';
 const _sampleTilesetCenter = LatLng(40.0425, -75.6125);
+
+/// Only the buildings of the vector map, to stand on an image map.
+final _buildingsOnly = MapStyles.openFreeMap().copyWith(
+  name: 'buildings',
+  layers: [
+    for (final layer in MapStyles.openFreeMap().layers)
+      if (layer is ExtrusionStyle) layer,
+  ],
+);
 
 class MapPage extends StatefulWidget {
   const MapPage({super.key});
@@ -48,16 +73,25 @@ class MapPage extends StatefulWidget {
 class _MapPageState extends State<MapPage> {
   late final MapController _controller;
   late Demo _demo;
+  late BaseMap _base;
+  TrailKind? _trails;
   bool _dark = false;
 
   @override
   void initState() {
     super.initState();
-    // Optional URL parameters, handy for deep links on the web:
+    // Optional start parameters. On the web they come from the URL:
     // ?demo=buildings&lat=40.7&lng=-74&zoom=15&pitch=60&bearing=20&theme=dark
-    final query = Uri.base.queryParameters;
+    // &base=topo&trails=hiking
+    // Elsewhere pass the same string with --dart-define=MAP_QUERY=...
+    final query = {
+      ...Uri.splitQueryString(const String.fromEnvironment('MAP_QUERY')),
+      ...Uri.base.queryParameters,
+    };
     double? number(String key) => double.tryParse(query[key] ?? '');
     _demo = Demo.values.asNameMap()[query['demo']] ?? Demo.flat;
+    _base = BaseMap.values.asNameMap()[query['base']] ?? BaseMap.vector;
+    _trails = TrailKind.values.asNameMap()[query['trails']];
     _dark = query['theme'] == 'dark';
     final start = _cameraFor(_demo);
     final lat = number('lat'), lng = number('lng');
@@ -109,13 +143,20 @@ class _MapPageState extends State<MapPage> {
     return Scaffold(
       body: GpuMap(
         controller: _controller,
+        // Bottom layer first.
         layers: [
-          VectorTileLayer(
-            style: MapStyles.openFreeMap(
-              theme: _dark ? MapTheme.dark : MapTheme.light,
-              buildings3d: _demo != Demo.flat,
+          if (_base.source case final source?) ...[
+            RasterTileLayer(source: source),
+            if (_demo != Demo.flat) VectorTileLayer(style: _buildingsOnly),
+          ] else
+            VectorTileLayer(
+              style: MapStyles.openFreeMap(
+                theme: _dark ? MapTheme.dark : MapTheme.light,
+                buildings3d: _demo != Demo.flat,
+              ),
             ),
-          ),
+          if (_trails case final kind?)
+            RasterTileLayer(source: RasterSources.waymarkedTrails(kind)),
           if (_demo == Demo.tiles3d) const Tiles3DLayer(url: _sampleTileset),
         ],
         children: [
@@ -158,6 +199,12 @@ class _MapPageState extends State<MapPage> {
                   mainAxisSize: MainAxisSize.min,
                   spacing: 8,
                   children: [
+                    _LayersButton(
+                      base: _base,
+                      trails: _trails,
+                      onBase: (base) => setState(() => _base = base),
+                      onTrails: (kind) => setState(() => _trails = kind),
+                    ),
                     _MapButton(
                       icon: _dark ? Icons.light_mode : Icons.dark_mode,
                       tooltip: 'Light or dark map',
@@ -207,6 +254,54 @@ class _MapButton extends StatelessWidget {
       tooltip: tooltip,
       onPressed: onPressed,
       child: Icon(icon),
+    );
+  }
+}
+
+/// Opens a menu to pick the base map and a trail overlay.
+class _LayersButton extends StatelessWidget {
+  const _LayersButton({
+    required this.base,
+    required this.trails,
+    required this.onBase,
+    required this.onTrails,
+  });
+
+  final BaseMap base;
+  final TrailKind? trails;
+  final ValueChanged<BaseMap> onBase;
+  final ValueChanged<TrailKind?> onTrails;
+
+  static const _overlays = [null, TrailKind.hiking, TrailKind.cycling];
+
+  @override
+  Widget build(BuildContext context) {
+    return MenuAnchor(
+      menuChildren: [
+        for (final map in BaseMap.values)
+          RadioMenuButton<BaseMap>(
+            value: map,
+            groupValue: base,
+            onChanged: (value) => onBase(value!),
+            child: Text(map.label),
+          ),
+        const Divider(height: 8),
+        for (final kind in _overlays)
+          RadioMenuButton<TrailKind?>(
+            value: kind,
+            groupValue: trails,
+            onChanged: onTrails,
+            child: Text(
+              kind == null ? 'No trail overlay' : '${kind.name} routes',
+            ),
+          ),
+      ],
+      builder: (context, controller, _) => _MapButton(
+        icon: Icons.layers_outlined,
+        tooltip: 'Map layers',
+        onPressed: () =>
+            controller.isOpen ? controller.close() : controller.open(),
+      ),
     );
   }
 }

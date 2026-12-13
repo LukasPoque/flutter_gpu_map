@@ -1,3 +1,19 @@
+## Unreleased
+
+* `RasterTileLayer`: maps from image tiles (XYZ, TMS, TileJSON), with
+  `RasterSources` for the standard OpenStreetMap map, OpenTopoMap, CyclOSM,
+  the Humanitarian style, Waymarked Trails overlays and Thunderforest.
+* Layers are painted in list order: a transparent raster overlay can sit on a
+  vector map, and vector buildings on a raster map. Custom layers get
+  `MapLayerRenderer.order`, `groundRenderOrder` and `overlayRenderOrder`.
+* `TileSource` is the common base of `VectorTileSource` and the new
+  `RasterTileSource`. URL templates understand `{s}` (`subdomains`), `{-y}`
+  and `{r}`.
+* Tile requests send a `User-Agent` (`flutter_gpu_map`) unless the source's
+  headers set one.
+* `MapViewport.coverTiles` takes a `zoomOffset` for tile grids that are not
+  512 pixels.
+
 ## 0.1.0
 
 First version.
