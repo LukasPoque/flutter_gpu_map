@@ -77,13 +77,14 @@ class _MapPageState extends State<MapPage> {
   TrailKind? _trails;
   bool _dark = false;
   bool _terrain = false;
+  bool _hillshade = false;
 
   @override
   void initState() {
     super.initState();
     // Optional start parameters. On the web they come from the URL:
     // ?demo=buildings&lat=40.7&lng=-74&zoom=15&pitch=60&bearing=20&theme=dark
-    // &base=topo&trails=hiking&terrain=1
+    // &base=topo&trails=hiking&terrain=1&hillshade=1
     // Elsewhere pass the same string with --dart-define=MAP_QUERY=...
     final query = {
       ...Uri.splitQueryString(const String.fromEnvironment('MAP_QUERY')),
@@ -95,6 +96,7 @@ class _MapPageState extends State<MapPage> {
     _trails = TrailKind.values.asNameMap()[query['trails']];
     _dark = query['theme'] == 'dark';
     _terrain = query['terrain'] == '1';
+    _hillshade = query['hillshade'] == '1';
     final start = _cameraFor(_demo);
     final lat = number('lat'), lng = number('lng');
     _controller = MapController(
@@ -159,6 +161,7 @@ class _MapPageState extends State<MapPage> {
                 buildings3d: _demo != Demo.flat,
               ),
             ),
+          if (_hillshade) const HillshadeLayer(),
           if (_trails case final kind?)
             RasterTileLayer(source: RasterSources.waymarkedTrails(kind)),
           if (_demo == Demo.tiles3d) const Tiles3DLayer(url: _sampleTileset),
@@ -213,6 +216,13 @@ class _MapPageState extends State<MapPage> {
                       icon: _terrain ? Icons.terrain : Icons.landscape_outlined,
                       tooltip: 'Terrain',
                       onPressed: () => setState(() => _terrain = !_terrain),
+                    ),
+                    _MapButton(
+                      icon: _hillshade
+                          ? Icons.wb_sunny
+                          : Icons.wb_sunny_outlined,
+                      tooltip: 'Hillshade',
+                      onPressed: () => setState(() => _hillshade = !_hillshade),
                     ),
                     _MapButton(
                       icon: _dark ? Icons.light_mode : Icons.dark_mode,

@@ -292,6 +292,22 @@ and `MapViewport.transformAt` measure their altitude from the ground, and
 labels behind a mountain are hidden. A custom layer asks for heights through
 `host.terrain?.elevationAt(latLng)`.
 
+### Hillshade
+
+`HillshadeLayer` shades the relief from the same kind of elevation data:
+slopes facing the light get lighter, the others darker. It goes on top of
+the map it shades, and works with or without terrain.
+
+```dart
+const GpuMap(
+  terrain: MapTerrain(),
+  layers: [VectorTileLayer(), HillshadeLayer()],
+)
+```
+
+`shadowColor`, `highlightColor` (their alpha is the strength),
+`lightDirection` and `exaggeration` tune the look.
+
 ### 3D Tiles
 
 `Tiles3DLayer` streams an [OGC 3D Tiles](https://www.ogc.org/standards/3dtiles/)
