@@ -430,7 +430,7 @@ What is read of 3D Tiles 1.0 and 1.1:
 | | |
 | --- | --- |
 | Tile trees | explicit, nested tilesets, and implicit quadtrees and octrees with `.subtree` files |
-| Content | `.b3dm`, `.i3dm` (instanced models), `.pnts` (point clouds), `.cmpt`, `.glb`, `.gltf`; several contents per tile |
+| Content | `.b3dm`, `.i3dm` (instanced models), `.pnts` (point clouds, also Draco-compressed as Cesium ion writes them), `.cmpt`, `.glb`, `.gltf`; several contents per tile |
 | glTF | Draco and meshopt compression, KTX2 / Basis textures, WebP, quantized meshes, unlit materials, `CESIUM_RTC`, models placed in Earth coordinates (kept exact to the millimeter) |
 | Bounding volumes | box, region, sphere; viewer request volumes |
 | Refinement | `ADD` and `REPLACE`, by screen space error |
@@ -514,6 +514,80 @@ const Tiles3DLayer(
   scale: 10,
 )
 ```
+
+### Caching and offline use
+
+A `MapCache` keeps everything the map downloads: vector, raster and
+elevation tiles, styles, sprites and 3D Tiles. Give it to the map and every
+layer and the terrain go through it, so what was seen once is there at once
+the next time, and still there without a connection.
+
+```dart
+final cache = await MapCache.open(); // in the app's own folder
+
+GpuMap(
+  cache: cache,
+  terrain: const MapTerrain(),
+  layers: const [VectorTileLayer()],
+)
+```
+
+`cache.client` is an `http.Client` for everything else that should be
+cached: `MapStyleJson.load(url, httpClient: cache.client)`, a single layer's
+`httpClient`, requests of your own.
+
+| | |
+| --- | --- |
+| `policy` | `cacheFirst` (the default: the store first, the network for what is missing or too old), `networkFirst` (the store only when the network fails), `cacheOnly` (offline: never the network). Change it at any time. |
+| `maxAge` | How old an entry may be before the network is asked again; an old entry is still used when the network does not answer. Unchanged data is confirmed with an `ETag` instead of downloaded again. |
+| `honorServerExpiry` | Keep to the `Cache-Control` of the servers: their `max-age`, and `no-store`. |
+| `shouldCache` | Leave services out, for example by host. |
+| `keyOf` | The name an answer is stored under. By default the address without keys, tokens and sessions, so tiles are found again after a token was renewed and no secret is written to disk. |
+
+**Offline regions.** `download` fetches everything the given layers need for
+an area and keeps it until the region is removed, however full the cache
+gets:
+
+```dart
+final download = cache.download(
+  'innsbruck',
+  MapRegion(
+    bounds: LatLngBounds(
+      southwest: LatLng(47.23, 11.33),
+      northeast: LatLng(47.30, 11.46),
+    ),
+    minZoom: 10,
+    maxZoom: 16,
+  ),
+  layers: const [VectorTileLayer(), Tiles3DLayer(url: '...')],
+  terrain: const MapTerrain(),
+  detail: 1, // 3D Tiles: how fine, as their error in meters
+);
+download.progress.listen((p) => print('${p.done} of ${p.total}'));
+final result = await download.done; // or download.cancel()
+
+cache.policy = MapCachePolicy.cacheOnly; // now the map works offline
+await cache.regions();                   // names and sizes
+await cache.removeRegion('innsbruck');
+```
+
+Tiles are counted in the zoom levels of the camera and fetched in the levels
+each source has (a vector source that ends at zoom 14 serves a map zoomed to
+18). For vector layers the sprites come along; `sources` and `urls` add tile
+sets and single files of your own. A download stops adding requests at
+`limit` (100 000 by default): large areas at high zoom are millions of
+tiles.
+
+**Stores.** `MapCache.open()` keeps files in the app's support folder (via
+`path_provider`); `MapCache(store: FileCacheStore(path))` puts them where
+you say, `MemoryCacheStore` keeps them in memory. Implement `MapCacheStore`
+(read, write, regions) for anything else: a database, an archive shipped
+with the app, the browser's storage.
+
+Check the terms of the services you cache. Many tile servers, the
+OpenStreetMap Foundation's among them, do not allow bulk downloads, and
+Google does not allow keeping its 3D Tiles beyond what their headers say:
+leave it out with `shouldCache`, or set `honorServerExpiry`.
 
 ### Markers and overlays
 
@@ -600,14 +674,17 @@ it yourself.
 * **Android, iOS, Linux and Windows are untested.** Only the web and macOS
   builds have been run so far.
 * **3D Tiles:** no metadata (properties of features cannot be read or
-  styled) and no Draco-compressed point clouds. A layer that replaces the
+  styled). Of Draco-compressed point clouds the k-d tree encoding is read,
+  which is what tilers write; every point is drawn as a square of four
+  corners, so clouds of many millions of points in view take much memory.
+  A layer that replaces the
   ones below works from above only, on a grid (a 256th of its width) read
   from its coarsest tiles: the layers below are lowered in steps of about a
   quarter of a meter along its outline, and by up to 3 m more than needed
   where its coarse and fine tiles differ. Their shading is not redone, and
   vector buildings and terrain are left as they are. Tested with the sample
   tilesets of the 3D Tiles repository, Google's Photorealistic 3D Tiles and
-  photogrammetry hosted on Cesium ion.
+  photogrammetry and point clouds hosted on Cesium ion.
 * **Google's 3D Tiles** are the ground only for the camera: vector and
   raster layers, labels and terrain do not lie on them, so show them
   without a vector or raster map underneath. Far from the equator and
@@ -622,8 +699,12 @@ it yourself.
   platform; a style's glyphs are not used.
 * **Style JSON** is read in part: no raster, circle or heatmap layers. See
   [MapLibre styles](#maplibre-styles).
-* **No offline cache.** Tiles are kept in memory only; pass your own
-  `httpClient` to a layer to add caching.
+* **Cache:** files on every platform but the web, where the built-in
+  cache is in memory and gone with the page; plug in a `MapCacheStore` of
+  your own for browser storage. A region download reads the layers the
+  package knows; for custom layers pass their addresses yourself. Models
+  that a 3D tile refers to in other files (external `.gltf` buffers,
+  instanced models kept apart) are not followed.
 * **No sky.** Above the horizon the background color shows, which is why the
   default `maxPitch` is 60°.
 
@@ -641,7 +722,9 @@ only renders while something is changing.
 ## Example
 
 `example/` is a small app with the three modes shown above and a menu of
-base maps and trail overlays.
+base maps and trail overlays. It caches what it downloads, can save the
+view for offline use and switch to offline, and with keys shows Google's 3D
+Tiles and Cesium ion assets (see its README).
 
 ```sh
 cd example

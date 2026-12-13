@@ -1,5 +1,24 @@
 ## Unreleased
 
+* `MapCache`: a cache for everything a map downloads (vector, raster and
+  elevation tiles, styles, sprites, 3D Tiles), given to the map as
+  `GpuMap.cache` or used as `cache.client` wherever an `http.Client` is
+  taken. Policies `cacheFirst`, `networkFirst` and `cacheOnly` (offline),
+  `maxAge` with `ETag` revalidation, `honorServerExpiry`, `shouldCache`,
+  and keys that leave API keys, tokens and sessions out.
+* Offline regions: `cache.download(name, MapRegion, layers: ...)` fetches
+  what the layers need for an area (tiles in the zoom levels of each
+  source, sprites, elevation, 3D tilesets down to a `detail`) with
+  progress, cancel and a request limit; regions are kept until
+  `removeRegion`.
+* Stores: `MapCacheStore` to implement, `FileCacheStore`,
+  `MemoryCacheStore`, and `MapCache.open()` for the app's support folder
+  (adds the `path_provider` dependency). `MapLayerHost.httpClient` gives
+  custom layers the map's cache.
+* Draco-compressed point clouds (`3DTILES_draco_point_compression`, k-d
+  tree encoding), which is how Cesium ion stores every point cloud. A
+  compressed tile that cannot be read no longer shows garbage.
+
 * `Tiles3DLayer.google`: Google's Photorealistic 3D Tiles, from street level
   to the whole Earth. Tiles too large for a flat map are re-projected corner
   by corner; keys and sessions are passed on to every request, renewed when
