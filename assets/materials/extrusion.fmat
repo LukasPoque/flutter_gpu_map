@@ -4,7 +4,8 @@
 // Vertex streams (see ExtrusionMeshData):
 //   position  x, y, z   tile-local scene units, y up
 //   normal    unit outward normal
-//   uv        t, height t is 0 at the foot of a wall and 1 at its top
+//   uv        t, height t is 0 at the foot of a wall and 1 at its top;
+//             height is how far the top is above the foot
 //   color     linear rgba
 material {
   name: "GpuMapExtrusion",
@@ -34,7 +35,9 @@ material {
 
 vertex {
   void Vertex(inout VertexInputs vertex) {
-    vertex.world_position.y *= material_params.height_scale;
+    // Sink the top toward the foot of the wall while the building rises in.
+    vertex.world_position.y -=
+        (1.0 - material_params.height_scale) * vertex.uv.x * vertex.uv.y;
     tile_pos = vertex.position.xz * material_params.inv_tile_size + 0.5;
 
     vec3 n = normalize(vertex.normal + vec3(0.0, 0.00001, 0.0));

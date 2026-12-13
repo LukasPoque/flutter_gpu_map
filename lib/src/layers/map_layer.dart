@@ -5,6 +5,7 @@ import 'package:flutter_scene/scene.dart';
 
 import '../camera/map_controller.dart';
 import '../camera/map_viewport.dart';
+import '../terrain/map_terrain.dart';
 
 /// Something drawn on a `GpuMap`: a description of what to show, the way
 /// a widget describes a piece of UI.
@@ -30,6 +31,9 @@ abstract interface class MapLayerHost {
 
   /// The map's camera controller.
   MapController get controller;
+
+  /// The heights of the ground, or null when the map has no terrain.
+  MapTerrainSurface? get terrain;
 
   /// Asks the map to draw another frame. A map stops drawing when nothing
   /// changes; call this whenever a layer has new content to show (a tile

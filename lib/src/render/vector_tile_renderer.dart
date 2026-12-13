@@ -17,6 +17,8 @@ import '../layers/map_layer.dart';
 import '../layers/vector_tile_layer.dart';
 import '../style/map_style.dart';
 import '../style/style_layer.dart';
+import '../terrain/terrain_grid.dart';
+import '../terrain/terrain_provider.dart';
 import '../tiles/tile_fetcher.dart';
 import 'color_space.dart';
 import 'fmat_template.dart';
@@ -133,6 +135,10 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   final _readyByTile = <TileId, List<_TileMesh>>{};
   final _slots = <_SlotKey, _Slot>{};
   final _freeSlots = <_Slot>[];
+
+  // The terrain the current meshes were laid on.
+  TerrainProvider? _terrain;
+  int _surfaceVersion = 0;
 
   int _activeFetches = 0;
   int _activeBuilds = 0;
@@ -271,6 +277,20 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     }
     if (templates == null || source == null) return;
 
+    // Meshes are laid on the terrain when they are built: when the terrain
+    // appears, goes or changes, build them again. The old ones stay as
+    // stand-ins meanwhile.
+    final terrain = switch (host.terrain) {
+      final TerrainProvider provider => provider,
+      _ => null,
+    };
+    final surfaceVersion = terrain?.surfaceVersion ?? 0;
+    if (!identical(terrain, _terrain) || surfaceVersion != _surfaceVersion) {
+      _terrain = terrain;
+      _surfaceVersion = surfaceVersion;
+      _generation++;
+    }
+
     final viewport = frame.viewport;
     final zoom = viewport.camera.zoom;
     final styleZoom = zoom.floor().clamp(0, _maxOverzoom);
@@ -317,6 +337,11 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
 
     _schedule(source, wanted, styleZoom);
 
+    // On terrain the flat layers lie on the bare ground, which fills the
+    // depth buffer: stay just in front of it.
+    final depthLayer = terrain == null ? 0 : 1;
+    final depthBias = terrain == null ? 0.0 : viewport.unitsPerPixel * 1.5;
+
     // Release slots that are no longer drawn, then update the rest.
     _slots.removeWhere((key, slot) {
       if (draws.contains(key)) return false;
@@ -340,6 +365,9 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       }
       final origin = _position(slot, mesh, wrap, viewport);
 
+      slot.flatMaterial
+        ..depthLayer = depthLayer
+        ..depthBias = depthBias;
       final flat = slot.flatMaterial.parameters;
       flat.setFloat('zoom_t', zoom - mesh.styleZoom);
       flat.setFloat('units_per_pixel', viewport.unitsPerPixel);
@@ -458,6 +486,9 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       if (!raw.isReady) continue;
       final key = (id, styleZoom, _generation);
       if (_meshes.containsKey(key)) continue;
+      // Wait for the heights of the ground rather than build twice.
+      final terrain = _terrain?.gridFor(id);
+      if (terrain != null && !terrain.isFinal) continue;
       final bytes = raw.bytes;
       if (bytes == null) {
         // Nothing there: an empty mesh that is ready at once.
@@ -467,7 +498,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         _markReady(mesh);
         continue;
       }
-      if (_activeBuilds < _maxConcurrentBuilds) _build(key, bytes);
+      if (_activeBuilds < _maxConcurrentBuilds) _build(key, bytes, terrain);
     }
   }
 
@@ -516,7 +547,11 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     remove.forEach(_raw.remove);
   }
 
-  Future<void> _build(_MeshKey key, Uint8List bytes) async {
+  Future<void> _build(
+    _MeshKey key,
+    Uint8List bytes,
+    TerrainGrid? terrain,
+  ) async {
     final (id, styleZoom, generation) = key;
     final mesh = _TileMesh(id, styleZoom, generation);
     _meshes[key] = mesh;
@@ -529,10 +564,11 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
           styleZoom: styleZoom,
           style: _style,
           buildLabels: _hasLabels,
+          terrain: terrain,
         ),
       );
       if (!isAttached || _meshes[key] != mesh) return;
-      _upload(mesh, data);
+      _upload(mesh, data, terrain);
       if (data.labels.isNotEmpty) mesh.pendingLabels = data.labels;
       _markReady(mesh);
     } catch (error, stack) {
@@ -554,7 +590,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     }
   }
 
-  void _upload(_TileMesh mesh, TileMeshData data) {
+  void _upload(_TileMesh mesh, TileMeshData data, TerrainGrid? terrain) {
     mesh.tileSize = data.tileSize;
     final half = data.tileSize / 2;
     final flat = data.flat;
@@ -563,13 +599,14 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         positions: flat.positions,
         normals: flat.extrusions,
         texCoords: flat.widths,
+        texCoords1: flat.slopes,
         tangents: flat.lineInfo,
         colors: flat.colors,
         indices: flat.indices,
         // Vector tiles carry geometry a little beyond their edge.
         bounds: Aabb3.minMax(
-          Vector3(-half * 1.2, -1, -half * 1.2),
-          Vector3(half * 1.2, 1, half * 1.2),
+          Vector3(-half * 1.2, (terrain?.minHeight ?? 0) - 1, -half * 1.2),
+          Vector3(half * 1.2, (terrain?.maxHeight ?? 0) + 1, half * 1.2),
         ),
         retainCpuData: false,
       );
@@ -583,7 +620,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         colors: extrusion.colors,
         indices: extrusion.indices,
         bounds: Aabb3.minMax(
-          Vector3(-half * 1.2, 0, -half * 1.2),
+          Vector3(-half * 1.2, extrusion.minHeight - 1, -half * 1.2),
           Vector3(half * 1.2, extrusion.maxHeight + 1, half * 1.2),
         ),
         retainCpuData: false,

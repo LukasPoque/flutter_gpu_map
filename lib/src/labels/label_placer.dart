@@ -142,11 +142,13 @@ class LabelPlacer {
     double height,
   ) {
     final s = tile.labels.sprites[index];
-    final x = tile.originX + s.x, z = tile.originZ + s.z;
-    final depth = viewport.depthOf(x, 0, z);
+    final x = tile.originX + s.x, y = s.y, z = tile.originZ + s.z;
+    final depth = viewport.depthOf(x, y, z);
     if (depth <= 0 || depth > viewport.fadeDistance) return null;
-    final screen = viewport.sceneToScreen(x, 0, z);
+    final screen = viewport.sceneToScreen(x, y, z);
     if (screen == null) return null;
+    // Behind a mountain.
+    if (viewport.isHiddenByTerrain(x, y, z)) return null;
 
     final angle = s.angle;
     if (angle == null) {
@@ -166,8 +168,8 @@ class LabelPlacer {
     if (s.lineLength < textUnits) return null;
     final half = s.width / 2 * viewport.unitsPerPixel;
     final dx = math.cos(angle) * half, dz = math.sin(angle) * half;
-    final a = viewport.sceneToScreen(x - dx, 0, z - dz);
-    final b = viewport.sceneToScreen(x + dx, 0, z + dz);
+    final a = viewport.sceneToScreen(x - dx, y, z - dz);
+    final b = viewport.sceneToScreen(x + dx, y, z + dz);
     if (a == null || b == null) return null;
     final length = (b - a).distance;
     // Too foreshortened to read.

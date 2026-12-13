@@ -2,9 +2,11 @@
 // mesh, painted in index order with alpha blending.
 //
 // Vertex streams (see FlatMeshData):
-//   position  x, 0, z      tile-local scene units, origin at the tile center
+//   position  x, y, z      tile-local scene units, origin at the tile center;
+//                          y is the height of the ground (0 on a flat map)
 //   normal    ex, side, ez stroke extrusion direction; side is -1/0/+1
 //   uv        w0, w1       stroke width in pixels at the style zoom and one closer
+//   uv1       dx, dz       slope of the ground beside a stroke (0 on a flat map)
 //   tangent   d, dash, gap distance along the line; dash pattern in line widths
 //   color     linear rgba, straight alpha
 material {
@@ -54,6 +56,8 @@ vertex {
 
     vertex.world_position.x += offset.x;
     vertex.world_position.z += offset.y;
+    // The edges of a stroke follow the ground the line lies on.
+    vertex.world_position.y += dot(offset, vertex.uv1);
     vertex.world_normal = vec3(0.0, 1.0, 0.0);
 
     tile_pos = (vertex.position.xz + offset) * material_params.inv_tile_size + 0.5;

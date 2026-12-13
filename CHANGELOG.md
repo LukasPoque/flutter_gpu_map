@@ -1,5 +1,13 @@
 ## Unreleased
 
+* Terrain: `GpuMap.terrain` (`MapTerrain`, `ElevationSource`,
+  `ElevationSources.terrarium`) gives the ground real heights from elevation
+  tiles in Terrarium or Mapbox Terrain-RGB encoding. Vector and raster
+  layers, buildings, labels and markers follow the ground; the camera,
+  gestures and `screenToLatLng` work on it. `MapLayerHost.terrain` gives
+  custom layers the heights.
+* `MapViewport.screenToScene` returns the height of the hit as `y` and takes
+  a `planeY`; `MapViewport.sceneHeightAt` and `isHiddenByTerrain` are new.
 * `RasterTileLayer`: maps from image tiles (XYZ, TMS, TileJSON), with
   `RasterSources` for the standard OpenStreetMap map, OpenTopoMap, CyclOSM,
   the Humanitarian style, Waymarked Trails overlays and Thunderforest.

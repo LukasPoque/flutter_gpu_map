@@ -20,6 +20,12 @@ class FloatBuffer {
     _data = next;
   }
 
+  /// The float at [index].
+  double operator [](int index) => _data[index];
+
+  /// Replaces the float at [index].
+  void operator []=(int index, double value) => _data[index] = value;
+
   /// Appends two floats.
   void add2(double a, double b) {
     if (_length + 2 > _data.length) _grow(_length + 2);

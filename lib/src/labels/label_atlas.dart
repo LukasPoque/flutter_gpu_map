@@ -14,6 +14,7 @@ class LabelSprite {
     required this.x,
     required this.z,
     required this.rank,
+    this.y = 0,
     required this.width,
     required this.height,
     required this.anchorX,
@@ -32,6 +33,9 @@ class LabelSprite {
 
   /// The anchor in tile-local scene coordinates.
   final double x, z;
+
+  /// The height of the anchor in scene units: the ground under the label.
+  final double y;
 
   /// Placement priority; lower ranks win.
   final double rank;
@@ -240,6 +244,7 @@ Future<LabelAtlas?> buildLabelAtlas(
       LabelSprite(
         text: c.text,
         x: c.x,
+        y: c.y,
         z: c.z,
         rank: c.rank,
         width: l.cellWidth,

@@ -7,9 +7,11 @@ import '../geo/web_mercator.dart';
 import '../mvt/vector_tile.dart';
 import '../style/map_style.dart';
 import '../style/style_layer.dart';
+import '../terrain/terrain_grid.dart';
 import 'buffers.dart';
 import 'earcut.dart';
 import 'line_mesher.dart';
+import 'terrain_drape.dart';
 import 'tile_mesh.dart';
 
 /// The input of [buildTileMesh]: one downloaded tile and how to draw it.
@@ -24,6 +26,7 @@ class TileBuildJob {
     required this.style,
     this.buildExtrusions = true,
     this.buildLabels = true,
+    this.terrain,
   });
 
   /// The decompressed vector tile.
@@ -44,6 +47,10 @@ class TileBuildJob {
 
   /// Whether to collect [SymbolStyle] label candidates.
   final bool buildLabels;
+
+  /// The terrain surface over [tile] to lay the geometry on, or null on a
+  /// flat map.
+  final TerrainGrid? terrain;
 }
 
 double _srgbToLinear(double c) =>
@@ -103,7 +110,24 @@ class _TileBuilder {
     final centerY = (job.tile.y + 0.5) / (1 << job.tile.z);
     final latitude = WebMercator.latFromY(centerY);
     unitsPerMeter = 1 / WebMercator.metersPerUnit(latitude);
+    final terrain = job.terrain;
+    if (terrain != null) {
+      if (terrain.isFlat) {
+        level = terrain.minHeight;
+      } else {
+        draper = TerrainDraper(terrain, tileSize);
+      }
+    }
   }
+
+  /// Lays geometry on the terrain; null where the ground is level.
+  TerrainDraper? draper;
+
+  /// The height of level ground.
+  double level = 0;
+
+  /// The height of the ground at tile-local ([x], [z]).
+  double groundAt(double x, double z) => draper?.heightAt(x, z) ?? level;
 
   final TileBuildJob job;
   final MvtTile tile;
@@ -113,6 +137,7 @@ class _TileBuilder {
 
   // Flat streams.
   final positions = FloatBuffer(1 << 14);
+  final slopes = FloatBuffer(1 << 13);
   final extrusions = FloatBuffer(1 << 14);
   final widths = FloatBuffer(1 << 13);
   final lineInfo = FloatBuffer(1 << 14);
@@ -126,7 +151,8 @@ class _TileBuilder {
   final eHeights = FloatBuffer(1 << 11);
   final eColors = FloatBuffer(1 << 12);
   final eIndices = IndexBuffer(1 << 12);
-  double maxHeight = 0;
+  double maxHeight = double.negativeInfinity;
+  double minHeight = double.infinity;
 
   final labels = <LabelCandidate>[];
 
@@ -159,14 +185,18 @@ class _TileBuilder {
         lineInfo: lineInfo.takeBytes(),
         colors: colors.takeBytes(),
         indices: indices.takeBytes(),
+        slopes: draper == null ? null : slopes.takeBytes(),
       ),
-      extrusion: ExtrusionMeshData(
-        positions: ePositions.takeBytes(),
-        normals: eNormals.takeBytes(),
-        heights: eHeights.takeBytes(),
-        colors: eColors.takeBytes(),
-        indices: eIndices.takeBytes(),
-      )..maxHeight = maxHeight,
+      extrusion:
+          ExtrusionMeshData(
+              positions: ePositions.takeBytes(),
+              normals: eNormals.takeBytes(),
+              heights: eHeights.takeBytes(),
+              colors: eColors.takeBytes(),
+              indices: eIndices.takeBytes(),
+            )
+            ..maxHeight = maxHeight.isFinite ? maxHeight : 0
+            ..minHeight = minHeight.isFinite ? minHeight : 0,
       labels: labels,
       tileSize: tileSize,
     );
@@ -243,9 +273,43 @@ class _TileBuilder {
     }
     final triangles = earcut(flat, holes);
     if (triangles.isEmpty) return;
+    final draper = this.draper;
+    if (draper != null) {
+      // On terrain every triangle is cut along the folds of the ground and
+      // each piece gets the heights of its corners.
+      for (var i = 0; i + 2 < triangles.length; i += 3) {
+        final p = triangles[i] * 2;
+        final q = triangles[i + 1] * 2;
+        final s = triangles[i + 2] * 2;
+        draper.split(
+          flat[p],
+          flat[p + 1],
+          flat[q],
+          flat[q + 1],
+          flat[s],
+          flat[s + 1],
+          (piece) {
+            final base = positions.length ~/ 3;
+            for (var k = 0; k < piece.length; k += 2) {
+              final x = piece[k], z = piece[k + 1];
+              positions.add3(x, draper.heightAt(x, z), z);
+              slopes.add2(0, 0);
+              extrusions.add3(0, 0, 0);
+              widths.add2(0, 0);
+              lineInfo.add4(0, 0, 0, 0);
+              colors.add4(r, g, b, a);
+            }
+            for (var k = 2; k < piece.length ~/ 2; k++) {
+              indices.addTriangle(base, base + k - 1, base + k);
+            }
+          },
+        );
+      }
+      return;
+    }
     final base = positions.length ~/ 3;
     for (var i = 0; i < flat.length; i += 2) {
-      positions.add3(flat[i], 0, flat[i + 1]);
+      positions.add3(flat[i], level, flat[i + 1]);
       extrusions.add3(0, 0, 0);
       widths.add2(0, 0);
       lineInfo.add4(0, 0, 0, 0);
@@ -257,6 +321,31 @@ class _TileBuilder {
         base + triangles[i + 1],
         base + triangles[i + 2],
       );
+    }
+  }
+
+  /// Gives the stroke vertices from [first] on the height of the ground
+  /// under their line, and the slope of the ground beside it.
+  void _groundStroke(int first) {
+    final count = positions.length ~/ 3;
+    final draper = this.draper;
+    if (draper == null) {
+      if (level == 0) return;
+      for (var v = first; v < count; v++) {
+        positions[v * 3 + 1] = level;
+      }
+      return;
+    }
+    for (var v = first; v < count; v++) {
+      final x = positions[v * 3], z = positions[v * 3 + 2];
+      positions[v * 3 + 1] = draper.heightAt(x, z);
+      final (dx, dz) = draper.slopeBeside(
+        x,
+        z,
+        extrusions[v * 3],
+        extrusions[v * 3 + 2],
+      );
+      slopes.add2(dx, dz);
     }
   }
 
@@ -286,8 +375,10 @@ class _TileBuilder {
       for (final path in feature.decodeGeometry()) {
         if (path.length < 4) continue;
         if (!_touchesTile(path, source.extent, margin)) continue;
+        final scene = _toScene(path, source.extent);
+        final first = positions.length ~/ 3;
         lines.addLine(
-          _toScene(path, source.extent),
+          draper?.densify(scene, closed: isPolygon) ?? scene,
           closed: isPolygon,
           width0: w0,
           width1: w1,
@@ -300,6 +391,7 @@ class _TileBuilder {
           dash: dash != null && dash.isNotEmpty ? dash[0] : 0,
           gap: dash != null && dash.length > 1 ? dash[1] : 0,
         );
+        _groundStroke(first);
       }
     }
   }
@@ -362,7 +454,6 @@ class _TileBuilder {
     double b,
     double a,
   ) {
-    if (top > maxHeight) maxHeight = top;
     var total = 0;
     for (final ring in polygon) {
       total += ring.length;
@@ -379,6 +470,27 @@ class _TileBuilder {
       offset += scene.length;
     }
     ringStarts.add(offset);
+
+    // The block stands level on the ground under its middle, and its walls
+    // reach down to the lowest ground it touches.
+    var ground = level;
+    if (draper != null) {
+      final outer = ringStarts[1];
+      var sumX = 0.0, sumZ = 0.0, lowest = double.infinity;
+      for (var i = 0; i < outer; i += 2) {
+        sumX += flat[i];
+        sumZ += flat[i + 1];
+        final h = groundAt(flat[i], flat[i + 1]);
+        if (h < lowest) lowest = h;
+      }
+      final count = outer ~/ 2;
+      ground = groundAt(sumX / count, sumZ / count);
+      if (bottom <= 0) bottom = math.min(lowest - ground, 0);
+    }
+    top += ground;
+    bottom += ground;
+    if (top > maxHeight) maxHeight = top;
+    if (bottom < minHeight) minHeight = bottom;
 
     // Roof.
     final triangles = earcut(flat, holes);
@@ -506,6 +618,7 @@ class _TileBuilder {
                 LabelCandidate(
                   text: text,
                   x: (x - half) * scale,
+                  y: groundAt((x - half) * scale, (half - y) * scale),
                   z: (half - y) * scale,
                   styleIndex: styleIndex,
                   rank: rank,
@@ -525,6 +638,7 @@ class _TileBuilder {
             LabelCandidate(
               text: text,
               x: (c.$1 - half) * scale,
+              y: groundAt((c.$1 - half) * scale, (half - c.$2) * scale),
               z: (half - c.$2) * scale,
               styleIndex: styleIndex,
               rank: rank,
@@ -648,6 +762,12 @@ class _TileBuilder {
         LabelCandidate(
           text: text,
           x: (start.$1 + end.$1) / 2,
+          // The label lies level: high enough to clear the ground under its
+          // whole length.
+          y: math.max(
+            groundAt((start.$1 + end.$1) / 2, (start.$2 + end.$2) / 2),
+            math.max(groundAt(start.$1, start.$2), groundAt(end.$1, end.$2)),
+          ),
           z: (start.$2 + end.$2) / 2,
           styleIndex: styleIndex,
           rank: rank,

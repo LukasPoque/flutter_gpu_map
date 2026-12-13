@@ -1,0 +1,27 @@
+// The bare ground of a map with terrain: one flat color, drawn first. It
+// fills the depth buffer, so that a mountain hides what lies behind it, and
+// shows wherever no layer covers the ground.
+material {
+  name: "GpuMapTerrain",
+  shading_model: unlit,
+  blending: opaque,
+  culling: none,
+
+  parameters: [
+    // Linear rgb.
+    { type: vec4, name: color, default: [1, 1, 1, 1] },
+  ],
+}
+
+vertex {
+  void Vertex(inout VertexInputs vertex) {
+    vertex.world_normal = vec3(0.0, 1.0, 0.0);
+  }
+}
+
+fragment {
+  void Surface(inout MaterialInputs material) {
+    material.base_color = vec4(material_params.color.rgb, 1.0);
+    PrepareMaterial(material);
+  }
+}

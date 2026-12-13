@@ -5,7 +5,8 @@ import 'dart:typed_data';
 /// the index buffer front to back of the list paints the layers correctly.
 ///
 /// Vertices use tile-local scene coordinates: Mercator meters relative to the
-/// tile center, `+x` east and `+z` north.
+/// tile center, `+x` east and `+z` north. On a map with terrain `y` is the
+/// height of the ground.
 class FlatMeshData {
   /// Creates flat mesh data from its vertex streams.
   FlatMeshData({
@@ -15,10 +16,16 @@ class FlatMeshData {
     required this.lineInfo,
     required this.colors,
     required this.indices,
+    this.slopes,
   });
 
-  /// `x, 0, z` per vertex.
+  /// `x, y, z` per vertex; `y` is 0 on a flat map.
   final Float32List positions;
+
+  /// `dx, dz` per vertex, only on terrain: the height the ground gains per
+  /// scene unit east and north on the side a stroke vertex is pushed out to,
+  /// so that the stroke's edges stay on the ground.
+  final Float32List? slopes;
 
   /// `ex, side, ez` per vertex. `(ex, ez)` is the direction a line vertex is
   /// pushed out from the center line, scaled so that multiplying by half the
@@ -66,7 +73,8 @@ class ExtrusionMeshData {
   final Float32List normals;
 
   /// `t, height` per vertex: `t` is 0 at the base of a wall and 1 at its top
-  /// (1 on roofs), `height` is the block's total height in scene units.
+  /// (1 on roofs), `height` is how far the top is above the base of the wall
+  /// in scene units.
   final Float32List heights;
 
   /// Linear `r, g, b, a` per vertex.
@@ -75,8 +83,11 @@ class ExtrusionMeshData {
   /// Triangle indices.
   final Uint32List indices;
 
-  /// The tallest vertex, in scene units.
+  /// The highest vertex, in scene units.
   double maxHeight = 0;
+
+  /// The lowest vertex, in scene units.
+  double minHeight = 0;
 
   /// The number of vertices.
   int get vertexCount => positions.length ~/ 3;
@@ -95,6 +106,7 @@ class LabelCandidate {
     required this.z,
     required this.styleIndex,
     required this.rank,
+    this.y = 0,
     this.angle,
     this.lineLength = 0,
   });
@@ -104,6 +116,9 @@ class LabelCandidate {
 
   /// The anchor in tile-local scene coordinates.
   final double x;
+
+  /// The height of the ground at the anchor, in scene units.
+  final double y;
 
   /// The anchor in tile-local scene coordinates.
   final double z;

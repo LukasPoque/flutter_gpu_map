@@ -249,6 +249,49 @@ The default style already extrudes buildings from zoom 14. Tilt the camera
 tilted with `MapCamera(pitch: 55)`. `GpuMap.maxPitch` limits the tilt
 (60° by default).
 
+### Terrain
+
+`GpuMap.terrain` gives the ground real heights. Tilt the camera and the
+mountains rise; vector and image layers, buildings, labels and markers all
+follow the ground.
+
+```dart
+const GpuMap(
+  terrain: MapTerrain(),
+  maxPitch: 75,
+  initialCamera: MapCamera(
+    center: LatLng(47.4211, 10.9853), // Zugspitze
+    zoom: 12.3,
+    pitch: 62,
+  ),
+  layers: [RasterTileLayer(source: RasterSources.openTopoMap)],
+)
+```
+
+`MapTerrain()` uses the Mapzen terrain tiles hosted by AWS (the whole world,
+no key). Other elevation data goes in as an `ElevationSource`, in Terrarium
+or Mapbox Terrain-RGB encoding:
+
+```dart
+MapTerrain(
+  source: const ElevationSource.xyz(
+    'https://tiles.example.com/dem/{z}/{x}/{y}.png?key=...',
+    encoding: ElevationEncoding.mapbox,
+    maxZoom: 12,
+  ),
+  exaggeration: 1.5,
+)
+```
+
+`exaggeration` draws the terrain taller than life. `minElevation` (0 by
+default) keeps the sea flat where the data also holds the sea floor.
+
+With terrain, the camera turns around the ground it looks at,
+`MapController.screenToLatLng` and the gestures hit the terrain, `MapMarker`
+and `MapViewport.transformAt` measure their altitude from the ground, and
+labels behind a mountain are hidden. A custom layer asks for heights through
+`host.terrain?.elevationAt(latLng)`.
+
 ### 3D Tiles
 
 `Tiles3DLayer` streams an [OGC 3D Tiles](https://www.ogc.org/standards/3dtiles/)
@@ -362,7 +405,10 @@ it yourself.
 * **3D Tiles:** explicit tiling with `b3dm`, `glb`, `gltf` and `cmpt` content.
   Implicit tiling, instanced models (`i3dm`) and point clouds (`pnts`) are not
   supported yet. Tested with Cesium's sample tilesets only.
-* **No terrain.** The map is flat; 3D Tiles are placed by ellipsoid height.
+* **Terrain:** off by default. 3D Tiles are placed by ellipsoid height and
+  do not follow it. Labels along streets lie level rather than on the slope.
+  Where layers of very different tile sizes meet, hairline gaps can show the
+  background color.
 * **Labels:** text only, laid out by Flutter's text engine. No icons, no
   curved text along bends (street names follow the straightest part of a
   road), and no Mapbox glyph or sprite sheets.

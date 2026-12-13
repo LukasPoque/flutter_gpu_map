@@ -8,8 +8,11 @@ import '../camera/map_camera.dart';
 import '../camera/map_controller.dart';
 import '../camera/map_viewport.dart';
 import '../geo/lat_lng.dart';
+import '../geo/web_mercator.dart';
 import '../layers/map_layer.dart';
 import '../layers/vector_tile_layer.dart';
+import '../terrain/map_terrain.dart';
+import '../terrain/terrain_provider.dart';
 import 'map_gestures.dart';
 import 'map_marker.dart';
 
@@ -43,6 +46,7 @@ class GpuMap extends StatefulWidget {
     this.initialCamera,
     this.controller,
     this.layers = const [VectorTileLayer()],
+    this.terrain,
     this.interactive = true,
     this.minZoom = 0,
     this.maxZoom = 22,
@@ -68,6 +72,10 @@ class GpuMap extends StatefulWidget {
 
   /// What to draw, bottom layer first.
   final List<MapLayer> layers;
+
+  /// Gives the ground real heights, so that mountains rise when the camera
+  /// is tilted. Null (the default) keeps the map flat.
+  final MapTerrain? terrain;
 
   /// Whether the user can pan, zoom, rotate and tilt the map.
   final bool interactive;
@@ -141,6 +149,7 @@ class _GpuMapState extends State<GpuMap>
   Duration _fallbackElapsed = Duration.zero;
   final List<MapLayerRenderer> _renderers = [];
   final List<Node> _inScene = [];
+  TerrainProvider? _terrain;
   MapController? _ownController;
   PerspectiveCamera _sceneCamera = PerspectiveCamera();
   Size _size = Size.zero;
@@ -160,6 +169,9 @@ class _GpuMapState extends State<GpuMap>
   MapController get controller => _controller;
 
   @override
+  MapTerrainSurface? get terrain => _terrain;
+
+  @override
   void initState() {
     super.initState();
     _createScene();
@@ -167,7 +179,29 @@ class _GpuMapState extends State<GpuMap>
     final initial = widget.initialCamera;
     if (initial != null) _controller.jumpTo(initial);
     _controller.addListener(_onCameraChanged);
+    _syncTerrain();
     _syncLayers();
+  }
+
+  /// Creates, updates or removes the terrain to match the widget.
+  void _syncTerrain() {
+    final scene = _scene;
+    if (scene == null) return;
+    final wanted = widget.terrain;
+    var terrain = _terrain;
+    if (wanted == null) {
+      if (terrain == null) return;
+      scene.remove(terrain.node);
+      terrain.dispose();
+      _terrain = null;
+    } else if (terrain == null) {
+      terrain = _terrain = TerrainProvider(wanted, onChanged: requestFrame);
+      scene.add(terrain.node);
+      terrain.load();
+    } else {
+      terrain.config = wanted;
+    }
+    _controller.terrain = _terrain;
   }
 
   @override
@@ -182,8 +216,10 @@ class _GpuMapState extends State<GpuMap>
         _ownController?.dispose();
         _ownController = null;
       }
+      previous.terrain = null;
       _controller.addListener(_onCameraChanged);
     }
+    _syncTerrain();
     _syncLayers();
     requestFrame();
   }
@@ -310,11 +346,19 @@ class _GpuMapState extends State<GpuMap>
     _frameRequested = false;
     _controller.tick(deltaSeconds);
 
-    final viewport = MapViewport(_controller.camera, _size);
+    final terrain = _terrain;
+    if (terrain != null) {
+      final center = WebMercator.project(_controller.camera.center.wrapped);
+      if (terrain.advance(deltaSeconds, center.x, center.y)) {
+        _frameRequested = true;
+      }
+    }
+    final viewport = MapViewport(_controller.camera, _size, terrain: terrain);
+    terrain?.frame(viewport, _background);
     _sceneCamera = PerspectiveCamera(
       fovRadiansY: MapViewport.fieldOfView,
       position: Vector3(viewport.eyeX, viewport.eyeY, viewport.eyeZ),
-      target: Vector3.zero(),
+      target: Vector3(0, viewport.centerElevation, 0),
       up: Vector3(viewport.upX, viewport.upY, viewport.upZ),
       fovNear: viewport.distance * 0.02,
       fovFar: viewport.farDistance * 1.5,
@@ -359,6 +403,7 @@ class _GpuMapState extends State<GpuMap>
     final onLongPress = widget.onLongPress;
     final attributions = <String>{
       for (final renderer in _renderers) ?renderer.attribution,
+      ?_terrain?.attribution,
     };
     final scene = _scene;
     return LayoutBuilder(
@@ -423,6 +468,8 @@ class _GpuMapState extends State<GpuMap>
     _controller.removeListener(_onCameraChanged);
     _renderers.forEach(_remove);
     _renderers.clear();
+    _controller.terrain = null;
+    _terrain?.dispose();
     _ownController?.dispose();
     _scene?.dispose();
     _fallbackTicker?.dispose();

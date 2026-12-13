@@ -28,6 +28,7 @@ export 'src/style/map_styles.dart';
 export 'src/style/map_theme.dart';
 export 'src/style/style_layer.dart';
 export 'src/style/zoom_value.dart';
+export 'src/terrain/map_terrain.dart';
 export 'src/tiles/raster_sources.dart';
 export 'src/tiles/tile_source.dart';
 export 'src/widgets/map_marker.dart';

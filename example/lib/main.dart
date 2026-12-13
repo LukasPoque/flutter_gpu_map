@@ -76,13 +76,14 @@ class _MapPageState extends State<MapPage> {
   late BaseMap _base;
   TrailKind? _trails;
   bool _dark = false;
+  bool _terrain = false;
 
   @override
   void initState() {
     super.initState();
     // Optional start parameters. On the web they come from the URL:
     // ?demo=buildings&lat=40.7&lng=-74&zoom=15&pitch=60&bearing=20&theme=dark
-    // &base=topo&trails=hiking
+    // &base=topo&trails=hiking&terrain=1
     // Elsewhere pass the same string with --dart-define=MAP_QUERY=...
     final query = {
       ...Uri.splitQueryString(const String.fromEnvironment('MAP_QUERY')),
@@ -93,6 +94,7 @@ class _MapPageState extends State<MapPage> {
     _base = BaseMap.values.asNameMap()[query['base']] ?? BaseMap.vector;
     _trails = TrailKind.values.asNameMap()[query['trails']];
     _dark = query['theme'] == 'dark';
+    _terrain = query['terrain'] == '1';
     final start = _cameraFor(_demo);
     final lat = number('lat'), lng = number('lng');
     _controller = MapController(
@@ -143,6 +145,8 @@ class _MapPageState extends State<MapPage> {
     return Scaffold(
       body: GpuMap(
         controller: _controller,
+        terrain: _terrain ? const MapTerrain() : null,
+        maxPitch: _terrain ? 75 : 60,
         // Bottom layer first.
         layers: [
           if (_base.source case final source?) ...[
@@ -204,6 +208,11 @@ class _MapPageState extends State<MapPage> {
                       trails: _trails,
                       onBase: (base) => setState(() => _base = base),
                       onTrails: (kind) => setState(() => _trails = kind),
+                    ),
+                    _MapButton(
+                      icon: _terrain ? Icons.terrain : Icons.landscape_outlined,
+                      tooltip: 'Terrain',
+                      onPressed: () => setState(() => _terrain = !_terrain),
                     ),
                     _MapButton(
                       icon: _dark ? Icons.light_mode : Icons.dark_mode,

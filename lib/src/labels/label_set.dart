@@ -43,6 +43,7 @@ class LabelSet {
         final isRight = v.isOdd, isBottom = v >= 2;
         final p = (i * 4 + v) * 3;
         positions[p] = s.x;
+        positions[p + 1] = s.y;
         positions[p + 2] = s.z;
         corners[p] = isRight ? right : left;
         corners[p + 1] = isBottom ? bottom : top;

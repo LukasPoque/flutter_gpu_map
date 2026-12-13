@@ -8,6 +8,8 @@ import 'package:vector_math/vector_math.dart';
 import '../geo/tile_id.dart';
 import '../geo/web_mercator.dart';
 import '../layers/map_layer.dart';
+import '../terrain/terrain_grid.dart';
+import '../terrain/terrain_provider.dart';
 import '../tiles/tile_fetcher.dart';
 import 'fmat_template.dart';
 import 'image_tile_layer.dart';
@@ -65,6 +67,10 @@ class _Slot {
   final Node node = Node(name: 'raster tile');
   final PreprocessedMaterial material;
   final Vector4 uvRect = Vector4(0, 0, 1, 1);
+
+  /// The terrain surface the node's mesh follows; null for the flat quad.
+  TerrainGrid? grid;
+  bool hasMesh = false;
 }
 
 /// What one [_Slot] draws: the image of [source] on the ground of [target]
@@ -251,6 +257,13 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
     });
     final fadeRange = Vector2(viewport.fadeDistance, viewport.horizonDistance);
     final below = groundRenderOrder, above = groundRenderOrder + 1;
+    final terrain = switch (host.terrain) {
+      final TerrainProvider provider => provider,
+      _ => null,
+    };
+    // On terrain the image lies on the bare ground, which fills the depth
+    // buffer: stay just in front of it.
+    final depthBias = terrain == null ? 0.0 : viewport.unitsPerPixel * 1.5;
     draws.forEach((key, own) {
       final (wrap, tile, target) = key;
       tile.lastUsedFrame = _frame;
@@ -270,6 +283,19 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
           ..setVec4('uv_rect', slot.uvRect);
         slot.node.visible = true;
       }
+      final grid = terrain?.gridFor(target);
+      if (!slot.hasMesh || !identical(slot.grid, grid)) {
+        slot
+          ..grid = grid
+          ..hasMesh = true
+          ..node.mesh = Mesh(
+            grid == null ? _quad ??= _unitQuad() : terrain!.meshFor(grid),
+            slot.material,
+          );
+      }
+      slot.material
+        ..depthLayer = terrain == null ? 0 : 1
+        ..depthBias = depthBias;
       final n = 1 << target.z;
       final size = WebMercator.tileSizeUnits(target.z);
       slot.node
@@ -371,7 +397,6 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
   _Slot _acquire(FmatTemplate template) {
     if (_freeSlots.isNotEmpty) return _freeSlots.removeLast();
     final slot = _Slot(template);
-    slot.node.mesh = Mesh(_quad ??= _unitQuad(), slot.material);
     node.add(slot.node);
     return slot;
   }

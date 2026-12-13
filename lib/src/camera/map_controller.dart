@@ -32,6 +32,7 @@ class MapController extends ChangeNotifier {
 
   MapCamera _camera;
   Size? _size;
+  ViewportTerrain? _terrain;
   double _minZoom = 0;
   double _maxZoom = 22;
   double _maxPitch = 60;
@@ -52,7 +53,7 @@ class MapController extends ChangeNotifier {
   /// controller is not attached to a laid-out map.
   MapViewport? get viewport {
     final size = _size;
-    return size == null ? null : MapViewport(_camera, size);
+    return size == null ? null : MapViewport(_camera, size, terrain: _terrain);
   }
 
   /// Whether a camera animation or gesture momentum is running.
@@ -265,8 +266,11 @@ class MapController extends ChangeNotifier {
     final viewport = this.viewport;
     if (viewport == null) return;
     final a = viewport.screenToScene(from);
-    final b = viewport.screenToScene(to);
-    if (a == null || b == null) return;
+    if (a == null) return;
+    // Both points on one level plane, at the height of the ground that was
+    // grabbed, so that it stays under the pointer.
+    final b = viewport.screenToScene(to, planeY: a.y);
+    if (b == null) return;
     var dx = a.x - b.x;
     var dz = a.z - b.z;
     // Near the horizon a pixel spans a lot of ground; keep the map from
@@ -347,12 +351,12 @@ class MapController extends ChangeNotifier {
       _set(change(_camera));
       return;
     }
-    final before = MapViewport(_camera, size);
+    final before = MapViewport(_camera, size, terrain: _terrain);
     final anchor = before.screenToScene(focal);
     var next = _clamp(change(_camera));
     if (anchor != null) {
-      final after = MapViewport(next, size);
-      final moved = after.screenToScene(focal);
+      final after = MapViewport(next, size, terrain: _terrain);
+      final moved = after.screenToScene(focal, planeY: anchor.y);
       if (moved != null) {
         next = next.copyWith(
           center: WebMercator.unproject(
@@ -442,6 +446,10 @@ class MapController extends ChangeNotifier {
     _maxPitch = maxPitch.clamp(0.0, 85.0);
     _camera = _clamp(_camera);
   }
+
+  /// Called by the map when its terrain appears, changes or goes away.
+  @internal
+  set terrain(ViewportTerrain? value) => _terrain = value;
 
   /// Called by the map before every frame: advances animations and gesture
   /// momentum by [deltaSeconds].

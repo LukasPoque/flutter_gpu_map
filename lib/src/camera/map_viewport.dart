@@ -34,6 +34,22 @@ class CoveredTile {
   String toString() => wrap == 0 ? '$id' : '$id@$wrap';
 }
 
+/// What a [MapViewport] needs to know about the heights of the ground, in
+/// scene units (Mercator meters).
+abstract interface class ViewportTerrain {
+  /// The height of the ground the camera looks at.
+  double get centerElevation;
+
+  /// The lowest ground in view, at most 0.
+  double get minHeight;
+
+  /// The highest ground in view, at least 0.
+  double get maxHeight;
+
+  /// The height of the ground at a point in normalized Mercator.
+  double sceneHeightAt(double mercatorX, double mercatorY);
+}
+
 /// The geometry of one camera pose over one widget size: converts between
 /// screen, map and scene coordinates and decides which tiles are in view.
 ///
@@ -43,7 +59,9 @@ class CoveredTile {
 /// any zoom.
 class MapViewport {
   /// Creates the viewport of [camera] over a widget of [size] logical pixels.
-  MapViewport(this.camera, this.size) {
+  /// On a map with terrain, [terrain] supplies the heights of the ground.
+  MapViewport(this.camera, this.size, {this.terrain})
+    : centerElevation = terrain?.centerElevation ?? 0 {
     final c = WebMercator.project(camera.center.wrapped);
     centerX = c.x;
     centerY = c.y;
@@ -64,7 +82,7 @@ class MapViewport {
     rightX = cosB;
     rightZ = -sinB;
     eyeX = -_fx * distance * sinP;
-    eyeY = distance * cosP;
+    eyeY = centerElevation + distance * cosP;
     eyeZ = -_fz * distance * sinP;
     viewX = _fx * sinP;
     viewY = -cosP;
@@ -82,6 +100,13 @@ class MapViewport {
 
   /// The widget size in logical pixels.
   final Size size;
+
+  /// The heights of the ground, or null on a flat map.
+  final ViewportTerrain? terrain;
+
+  /// The height of the point the camera looks at and turns around, in scene
+  /// units: the terrain under the camera center, 0 on a flat map.
+  final double centerElevation;
 
   /// The camera center in normalized Mercator.
   late final double centerX, centerY;
@@ -112,7 +137,7 @@ class MapViewport {
     final p = camera.pitch.clamp(0.0, 89.0) * math.pi / 180;
     final topAngle = p + fieldOfView / 2;
     if (topAngle >= math.pi / 2 - 0.01) return horizonDistance;
-    final toTop = eyeY / math.cos(topAngle);
+    final toTop = (eyeY - centerElevation) / math.cos(topAngle);
     return math.min(toTop * 1.05 + distance * 0.1, horizonDistance);
   }
 
@@ -148,17 +173,63 @@ class MapViewport {
   double depthOf(double x, double y, double z) =>
       (x - eyeX) * viewX + (y - eyeY) * viewY + (z - eyeZ) * viewZ;
 
+  /// The height of the ground at scene position ([x], [z]), in scene units.
+  /// 0 on a flat map.
+  double sceneHeightAt(double x, double z) =>
+      terrain?.sceneHeightAt(
+        centerX + x / WebMercator.worldSize,
+        centerY - z / WebMercator.worldSize,
+      ) ??
+      0;
+
+  /// Whether terrain between the eye and scene point ([x], [y], [z]) hides
+  /// the point. Always false on a flat map.
+  bool isHiddenByTerrain(double x, double y, double z) {
+    if (terrain == null) return false;
+    // A point on the ground must not count as hidden by its own slope.
+    final slack = unitsPerPixel * 6;
+    const steps = 16;
+    for (var i = 1; i < steps; i++) {
+      final t = i / steps;
+      final ground = sceneHeightAt(
+        eyeX + (x - eyeX) * t,
+        eyeZ + (z - eyeZ) * t,
+      );
+      if (ground > eyeY + (y - eyeY) * t + slack) return true;
+    }
+    return false;
+  }
+
   /// The scene-space ground position under screen point [point], or null if
   /// the point is above the horizon.
-  ({double x, double z})? screenToScene(Offset point) {
+  ///
+  /// On a map with terrain this is where the ray through the pixel meets the
+  /// terrain. Pass [planeY] to intersect the horizontal plane at that height
+  /// instead.
+  ({double x, double y, double z})? screenToScene(
+    Offset point, {
+    double? planeY,
+  }) {
     final xc = (point.dx - size.width / 2) / _distancePixels;
     final yc = -(point.dy - size.height / 2) / _distancePixels;
     final dx = viewX + rightX * xc + upX * yc;
     final dy = viewY + upY * yc;
     final dz = viewZ + rightZ * xc + upZ * yc;
     if (dy >= -1e-6) return null;
-    final t = -eyeY / dy;
-    return (x: eyeX + dx * t, z: eyeZ + dz * t);
+    var y = planeY ?? centerElevation;
+    var t = (y - eyeY) / dy;
+    if (planeY == null && terrain != null) {
+      // Slide along the ray until the plane it is cut with is at the height
+      // of the ground it hits. A few steps settle it on any walkable slope.
+      for (var i = 0; i < 6; i++) {
+        final ground = sceneHeightAt(eyeX + dx * t, eyeZ + dz * t);
+        if ((ground - y).abs() < 0.01) break;
+        y = ground;
+        t = (y - eyeY) / dy;
+      }
+    }
+    if (t <= 0) return null;
+    return (x: eyeX + dx * t, y: y, z: eyeZ + dz * t);
   }
 
   /// The screen position of scene point ([x], [y], [z]), or null if it is
@@ -205,8 +276,9 @@ class MapViewport {
   ///
   /// Scene units are Mercator meters, which are shorter than ground meters
   /// away from the equator; the transform compensates for that, so a 10 m
-  /// model is as tall as a 10 m building on the map. Set it on a node in
-  /// every `MapLayerRenderer.frame`, because the scene's origin follows the
+  /// model is as tall as a 10 m building on the map. On a map with terrain
+  /// the ground is the terrain at [position]. Set it on a node in every
+  /// `MapLayerRenderer.frame`, because the scene's origin follows the
   /// camera.
   Matrix4 transformAt(
     LatLng position, {
@@ -216,7 +288,12 @@ class MapViewport {
   }) {
     final s = latLngToScene(position);
     final unitsPerMeter = 1 / WebMercator.metersPerUnit(position.latitude);
-    return Matrix4.translationValues(s.x, altitude * unitsPerMeter, s.z)
+    final ground = sceneHeightAt(s.x, s.z);
+    return Matrix4.translationValues(
+        s.x,
+        ground + altitude * unitsPerMeter,
+        s.z,
+      )
       ..rotateY(heading * math.pi / 180)
       ..scaleByDouble(
         scale * unitsPerMeter,
@@ -230,7 +307,9 @@ class MapViewport {
   /// or null if it is behind the camera.
   Offset? latLngToScreen(LatLng latLng, {double altitude = 0}) {
     final s = latLngToScene(latLng);
-    final y = altitude / WebMercator.metersPerUnit(latLng.latitude);
+    final y =
+        sceneHeightAt(s.x, s.z) +
+        altitude / WebMercator.metersPerUnit(latLng.latitude);
     return sceneToScreen(s.x, y, s.z);
   }
 
@@ -254,6 +333,7 @@ class MapViewport {
         final length = math.sqrt(dirX * dirX + dirZ * dirZ);
         s = (
           x: eyeX + dirX / length * farDistance,
+          y: centerElevation,
           z: eyeZ + dirZ / length * farDistance,
         );
       }
@@ -268,12 +348,13 @@ class MapViewport {
   }
 
   double _groundDistance(double x, double z) {
-    final dx = x - eyeX, dz = z - eyeZ;
-    return math.sqrt(dx * dx + dz * dz + eyeY * eyeY);
+    final dx = x - eyeX, dz = z - eyeZ, dy = eyeY - centerElevation;
+    return math.sqrt(dx * dx + dz * dz + dy * dy);
   }
 
-  /// Whether a ground rectangle (scene units) with the given [height] can
-  /// be seen.
+  /// Whether a ground rectangle (scene units) holding things up to [height]
+  /// above the ground can be seen. The ground is anywhere between the lowest
+  /// and the highest terrain in view.
   bool _isVisible(
     double minX,
     double minZ,
@@ -283,11 +364,13 @@ class MapViewport {
   ) {
     final a = size.width / 2 / _distancePixels;
     final b = size.height / 2 / _distancePixels;
+    final low = terrain?.minHeight ?? 0.0;
+    final high = (terrain?.maxHeight ?? 0.0) + height;
     var behind = 0, left = 0, right = 0, above = 0, below = 0;
     for (var i = 0; i < 8; i++) {
       final x = (i & 1) == 0 ? minX : maxX;
       final z = (i & 2) == 0 ? minZ : maxZ;
-      final y = (i & 4) == 0 ? 0.0 : height;
+      final y = (i & 4) == 0 ? low : high;
       final vx = x - eyeX, vy = y - eyeY, vz = z - eyeZ;
       final depth = vx * viewX + vy * viewY + vz * viewZ;
       final xc = vx * rightX + vz * rightZ;
