@@ -117,6 +117,16 @@ Future<TileMeshData> buildTileMeshSliced(
   return builder.finish();
 }
 
+/// How finely the geometry of a tile of [zoom] is cut so that it can bend
+/// with the globe, as cells per side; 0 for tiles that are only shown on
+/// the flat map.
+int globeTileCells(int zoom) => switch (zoom) {
+  <= 2 => 32,
+  3 || 4 => 16,
+  5 || 6 => 8,
+  _ => 0,
+};
+
 class _TileBuilder {
   _TileBuilder(this.job, this.tile, this.tileSize)
     : zoom = job.styleZoom.toDouble() {
@@ -140,6 +150,22 @@ class _TileBuilder {
       } else {
         draper = TerrainDraper(terrain, tileSize);
       }
+    }
+    // The tiles of a map zoomed far out are bent onto the globe, which only
+    // works for small triangles: theirs are cut along a grid, the way
+    // terrain cuts them along its folds, over ground that is level.
+    final cells = globeTileCells(job.tile.z);
+    if (draper == null && cells > 0) {
+      final side = cells + 1;
+      draper = TerrainDraper(
+        TerrainGrid(
+          job.tile,
+          cells,
+          Float32List(side * side)..fillRange(0, side * side, level),
+          isFinal: true,
+        ),
+        tileSize,
+      );
     }
   }
 

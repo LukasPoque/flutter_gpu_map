@@ -24,6 +24,7 @@ import '../terrain/terrain_provider.dart';
 import '../tiles/tile_fetcher.dart';
 import '../tiles/tile_source.dart';
 import 'fmat_template.dart';
+import 'globe_parameters.dart';
 
 /// One elevation tile and the state of its download.
 class _Dem {
@@ -321,6 +322,8 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
       slot.material
         ..depthLayer = depthLayer
         ..depthBias = depthBias;
+      setGlobe(slot.material, viewport.globe);
+      slot.node.frustumCulled = viewport.globe.isFlat;
       slot.material.parameters
         ..setFloat('zoom_t', 0)
         ..setFloat('units_per_pixel', viewport.unitsPerPixel)
@@ -356,6 +359,7 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
         // The numbers keep their size on screen: laid along their lines
         // again for this zoom.
         labels.layout(viewport.unitsPerPixel, viewport.rightX, viewport.rightZ);
+        setGlobe(slot.labelMaterial, viewport.globe);
         slot.labelMaterial.parameters
           ..setFloat('units_per_pixel', viewport.unitsPerPixel)
           ..setFloat('camera_distance', viewport.distance)

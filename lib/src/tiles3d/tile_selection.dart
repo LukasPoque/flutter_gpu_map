@@ -197,6 +197,27 @@ class TileSelection {
     groundTolerance = _maximumError * 8 * viewport.unitsPerPixel / k;
   }
 
+  /// Whether [tile] lies wholly on the side of the globe that is turned
+  /// away from the camera.
+  bool _onFarSide(Tile3D tile) {
+    final globe = _viewport.globe;
+    if (globe.mix < 0.7) return false;
+    var dx = tile.mercatorX - _viewport.centerX;
+    if (dx > 0.5) dx -= 1;
+    if (dx < -0.5) dx += 1;
+    final (east, up, north) = globe.direction(
+      dx * WebMercator.worldSize,
+      -(tile.mercatorY - _viewport.centerY) * WebMercator.worldSize,
+    );
+    final r = globe.radius;
+    final facing =
+        east * (_viewport.eyeX - r * east) +
+        up * (_viewport.eyeY - (r * up - r)) +
+        north * (_viewport.eyeZ - r * north);
+    // As far behind the edge of the globe as the tile reaches towards it.
+    return facing < -tile.radius / Wgs84.a * (r + _viewport.distance);
+  }
+
   void _request(Tile3D tile, double distance, {bool first = false}) {
     if (tile.state == Tile3DState.failed && _clock < tile.retryAt) return;
     requests.add(TileRequest(tile, distance, first: first));
@@ -216,8 +237,12 @@ class TileSelection {
       // the camera looks at,
       if (volume.distanceTo(_targetX, _targetY, _targetZ) > _reach) return true;
       // and, unless it spans a good part of the Earth, when the place the
-      // map gives it is on screen.
-      if (tile.radius < 1.5e6) {
+      // map gives it is on screen. On the globe that place is elsewhere:
+      // there only the far side is left out.
+      final globe = _viewport.globe;
+      if (!globe.isFlat) {
+        if (tile.radius < 1.5e6 && _onFarSide(tile)) return true;
+      } else if (tile.radius < 1.5e6) {
         var dx = tile.mercatorX - _viewport.centerX;
         if (dx > 0.5) dx -= 1;
         if (dx < -0.5) dx += 1;

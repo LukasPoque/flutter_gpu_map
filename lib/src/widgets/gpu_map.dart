@@ -1,17 +1,23 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_scene/scene.dart';
 import 'package:http/http.dart' as http;
-import 'package:vector_math/vector_math.dart' show Vector3;
+import 'package:vector_math/vector_math.dart' show Vector3, Vector4;
 
 import '../cache/map_cache.dart';
 import '../camera/map_camera.dart';
 import '../camera/map_controller.dart';
+import '../camera/map_globe.dart';
 import '../camera/map_viewport.dart';
 import '../geo/lat_lng.dart';
 import '../geo/web_mercator.dart';
 import '../layers/map_layer.dart';
+import '../render/fmat_template.dart';
+import '../render/globe_parameters.dart';
 import '../layers/vector_tile_layer.dart';
 import '../terrain/map_terrain.dart';
 import '../terrain/terrain_provider.dart';
@@ -51,11 +57,13 @@ class GpuMap extends StatefulWidget {
     this.layers = const [VectorTileLayer()],
     this.terrain,
     this.cache,
+    this.projection = MapProjection.globe,
     this.interactive = true,
     this.minZoom = 0,
     this.maxZoom = 22,
     this.maxPitch = 60,
     this.backgroundColor,
+    this.spaceColor = const Color(0xFF0B1220),
     this.showAttribution = true,
     this.onTap,
     this.onLongPress,
@@ -81,6 +89,10 @@ class GpuMap extends StatefulWidget {
   /// is tilted. Null (the default) keeps the map flat.
   final MapTerrain? terrain;
 
+  /// The shape of the map: a globe when zoomed out (the default), or flat
+  /// at every zoom.
+  final MapProjection projection;
+
   /// Keeps what the map downloads, so that it is fast the next time and
   /// there without a connection. Every layer and the terrain use it, except
   /// layers that were given an `httpClient` of their own. See [MapCache].
@@ -101,6 +113,10 @@ class GpuMap extends StatefulWidget {
   /// The color behind the map content. Defaults to the background of the
   /// first layer that has one (the land color of a vector style).
   final Color? backgroundColor;
+
+  /// The color around the globe, when the map is zoomed out far enough to
+  /// be one.
+  final Color spaceColor;
 
   /// Whether to show the data credits of the layers in the bottom right
   /// corner. Most tile providers, OpenStreetMap included, require them:
@@ -161,6 +177,17 @@ class _GpuMapState extends State<GpuMap>
   TerrainProvider? _terrain;
   MapController? _ownController;
   PerspectiveCamera _sceneCamera = PerspectiveCamera();
+
+  // The body of the globe: the land of a vector map and the caps at the
+  // poles. Shown while the map is bent.
+  final Node _globeNode = Node(name: 'globe')
+    ..frustumCulled = false
+    ..renderOrder = -1000000
+    ..visible = false;
+  PreprocessedMaterial? _globeMaterial;
+
+  // How much of a globe the map was when the background was last painted.
+  double _paintedGlobe = 0;
   Size _size = Size.zero;
   double _pixelRatio = 1;
 
@@ -229,6 +256,7 @@ class _GpuMapState extends State<GpuMap>
       terrain.config = wanted;
     }
     _controller.terrain = _terrain;
+    _controller.projection = widget.projection;
   }
 
   @override
@@ -296,7 +324,76 @@ class _GpuMapState extends State<GpuMap>
       intensity: 1.9,
     );
     _scene = scene;
+    scene.add(_globeNode);
+    _loadGlobe();
   }
+
+  Future<void> _loadGlobe() async {
+    try {
+      final template = await FmatTemplate.load('globe');
+      if (!mounted) return;
+      final material = template.create();
+      _globeMaterial = material;
+      _globeNode.mesh = Mesh(_worldGrid(), material);
+      requestFrame();
+    } catch (error, stack) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'flutter_gpu_map',
+          context: ErrorDescription('while loading the globe material'),
+        ),
+      );
+    }
+  }
+
+  /// The flat map of the whole world as a grid: half a turn east and west
+  /// of the origin, and so far north and south of the equator that, bent
+  /// onto the globe, it closes at the poles.
+  static MeshGeometry _worldGrid() {
+    const columns = 96;
+    // North of the equator, in Earth radii on the flat map: evenly to the
+    // edge of the map at pi, then in longer and longer steps to the pole.
+    final north = <double>[
+      for (var i = 0; i <= 32; i++) math.pi * i / 32,
+      3.5, 4, 4.7, 5.5, 6.5, 8, //
+    ];
+    final rows = <double>[
+      for (final y in north.reversed.take(north.length - 1)) -y,
+      ...north,
+    ];
+    const side = columns + 1;
+    final positions = Float32List(side * rows.length * 3);
+    final normals = Float32List(side * rows.length * 3);
+    for (var j = 0; j < rows.length; j++) {
+      for (var i = 0; i < side; i++) {
+        final v = j * side + i;
+        positions[v * 3] =
+            (i / columns * 2 - 1) * math.pi * WebMercator.earthRadius;
+        positions[v * 3 + 2] = rows[j] * WebMercator.earthRadius;
+        normals[v * 3 + 1] = 1;
+      }
+    }
+    final indices = <int>[];
+    for (var j = 0; j + 1 < rows.length; j++) {
+      for (var i = 0; i < columns; i++) {
+        final v = j * side + i;
+        indices
+          ..addAll([v, v + 1, v + side + 1])
+          ..addAll([v, v + side + 1, v + side]);
+      }
+    }
+    return MeshGeometry.fromArrays(
+      positions: positions,
+      normals: normals,
+      indices: indices,
+      retainCpuData: false,
+    );
+  }
+
+  static double _linear(double c) =>
+      c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
 
   static bool _warned = false;
 
@@ -399,8 +496,47 @@ class _GpuMapState extends State<GpuMap>
         _frameRequested = true;
       }
     }
-    final viewport = MapViewport(_controller.camera, _size, terrain: surface);
+    _controller.projection = widget.projection;
+    final viewport = MapViewport(
+      _controller.camera,
+      _size,
+      terrain: surface,
+      projection: widget.projection,
+    );
     terrain?.frame(viewport, _background);
+
+    // The body of the globe, in the color of the land.
+    final globe = viewport.globe;
+    final globeMaterial = _globeMaterial;
+    // A layer that is the ground itself (a model of the whole Earth) is
+    // its own globe; coarse as such models are from afar, their surface
+    // lies kilometers off the true one and must not be hidden by this body.
+    final hasBody =
+        !globe.isFlat &&
+        globeMaterial != null &&
+        !_renderers.any((renderer) => renderer.surface != null);
+    _globeNode.visible = hasBody;
+    if (globeMaterial != null && hasBody) {
+      final land = _background;
+      setGlobe(globeMaterial, globe);
+      globeMaterial.parameters.setVec4(
+        'color',
+        Vector4(_linear(land.r), _linear(land.g), _linear(land.b), 1),
+      );
+      // The grid's rows are north of the equator, the scene's of the
+      // camera's center. Two pixels under the map, so that the map is
+      // always in front of it.
+      _globeNode.position = Vector3(
+        0,
+        -2 * viewport.unitsPerPixel,
+        -globe.mercatorY,
+      );
+    }
+    // Around the globe is space: the background changes with the map.
+    if ((globe.mix - _paintedGlobe).abs() > 0.004 ||
+        (globe.mix == 0) != (_paintedGlobe == 0)) {
+      setState(() => _paintedGlobe = globe.mix);
+    }
     _sceneCamera = PerspectiveCamera(
       fovRadiansY: MapViewport.fieldOfView,
       position: Vector3(viewport.eyeX, viewport.eyeY, viewport.eyeZ),
@@ -474,7 +610,13 @@ class _GpuMapState extends State<GpuMap>
             child: Stack(
               fit: StackFit.expand,
               children: [
-                ColoredBox(color: _background),
+                ColoredBox(
+                  color: Color.lerp(
+                    _background,
+                    widget.spaceColor,
+                    _paintedGlobe,
+                  )!,
+                ),
                 MapGestures(
                   controller: _controller,
                   enabled: widget.interactive,

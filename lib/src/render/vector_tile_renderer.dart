@@ -24,6 +24,7 @@ import '../terrain/terrain_provider.dart';
 import '../tiles/tile_fetcher.dart';
 import 'color_space.dart';
 import 'fmat_template.dart';
+import 'globe_parameters.dart';
 import 'mesh_worker.dart';
 
 /// The state of one tile's download.
@@ -439,6 +440,9 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
           sampler: spriteTexture.sampledSampler,
         );
       }
+      setGlobe(slot.flatMaterial, viewport.globe);
+      // Bent onto the globe a tile is not where its box says it is.
+      slot.flatNode.frustumCulled = viewport.globe.isFlat;
       final flat = slot.flatMaterial.parameters;
       flat.setFloat('zoom_t', zoom - mesh.styleZoom);
       flat.setFloat('units_per_pixel', viewport.unitsPerPixel);
@@ -482,6 +486,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         placed.add(PlacedTile(labels, origin.x, origin.z));
         // Text along bending roads is laid along them again for this zoom.
         labels.layout(viewport.unitsPerPixel, viewport.rightX, viewport.rightZ);
+        setGlobe(slot.labelMaterial, viewport.globe);
         slot.labelMaterial.parameters
           ..setFloat('units_per_pixel', viewport.unitsPerPixel)
           ..setFloat('camera_distance', viewport.distance)

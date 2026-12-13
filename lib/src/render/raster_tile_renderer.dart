@@ -12,6 +12,7 @@ import '../terrain/terrain_grid.dart';
 import '../terrain/terrain_provider.dart';
 import '../tiles/tile_fetcher.dart';
 import 'fmat_template.dart';
+import 'globe_parameters.dart';
 import 'image_tile_layer.dart';
 
 /// The part of the image of tile [source] that shows tile [target], which is
@@ -312,6 +313,8 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
           -((target.y + 0.5) / n - viewport.centerY) * WebMercator.worldSize,
         )
         ..scale = Vector3(size, 1, size);
+      setGlobe(slot.material, viewport.globe);
+      slot.node.frustumCulled = viewport.globe.isFlat;
       slot.material.parameters
         ..setFloat('opacity', layer.opacity * (own ? tile.fade : 1.0))
         ..setVec2('fade_range', fadeRange);
@@ -412,20 +415,42 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
   }
 
   /// A square of side 1 on the ground around the origin, with `uv` running
-  /// from the north-west corner.
-  static MeshGeometry _unitQuad() => MeshGeometry.fromArrays(
-    positions: Float32List.fromList(const [
-      -0.5, 0, 0.5, //
-      0.5, 0, 0.5, //
-      0.5, 0, -0.5, //
-      -0.5, 0, -0.5, //
-    ]),
-    normals: Float32List.fromList(const [0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),
-    texCoords: Float32List.fromList(const [0, 0, 1, 0, 1, 1, 0, 1]),
-    indices: const [0, 1, 2, 0, 2, 3],
-    bounds: Aabb3.minMax(Vector3(-0.5, -0.01, -0.5), Vector3(0.5, 0.01, 0.5)),
-    retainCpuData: false,
-  );
+  /// from the north-west corner. It is a grid of small squares rather than
+  /// one large one, so that it can bend with the globe.
+  static MeshGeometry _unitQuad() {
+    const cells = 16;
+    const side = cells + 1;
+    final positions = Float32List(side * side * 3);
+    final normals = Float32List(side * side * 3);
+    final uvs = Float32List(side * side * 2);
+    for (var j = 0; j < side; j++) {
+      for (var i = 0; i < side; i++) {
+        final v = j * side + i;
+        positions[v * 3] = i / cells - 0.5;
+        positions[v * 3 + 2] = 0.5 - j / cells;
+        normals[v * 3 + 1] = 1;
+        uvs[v * 2] = i / cells;
+        uvs[v * 2 + 1] = j / cells;
+      }
+    }
+    final indices = <int>[];
+    for (var j = 0; j < cells; j++) {
+      for (var i = 0; i < cells; i++) {
+        final v = j * side + i;
+        indices
+          ..addAll([v, v + 1, v + side + 1])
+          ..addAll([v, v + side + 1, v + side]);
+      }
+    }
+    return MeshGeometry.fromArrays(
+      positions: positions,
+      normals: normals,
+      texCoords: uvs,
+      indices: indices,
+      bounds: Aabb3.minMax(Vector3(-0.5, -0.01, -0.5), Vector3(0.5, 0.01, 0.5)),
+      retainCpuData: false,
+    );
+  }
 
   void _evict() {
     final max = math.max(layer.maxCachedTiles, _slots.length);

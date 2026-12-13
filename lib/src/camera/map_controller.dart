@@ -8,6 +8,7 @@ import 'package:flutter/painting.dart' show EdgeInsets;
 import '../geo/lat_lng.dart';
 import '../geo/web_mercator.dart';
 import 'map_camera.dart';
+import 'map_globe.dart';
 import 'map_viewport.dart';
 
 /// Moves a `GpuMap` and reports where it is looking.
@@ -33,6 +34,7 @@ class MapController extends ChangeNotifier {
   MapCamera _camera;
   Size? _size;
   ViewportTerrain? _terrain;
+  MapProjection _projection = MapProjection.globe;
   double _minZoom = 0;
   double _maxZoom = 22;
   double _maxPitch = 60;
@@ -53,7 +55,14 @@ class MapController extends ChangeNotifier {
   /// controller is not attached to a laid-out map.
   MapViewport? get viewport {
     final size = _size;
-    return size == null ? null : MapViewport(_camera, size, terrain: _terrain);
+    return size == null
+        ? null
+        : MapViewport(
+            _camera,
+            size,
+            terrain: _terrain,
+            projection: _projection,
+          );
   }
 
   /// Whether a camera animation or gesture momentum is running.
@@ -263,32 +272,44 @@ class MapController extends ChangeNotifier {
   /// Moves the map so that the ground under screen point [from] ends up
   /// under [to], the way a finger drags it.
   void drag(Offset from, Offset to) {
-    final viewport = this.viewport;
-    if (viewport == null) return;
-    final a = viewport.screenToScene(from);
-    if (a == null) return;
-    // Both points on one level plane, at the height of the ground that was
-    // grabbed, so that it stays under the pointer.
-    final b = viewport.screenToScene(to, planeY: a.y);
-    if (b == null) return;
-    var dx = a.x - b.x;
-    var dz = a.z - b.z;
-    // Near the horizon a pixel spans a lot of ground; keep the map from
-    // shooting away.
-    final limit = viewport.unitsPerPixel * viewport.size.longestSide;
-    final length = math.sqrt(dx * dx + dz * dz);
-    if (length > limit) {
-      dx *= limit / length;
-      dz *= limit / length;
-    }
-    _set(
-      _camera.copyWith(
-        center: WebMercator.unproject(
-          viewport.centerX + dx / WebMercator.worldSize,
-          viewport.centerY - dz / WebMercator.worldSize,
+    final first = viewport;
+    if (first == null) return;
+    // On the globe one step is not exact: the place that was grabbed is
+    // brought under the pointer in a few.
+    final grabbed = first.globe.isFlat ? null : first.screenToLatLng(from);
+    var start = from;
+    for (var step = 0; step < (grabbed == null ? 1 : 3); step++) {
+      final view = step == 0 ? first : viewport!;
+      if (step > 0) {
+        final now = view.latLngToScreen(grabbed!);
+        if (now == null || (now - to).distance < 0.5) return;
+        start = now;
+      }
+      final a = view.screenToScene(start);
+      if (a == null) return;
+      // Both points on one level plane, at the height of the ground that
+      // was grabbed, so that it stays under the pointer.
+      final b = view.screenToScene(to, planeY: a.y);
+      if (b == null) return;
+      var dx = a.x - b.x;
+      var dz = a.z - b.z;
+      // Near the horizon a pixel spans a lot of ground; keep the map from
+      // shooting away.
+      final limit = view.unitsPerPixel * view.size.longestSide;
+      final length = math.sqrt(dx * dx + dz * dz);
+      if (length > limit) {
+        dx *= limit / length;
+        dz *= limit / length;
+      }
+      _set(
+        _camera.copyWith(
+          center: WebMercator.unproject(
+            view.centerX + dx / WebMercator.worldSize,
+            (view.centerY - dz / WebMercator.worldSize).clamp(0.0, 1.0),
+          ),
         ),
-      ),
-    );
+      );
+    }
   }
 
   /// Changes the zoom by [delta] levels, keeping the ground under [focal]
@@ -351,11 +372,21 @@ class MapController extends ChangeNotifier {
       _set(change(_camera));
       return;
     }
-    final before = MapViewport(_camera, size, terrain: _terrain);
+    final before = MapViewport(
+      _camera,
+      size,
+      terrain: _terrain,
+      projection: _projection,
+    );
     final anchor = before.screenToScene(focal);
     var next = _clamp(change(_camera));
     if (anchor != null) {
-      final after = MapViewport(next, size, terrain: _terrain);
+      final after = MapViewport(
+        next,
+        size,
+        terrain: _terrain,
+        projection: _projection,
+      );
       final moved = after.screenToScene(focal, planeY: anchor.y);
       if (moved != null) {
         next = next.copyWith(
@@ -450,6 +481,10 @@ class MapController extends ChangeNotifier {
   /// Called by the map when its terrain appears, changes or goes away.
   @internal
   set terrain(ViewportTerrain? value) => _terrain = value;
+
+  /// Called by the map with the shape it draws.
+  @internal
+  set projection(MapProjection value) => _projection = value;
 
   /// Called by the map before every frame: advances animations and gesture
   /// momentum by [deltaSeconds].

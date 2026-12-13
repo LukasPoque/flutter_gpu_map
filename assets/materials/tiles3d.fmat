@@ -1,0 +1,89 @@
+// A textured model of a 3D tile that is large enough to need the shape of
+// the map: its corners are laid out on the flat map (see Tile3D.projectLocal)
+// and bent onto the globe here, like the tiles of the map itself.
+//
+// Unlit: such tiles are photographs of the world, with the light in them.
+material {
+  name: "GpuMapTiles3D",
+  shading_model: unlit,
+  blending: opaque,
+  culling: none,
+
+  parameters: [
+    { type: sampler2d, name: image, hint: default_white },
+    // Multiplied with the image, linear rgba.
+    { type: vec4, name: color, default: [1, 1, 1, 1] },
+    // The globe the map is bent onto (see MapGlobe). x: how much of a globe
+    // the map is (0 flat, 1 round), y: its radius, z: how far north of the
+    // equator the camera's center is on the flat map.
+    { type: vec4, name: globe, default: [0, 6378137, 0, 0] },
+    // Sine and cosine of the latitude of the camera's center.
+    { type: vec2, name: globe_center, default: [0, 1] },
+  ],
+
+  varyings: [
+    { type: vec2, name: image_uv },
+    // x: positive where the globe faces the camera, y: how far east or west
+    // of the camera's center the flat map is here, in half turns.
+    { type: vec2, name: globe_side },
+  ],
+}
+
+vertex {
+  // Where a point of the flat map lies on the globe: the same arithmetic as
+  // MapGlobe.bend.
+  vec3 GlobeBend(vec3 p, vec3 camera, out vec2 side) {
+    side = vec2(1.0, 0.0);
+    float t = material_params.globe.x;
+    if (t <= 0.0) {
+      return p;
+    }
+    const float earth = 6378137.0;
+    float radius = material_params.globe.y;
+    float lon = p.x / earth;
+    float e = exp((material_params.globe.z + p.z) / earth);
+    float sin_lat = (e - 1.0 / e) / (e + 1.0 / e);
+    float cos_lat = 2.0 / (e + 1.0 / e);
+    float toward = cos_lat * cos(lon);
+    vec3 dir = vec3(
+        cos_lat * sin(lon),
+        sin_lat * material_params.globe_center.x + toward * material_params.globe_center.y,
+        sin_lat * material_params.globe_center.y - toward * material_params.globe_center.x);
+    // Heights are stretched like the flat map at their latitude; on the
+    // globe they are as large as everything else.
+    float height = p.y * cos_lat * radius / earth;
+    vec3 on = dir * (radius + height) - vec3(0.0, radius, 0.0);
+    side = vec2(dot(dir, camera - on), p.x / (3.14159265 * earth));
+    return mix(p, on, t);
+  }
+
+  void Vertex(inout VertexInputs vertex) {
+    image_uv = vertex.uv;
+    vec2 side;
+    vertex.world_position =
+        GlobeBend(vertex.world_position, vertex.camera_position, side);
+    globe_side = side;
+    vertex.world_normal = vec3(0.0, 1.0, 0.0);
+  }
+}
+
+fragment {
+  vec3 ImageToLinear(vec3 c) {
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+  }
+
+  void Surface(inout MaterialInputs material) {
+    // The far side of the globe, and what the flat map repeats beyond half
+    // a turn.
+    if (material_params.globe.x > 0.0 &&
+        (abs(globe_side.y) > 1.0002 ||
+         (material_params.globe.x > 0.7 && globe_side.x < 0.0))) {
+      discard;
+    }
+    vec4 texel = texture(image, image_uv);
+    // The image is sRGB.
+    material.base_color =
+        vec4(ImageToLinear(texel.rgb) * material_params.color.rgb, 1.0);
+    PrepareMaterial(material);
+  }
+}

@@ -37,6 +37,12 @@ material {
     // 1 makes the mesh fade out over the fog range instead of taking the fog
     // color, for layers that lie on top of another map.
     { type: float, name: fade_out, default: 0.0 },
+    // The globe the map is bent onto (see MapGlobe). x: how much of a globe
+    // the map is (0 flat, 1 round), y: its radius, z: how far north of the
+    // equator the camera's center is on the flat map.
+    { type: vec4, name: globe, default: [0, 6378137, 0, 0] },
+    // Sine and cosine of the latitude of the camera's center.
+    { type: vec2, name: globe_center, default: [0, 1] },
   ],
 
   varyings: [
@@ -52,10 +58,40 @@ material {
     // size of one repeat (z is 1 for a patterned fill, else 0).
     { type: vec4, name: pattern_rect },
     { type: vec3, name: pattern_size },
+    // x: positive where the globe faces the camera, y: how far east or west
+    // of the camera's center the flat map is here, in half turns.
+    { type: vec2, name: globe_side },
   ],
 }
 
 vertex {
+  // Where a point of the flat map lies on the globe: the same arithmetic as
+  // MapGlobe.bend.
+  vec3 GlobeBend(vec3 p, vec3 camera, out vec2 side) {
+    side = vec2(1.0, 0.0);
+    float t = material_params.globe.x;
+    if (t <= 0.0) {
+      return p;
+    }
+    const float earth = 6378137.0;
+    float radius = material_params.globe.y;
+    float lon = p.x / earth;
+    float e = exp((material_params.globe.z + p.z) / earth);
+    float sin_lat = (e - 1.0 / e) / (e + 1.0 / e);
+    float cos_lat = 2.0 / (e + 1.0 / e);
+    float toward = cos_lat * cos(lon);
+    vec3 dir = vec3(
+        cos_lat * sin(lon),
+        sin_lat * material_params.globe_center.x + toward * material_params.globe_center.y,
+        sin_lat * material_params.globe_center.y - toward * material_params.globe_center.x);
+    // Heights are stretched like the flat map at their latitude; on the
+    // globe they are as large as everything else.
+    float height = p.y * cos_lat * radius / earth;
+    vec3 on = dir * (radius + height) - vec3(0.0, radius, 0.0);
+    side = vec2(dot(dir, camera - on), p.x / (3.14159265 * earth));
+    return mix(p, on, t);
+  }
+
   void Vertex(inout VertexInputs vertex) {
     float t = clamp(material_params.zoom_t, -1.0, 2.0);
     float width_px = max(mix(vertex.uv.x, vertex.uv.y, t), 0.0);
@@ -75,6 +111,10 @@ vertex {
     vertex.world_position.z += offset.y;
     // The edges of a stroke follow the ground the line lies on.
     vertex.world_position.y += dot(offset, vertex.uv1);
+    vec2 side;
+    vertex.world_position =
+        GlobeBend(vertex.world_position, vertex.camera_position, side);
+    globe_side = side;
     vertex.world_normal = vec3(0.0, 1.0, 0.0);
 
     tile_pos = (vertex.position.xz + offset) * material_params.inv_tile_size + 0.5;
@@ -103,6 +143,13 @@ fragment {
     vec4 clip = material_params.clip;
     if (tile_pos.x < clip.x || tile_pos.y < clip.y ||
         tile_pos.x > clip.z || tile_pos.y > clip.w) {
+      discard;
+    }
+    // The far side of the globe, and what the flat map repeats beyond half
+    // a turn.
+    if (material_params.globe.x > 0.0 &&
+        (abs(globe_side.y) > 1.0002 ||
+         (material_params.globe.x > 0.7 && globe_side.x < 0.0))) {
       discard;
     }
 

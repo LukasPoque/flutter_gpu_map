@@ -7,6 +7,7 @@ import '../geo/lat_lng.dart';
 import '../geo/tile_id.dart';
 import '../geo/web_mercator.dart';
 import 'map_camera.dart';
+import 'map_globe.dart';
 
 /// A tile to draw, possibly in a repeated copy of the world.
 class CoveredTile {
@@ -69,8 +70,16 @@ abstract interface class MapGroundSurface implements ViewportTerrain {
 class MapViewport {
   /// Creates the viewport of [camera] over a widget of [size] logical pixels.
   /// On a map with terrain, [terrain] supplies the heights of the ground.
-  MapViewport(this.camera, this.size, {this.terrain})
-    : centerElevation = terrain?.centerElevation ?? 0 {
+  ///
+  /// With [MapProjection.globe] (the default) the map is a globe when
+  /// zoomed out; see [globe].
+  MapViewport(
+    this.camera,
+    this.size, {
+    this.terrain,
+    MapProjection projection = MapProjection.globe,
+  }) : centerElevation = terrain?.centerElevation ?? 0,
+       globe = MapGlobe.of(camera, projection) {
     final c = WebMercator.project(camera.center.wrapped);
     centerX = c.x;
     centerY = c.y;
@@ -113,6 +122,12 @@ class MapViewport {
   /// The heights of the ground, or null on a flat map.
   final ViewportTerrain? terrain;
 
+  /// How the map is bent onto a globe in this view; flat when zoomed in.
+  /// Scene positions stay those of the flat map everywhere in this class:
+  /// [sceneToScreen] and [screenToScene] do the bending, and anything drawn
+  /// with a material of its own has to do it too (see [MapGlobe.bend]).
+  final MapGlobe globe;
+
   /// The height of the point the camera looks at and turns around, in scene
   /// units: the terrain under the camera center, 0 on a flat map.
   final double centerElevation;
@@ -143,6 +158,15 @@ class MapViewport {
   /// How far the map is drawn, in scene units from the eye: to the top edge
   /// of the screen, but no further than [horizonDistance].
   double get farDistance {
+    final flat = _flatFarDistance;
+    if (globe.isFlat) return flat;
+    // The whole near side of the globe: nothing of it lies beyond the
+    // plane through its middle.
+    final round = distance + globe.radius;
+    return round > flat ? flat + (round - flat) * globe.mix : flat;
+  }
+
+  double get _flatFarDistance {
     final p = camera.pitch.clamp(0.0, 89.0) * math.pi / 180;
     final topAngle = p + fieldOfView / 2;
     if (topAngle >= math.pi / 2 - 0.01) return horizonDistance;
@@ -224,6 +248,7 @@ class MapViewport {
     final dx = viewX + rightX * xc + upX * yc;
     final dy = viewY + upY * yc;
     final dz = viewZ + rightZ * xc + upZ * yc;
+    if (!globe.isFlat) return _globeHit(point, dx, dy, dz);
     if (dy >= -1e-6) return null;
     var y = planeY ?? centerElevation;
     var t = (y - eyeY) / dy;
@@ -241,9 +266,73 @@ class MapViewport {
     return (x: eyeX + dx * t, y: y, z: eyeZ + dz * t);
   }
 
+  /// The flat scene position under screen point [point] on a map that is
+  /// (partly) a globe; ([dx], [dy], [dz]) is the ray through the point.
+  ({double x, double y, double z})? _globeHit(
+    Offset point,
+    double dx,
+    double dy,
+    double dz,
+  ) {
+    final sphere = globe.hit(eyeX, eyeY, eyeZ, dx, dy, dz);
+    if (globe.mix >= 1) {
+      return sphere == null ? null : (x: sphere.x, y: 0, z: sphere.z);
+    }
+    // Between flat and round the ground is neither a plane nor a sphere:
+    // start where the ray meets one of them and walk to the place that is
+    // drawn under the point.
+    double mx, mz;
+    if (dy < -1e-6) {
+      final t = -eyeY / dy;
+      mx = eyeX + dx * t;
+      mz = eyeZ + dz * t;
+    } else if (sphere != null) {
+      mx = sphere.x;
+      mz = sphere.z;
+    } else {
+      return null;
+    }
+    final step = unitsPerPixel * 2;
+    for (var i = 0; i < 12; i++) {
+      final at = _drawn(mx, 0, mz);
+      final east = _drawn(mx + step, 0, mz), north = _drawn(mx, 0, mz + step);
+      if (at == null || east == null || north == null) break;
+      final fx = at.dx - point.dx, fy = at.dy - point.dy;
+      if (fx * fx + fy * fy < 0.04) break;
+      // How the point on screen moves with the place on the map.
+      final a = (east.dx - at.dx) / step, b = (north.dx - at.dx) / step;
+      final c = (east.dy - at.dy) / step, d = (north.dy - at.dy) / step;
+      final det = a * d - b * c;
+      if (det.abs() < 1e-18) break;
+      mx -= (d * fx - b * fy) / det;
+      mz -= (a * fy - c * fx) / det;
+      if (!mx.isFinite || !mz.isFinite) return null;
+    }
+    return (x: mx, y: 0, z: mz);
+  }
+
+  /// Where the flat scene point ([x], [y], [z]) is drawn on screen: bent
+  /// onto the globe first. Null behind the camera.
+  Offset? _drawn(double x, double y, double z) {
+    final (bx, by, bz) = globe.bend(x, y, z);
+    final vx = bx - eyeX, vy = by - eyeY, vz = bz - eyeZ;
+    final depth = vx * viewX + vy * viewY + vz * viewZ;
+    if (depth <= 1e-9) return null;
+    final xc = (vx * rightX + vz * rightZ) / depth;
+    final yc = (vx * upX + vy * upY + vz * upZ) / depth;
+    return Offset(
+      size.width / 2 + xc * _distancePixels,
+      size.height / 2 - yc * _distancePixels,
+    );
+  }
+
   /// The screen position of scene point ([x], [y], [z]), or null if it is
-  /// behind the camera.
+  /// behind the camera or on the far side of the globe.
   Offset? sceneToScreen(double x, double y, double z) {
+    if (!globe.isFlat) {
+      if (globe.isHidden(x, z, eyeX, eyeY, eyeZ)) return null;
+      return _drawn(x, y, z);
+    }
     final vx = x - eyeX, vy = y - eyeY, vz = z - eyeZ;
     final depth = vx * viewX + vy * viewY + vz * viewZ;
     if (depth <= 1e-9) return null;
@@ -298,11 +387,11 @@ class MapViewport {
     final s = latLngToScene(position);
     final unitsPerMeter = 1 / WebMercator.metersPerUnit(position.latitude);
     final ground = sceneHeightAt(s.x, s.z);
-    return Matrix4.translationValues(
-        s.x,
-        ground + altitude * unitsPerMeter,
-        s.z,
-      )
+    // Where that is drawn: on the globe when the map is one. The model
+    // stays upright as on the flat map, which does not show at the zooms
+    // where the map is round.
+    final (x, y, z) = globe.bend(s.x, ground + altitude * unitsPerMeter, s.z);
+    return Matrix4.translationValues(x, y, z)
       ..rotateY(heading * math.pi / 180)
       ..scaleByDouble(
         scale * unitsPerMeter,
@@ -325,6 +414,7 @@ class MapViewport {
   /// The geographic bounds of the visible ground (the horizon is cut off at
   /// [farDistance]).
   LatLngBounds get visibleBounds {
+    if (!globe.isFlat) return _globeBounds();
     final corners = [
       Offset.zero,
       Offset(size.width, 0),
@@ -354,6 +444,55 @@ class MapViewport {
       );
     }
     return LatLngBounds.fromPoints(points);
+  }
+
+  /// What of the globe is in view: the places under the edges of the
+  /// screen, or, when the screen reaches past the globe, everything up to
+  /// its horizon.
+  LatLngBounds _globeBounds() {
+    final points = <LatLng>[];
+    var whole = true;
+    for (var i = 0; i < 8; i++) {
+      // The corners and the middles of the edges.
+      final p = screenToLatLng(
+        Offset(
+          const [0.0, 0.5, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0][i] * size.width,
+          const [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 0.5][i] * size.height,
+        ),
+      );
+      if (p == null) {
+        whole = false;
+        break;
+      }
+      points.add(p);
+    }
+    if (whole) return LatLngBounds.fromPoints([...points, camera.center]);
+    final height =
+        math.sqrt(
+          eyeX * eyeX +
+              (eyeY + globe.radius) * (eyeY + globe.radius) +
+              eyeZ * eyeZ,
+        ) -
+        globe.radius;
+    final reach = globe.horizonAngle(height) * 180 / math.pi;
+    final center = camera.center.wrapped;
+    final wide = reach / math.max(globe.cosLatitude, 0.05);
+    return LatLngBounds(
+      southwest: LatLng(
+        (center.latitude - reach).clamp(
+          -WebMercator.maxLatitude,
+          WebMercator.maxLatitude,
+        ),
+        wide >= 180 ? -180 : center.longitude - wide,
+      ),
+      northeast: LatLng(
+        (center.latitude + reach).clamp(
+          -WebMercator.maxLatitude,
+          WebMercator.maxLatitude,
+        ),
+        wide >= 180 ? 180 : center.longitude + wide,
+      ),
+    );
   }
 
   double _groundDistance(double x, double z) {
@@ -410,6 +549,14 @@ class MapViewport {
     double featureHeight = 0,
     double zoomOffset = 0,
   }) {
+    if (!globe.isFlat) {
+      return _coverGlobe(
+        minZoom: minZoom,
+        maxZoom: maxZoom,
+        maxTiles: maxTiles,
+        zoomOffset: zoomOffset,
+      );
+    }
     final zoom = camera.zoom + zoomOffset;
     final idealZoom = zoom.floor().clamp(minZoom, maxZoom);
     final result = <CoveredTile>[];
@@ -452,6 +599,106 @@ class MapViewport {
     final lastWrap = (centerX + reach).floor();
     for (var wrap = firstWrap; wrap <= lastWrap; wrap++) {
       if (wrap < -3 || wrap > 3) continue;
+      visit(0, 0, 0, wrap);
+    }
+    result.sort((a, b) => a.distance.compareTo(b.distance));
+    if (result.length > maxTiles) result.length = maxTiles;
+    return result;
+  }
+
+  /// [coverTiles] for a map that is (partly) a globe: the tiles on the side
+  /// of the globe that faces the camera, as far as they are on screen.
+  List<CoveredTile> _coverGlobe({
+    required int minZoom,
+    required int maxZoom,
+    required int maxTiles,
+    required double zoomOffset,
+  }) {
+    final zoom = camera.zoom + zoomOffset;
+    final idealZoom = zoom.floor().clamp(minZoom, maxZoom);
+    final result = <CoveredTile>[];
+    const worldSize = WebMercator.worldSize;
+    final a = size.width / 2 / _distancePixels;
+    final b = size.height / 2 / _distancePixels;
+    // Half a turn east or west of the middle: beyond it the flat map only
+    // repeats what the globe shows once.
+    const half = worldSize / 2;
+
+    void visit(int z, int x, int y, int wrap) {
+      final n = 1 << z;
+      final span = worldSize / n;
+      final left = ((x / n) + wrap - centerX) * worldSize;
+      final top = -((y / n) - centerY) * worldSize;
+      final minX = math.max(left, -half), maxX = math.min(left + span, half);
+      if (minX >= maxX) return;
+      final minZ = top - span;
+
+      // Look at a grid of places in the tile: is any on the near side, and
+      // are they not all off the same edge of the screen?
+      final steps = z <= 2 ? 6 : 3;
+      var seen = false;
+      var nearest = double.infinity;
+      var behind = 0, west = 0, east = 0, above = 0, below = 0, count = 0;
+      for (var j = 0; j <= steps; j++) {
+        for (var i = 0; i <= steps; i++) {
+          final px = minX + (maxX - minX) * i / steps;
+          final pz = minZ + span * j / steps;
+          if (globe.isHidden(px, pz, eyeX, eyeY, eyeZ)) continue;
+          seen = true;
+          final (bx, by, bz) = globe.bend(px, 0, pz);
+          final vx = bx - eyeX, vy = by - eyeY, vz = bz - eyeZ;
+          final depth = vx * viewX + vy * viewY + vz * viewZ;
+          final xc = vx * rightX + vz * rightZ;
+          final yc = vx * upX + vy * upY + vz * upZ;
+          count++;
+          if (depth <= 0) behind++;
+          if (xc < -a * depth) west++;
+          if (xc > a * depth) east++;
+          if (yc > b * depth) above++;
+          if (yc < -b * depth) below++;
+          final d = math.sqrt(vx * vx + vy * vy + vz * vz);
+          if (d < nearest) nearest = d;
+        }
+      }
+      if (!seen) return;
+      if (behind == count ||
+          west == count ||
+          east == count ||
+          above == count ||
+          below == count) {
+        return;
+      }
+
+      final falloff = math.max(
+        0.0,
+        math.log(nearest / distance) / math.ln2 - 0.6,
+      );
+      // Towards the poles the flat map's tiles cover less and less of the
+      // globe: coarser ones do. What counts is the edge of the tile nearest
+      // to the equator, where it is largest.
+      final south = globe.mercatorY + minZ, north = south + span;
+      final nearest0 = south > 0
+          ? south
+          : north < 0
+          ? -north
+          : 0.0;
+      final e = math.exp(nearest0 / WebMercator.earthRadius);
+      final shrink = globe.mix * math.log((e + 1 / e) / 2) / math.ln2;
+      final wanted = (zoom - falloff - math.min(shrink, 3)).floor().clamp(
+        minZoom,
+        idealZoom,
+      );
+      if (z >= wanted) {
+        result.add(CoveredTile(TileId(z, x, y), wrap, nearest));
+        return;
+      }
+      visit(z + 1, x * 2, y * 2, wrap);
+      visit(z + 1, x * 2 + 1, y * 2, wrap);
+      visit(z + 1, x * 2, y * 2 + 1, wrap);
+      visit(z + 1, x * 2 + 1, y * 2 + 1, wrap);
+    }
+
+    for (var wrap = -1; wrap <= 1; wrap++) {
       visit(0, 0, 0, wrap);
     }
     result.sort((a, b) => a.distance.compareTo(b.distance));

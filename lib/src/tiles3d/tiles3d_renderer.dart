@@ -14,6 +14,7 @@ import '../geo/web_mercator.dart';
 import '../layers/map_layer.dart';
 import '../layers/tiles3d_layer.dart';
 import '../render/fmat_template.dart';
+import '../render/globe_parameters.dart';
 import 'cesium_ion.dart';
 import 'cutout.dart';
 import 'ecef.dart';
@@ -152,6 +153,11 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   // The geometry of trimmed tiles as it was loaded, to restore it.
   final _untrimmed = <Tile3D, List<(MeshPrimitive, Geometry)>>{};
 
+  // The material that bends large tiles onto the globe, and the instances
+  // of it in loaded tiles.
+  Future<FmatTemplate>? _globeTemplate;
+  final _bentMaterials = <Tile3D, List<PreprocessedMaterial>>{};
+
   // The material of point clouds, and the instances of it in loaded tiles.
   Future<FmatTemplate>? _pointTemplate;
   final _pointMaterials = <Tile3D, List<PreprocessedMaterial>>{};
@@ -259,6 +265,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     _visible.clear();
     _untrimmed.clear();
     _pointMaterials.clear();
+    _bentMaterials.clear();
     _heights.clear();
     _ground = const [];
     _cutouts = const [];
@@ -586,6 +593,26 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     return readable ? meshes : null;
   }
 
+  /// The material to draw a re-projected model with: for a model that is a
+  /// photograph (unlit), one that bends with the globe and shows the same
+  /// image; other models keep theirs and stay on the flat map.
+  Material _bendable(Tile3D tile, Material original, FmatTemplate template) {
+    if (original is! UnlitMaterial) return original;
+    final material = template.create();
+    final texture = original.baseColorTexture;
+    final image = texture?.sampledTexture;
+    if (texture != null && image != null) {
+      material.parameters.setTexture(
+        'image',
+        image,
+        sampler: texture.sampledSampler,
+      );
+    }
+    material.parameters.setVec4('color', original.baseColorFactor);
+    (_bentMaterials[tile] ??= []).add(material);
+    return material;
+  }
+
   /// The height of this layer's models at a place in normalized Mercator, in
   /// scene units, or null where the tiles that tell the height of the ground
   /// have none. Where several do, the finest one counts.
@@ -612,7 +639,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
 
   /// Puts every corner of the models of a large [tile] where the map has
   /// that place, instead of the whole tile as one stiff piece.
-  void _project(Tile3D tile, Node holder) {
+  void _project(Tile3D tile, Node holder, FmatTemplate template) {
     final flat = <Node>[];
     var complete = true;
     void visit(Node node, Matrix4 toHolder) {
@@ -675,6 +702,9 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
           }
           flat.add(
             Node(name: node.name)
+              // Bent onto the globe it is not where its box says it is; the
+              // choice of tiles keeps what is out of view away.
+              ..frustumCulled = false
               ..mesh = Mesh(
                 MeshGeometry.fromArrays(
                   positions: positions,
@@ -685,7 +715,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
                   tangents: data.tangents,
                   indices: indices,
                 ),
-                primitive.material,
+                _bendable(tile, primitive.material, template),
               ),
           );
         }
@@ -900,9 +930,24 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     final right = Vector3(viewport.rightX, 0, viewport.rightZ);
     final up = Vector3(viewport.upX, viewport.upY, viewport.upZ);
     final view = Vector3(viewport.viewX, viewport.viewY, viewport.viewZ);
+    final globe = viewport.globe;
     for (final tile in _visible) {
-      final (x, y, z) = _scenePosition(tile, viewport);
+      var (x, y, z) = _scenePosition(tile, viewport);
       if (tile.cutVersion != _cutVersion) _trim(tile);
+      final bent = _bentMaterials[tile];
+      if (bent != null) {
+        // Large tiles are bent corner by corner in their material.
+        for (final material in bent) {
+          setGlobe(material, globe);
+        }
+      } else if (!globe.isFlat) {
+        // Small ones go, as they are, to where their place is on the
+        // globe, unless that is on its far side.
+        if (globe.isHidden(x, z, viewport.eyeX, viewport.eyeY, viewport.eyeZ)) {
+          continue;
+        }
+        (x, y, z) = globe.bend(x, y, z);
+      }
       tile.node!
         ..visible = true
         ..position = Vector3(x, y, z);
@@ -1121,7 +1166,13 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
         }
       }
       if (!isAttached || epoch != _epoch) return;
-      if (tile.isProjected) _project(tile, holder);
+      if (tile.isProjected) {
+        final template = await (_globeTemplate ??= FmatTemplate.load(
+          'tiles3d',
+        ));
+        if (!isAttached || epoch != _epoch) return;
+        _project(tile, holder, template);
+      }
       holder.visible = false;
       node.add(holder);
       tile
@@ -1284,6 +1335,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       _loaded.remove(tile);
       _untrimmed.remove(tile);
       _pointMaterials.remove(tile);
+      _bentMaterials.remove(tile);
       _heights.remove(tile);
     }
   }

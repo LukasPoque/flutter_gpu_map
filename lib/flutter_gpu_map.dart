@@ -17,6 +17,7 @@ export 'src/cache/map_cache_store.dart';
 export 'src/cache/map_download.dart';
 export 'src/camera/map_camera.dart';
 export 'src/camera/map_controller.dart';
+export 'src/camera/map_globe.dart';
 export 'src/camera/map_viewport.dart'
     show MapGroundSurface, MapViewport, ViewportTerrain;
 export 'src/geo/lat_lng.dart';
@@ -29,6 +30,7 @@ export 'src/layers/raster_tile_layer.dart';
 export 'src/layers/tiles3d_layer.dart';
 export 'src/layers/vector_tile_layer.dart';
 export 'src/mvt/vector_tile.dart' show GeometryType, MvtFeature;
+export 'src/render/globe_parameters.dart';
 export 'src/style/css_color.dart';
 export 'src/style/filter.dart';
 export 'src/style/map_style.dart';

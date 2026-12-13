@@ -13,6 +13,7 @@ import '../geo/tile_id.dart';
 import '../geo/web_mercator.dart';
 import '../render/color_space.dart';
 import '../render/fmat_template.dart';
+import '../render/globe_parameters.dart';
 import '../tiles/tile_fetcher.dart';
 import 'elevation_tile.dart';
 import 'map_terrain.dart';
@@ -335,6 +336,8 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
           -((id.y + 0.5) / n - viewport.centerY) * WebMercator.worldSize,
         )
         ..scale = Vector3(size, 1, size);
+      setGlobe(slot.material, viewport.globe);
+      slot.node.frustumCulled = viewport.globe.isFlat;
       slot.material.parameters.setVec4('color', colorParameter);
     }
     _minHeight = low.isFinite ? math.min(low, 0) : 0;
