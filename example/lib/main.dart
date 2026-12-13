@@ -129,6 +129,7 @@ class _MapPageState extends State<MapPage> {
   /// saves the first view for that.
   MapCache? _cache;
   bool _offline = false;
+  bool _flat = false;
   String? _cacheStatus;
 
   @override
@@ -160,6 +161,8 @@ class _MapPageState extends State<MapPage> {
     if (_ionToken.isNotEmpty) _ionAsset = int.tryParse(query['asset'] ?? '');
     _replace = query['replace'] != '0';
     _offline = query['offline'] == '1';
+    // &flat=1 keeps the map flat when zoomed out, instead of a globe.
+    _flat = query['flat'] == '1';
     _openCache(downloadView: query['download'] == '1');
     // &style=https://tiles.openfreemap.org/styles/liberty
     if (query['style'] case final url?) _loadStyle(url);
@@ -283,15 +286,58 @@ class _MapPageState extends State<MapPage> {
     ),
   };
 
+  /// Whether [place] is where the sample tilesets stand.
+  static bool _atSamples(LatLng place) =>
+      (place.latitude - _sampleTilesetCenter.latitude).abs() < 0.03 &&
+      (place.longitude - _sampleTilesetCenter.longitude).abs() < 0.03;
+
+  /// Switches between the kinds of map without leaving the place: the
+  /// camera keeps looking at the same point, and only tilts as far as the
+  /// new kind needs to be seen.
   void _show(Demo demo) {
-    setState(() => _demo = demo);
-    final camera = _cameraFor(demo);
+    final camera = _controller.camera;
+    setState(() {
+      _demo = demo;
+      // Google's model is everywhere, so it is what shows this place in
+      // 3D; the samples stand in one spot only.
+      if (demo == Demo.tiles3d &&
+          _googleKey.isNotEmpty &&
+          !_atSamples(camera.center)) {
+        _tileset = Tileset.google;
+      }
+    });
+    switch (demo) {
+      case Demo.flat:
+        _controller.animateTo(pitch: 0);
+      case Demo.buildings:
+        if (camera.pitch < 30) _controller.animateTo(pitch: 55);
+      case Demo.tiles3d:
+        if (_tileset != Tileset.google && !_atSamples(camera.center)) {
+          // Without Google's tiles there is nothing here in 3D: over to
+          // the samples.
+          _goToSamples();
+        } else if (camera.pitch < 30) {
+          _controller.animateTo(pitch: 55);
+        }
+    }
+  }
+
+  void _goToSamples() {
+    final camera = _cameraFor(Demo.tiles3d);
     _controller.flyTo(
       center: camera.center,
       zoom: camera.zoom,
       pitch: camera.pitch,
       bearing: camera.bearing,
     );
+  }
+
+  /// Shows another tileset in the 3D mode; the samples are flown to.
+  void _pickTileset(Tileset tileset) {
+    setState(() => _tileset = tileset);
+    if (tileset != Tileset.google && !_atSamples(_controller.camera.center)) {
+      _goToSamples();
+    }
   }
 
   Tiles3DLayer _tilesLayer(Tileset tileset) => tileset == Tileset.google
@@ -399,6 +445,7 @@ class _MapPageState extends State<MapPage> {
       body: GpuMap(
         controller: _controller,
         cache: _cache,
+        projection: _flat ? MapProjection.mercator : MapProjection.globe,
         terrain: _terrain && !_photorealistic ? const MapTerrain() : null,
         maxPitch: _terrain || _photorealistic ? 75 : 60,
         maxZoom: 24,
@@ -477,7 +524,7 @@ class _MapPageState extends State<MapPage> {
                       _TilesetButton(
                         tileset: _tileset,
                         overlay: _overlay,
-                        onTileset: (value) => setState(() => _tileset = value),
+                        onTileset: _pickTileset,
                         onOverlay: (value) => setState(() => _overlay = value),
                         onIonAsset: _ionToken.isEmpty ? null : _pickIonAsset,
                       ),

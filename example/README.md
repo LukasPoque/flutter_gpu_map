@@ -1,8 +1,12 @@
 # flutter_gpu_map example
 
 One screen with the three kinds of map the package draws: a flat vector map,
-a 2.5D map with extruded buildings, and a 3D Tiles tileset on top of the
-vector map.
+a 2.5D map with extruded buildings, and 3D Tiles. The buttons at the top
+switch between them without leaving the place: the camera keeps looking at
+the same point and only tilts as far as the new kind needs (with a Google
+key the 3D mode shows Google's model of that place; without one it flies to
+the sample tilesets). Zoomed out, the map is a globe; `flat=1` keeps it
+flat.
 
 The layers button switches the ground between the vector map and image maps
 (OpenStreetMap, OpenTopoMap, CyclOSM, Humanitarian) and adds a hiking or
