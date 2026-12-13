@@ -80,6 +80,9 @@ class _MapPageState extends State<MapPage> {
   bool _hillshade = false;
   bool _contours = false;
 
+  /// A style read from a MapLibre style document (the `style` parameter).
+  MapStyle? _jsonStyle;
+
   @override
   void initState() {
     super.initState();
@@ -99,6 +102,8 @@ class _MapPageState extends State<MapPage> {
     _terrain = query['terrain'] == '1';
     _hillshade = query['hillshade'] == '1';
     _contours = query['contours'] == '1';
+    // &style=https://tiles.openfreemap.org/styles/liberty
+    if (query['style'] case final url?) _loadStyle(url);
     final start = _cameraFor(_demo);
     final lat = number('lat'), lng = number('lng');
     _controller = MapController(
@@ -109,6 +114,18 @@ class _MapPageState extends State<MapPage> {
         bearing: number('bearing') ?? start.bearing,
       ),
     );
+  }
+
+  Future<void> _loadStyle(String url) async {
+    try {
+      final style = await MapStyleJson.load(
+        url,
+        onWarning: (warning) => debugPrint('style: $warning'),
+      );
+      if (mounted) setState(() => _jsonStyle = style);
+    } on Exception catch (error) {
+      debugPrint('Could not load the style $url: $error');
+    }
   }
 
   @override
@@ -158,10 +175,12 @@ class _MapPageState extends State<MapPage> {
             if (_demo != Demo.flat) VectorTileLayer(style: _buildingsOnly),
           ] else
             VectorTileLayer(
-              style: MapStyles.openFreeMap(
-                theme: _dark ? MapTheme.dark : MapTheme.light,
-                buildings3d: _demo != Demo.flat,
-              ),
+              style:
+                  _jsonStyle ??
+                  MapStyles.openFreeMap(
+                    theme: _dark ? MapTheme.dark : MapTheme.light,
+                    buildings3d: _demo != Demo.flat,
+                  ),
             ),
           if (_hillshade) const HillshadeLayer(),
           if (_contours) const ContourLayer(),

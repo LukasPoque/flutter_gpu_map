@@ -190,7 +190,41 @@ const MapStyle(
 )
 ```
 
-Mapbox / MapLibre style JSON is not read.
+### MapLibre styles
+
+`MapStyleJson` reads MapLibre / Mapbox GL style documents, so the map can
+wear the styles made for those renderers: OpenFreeMap's Liberty, Bright and
+Positron, MapTiler's styles, or your own from the
+[Maputnik](https://maputnik.github.io) editor.
+
+```dart
+final style = await MapStyleJson.load(
+  'https://tiles.openfreemap.org/styles/liberty',
+  language: 'en',
+  onWarning: debugPrint,
+);
+
+// Keep the style object; layers compare styles by identity.
+GpuMap(layers: [VectorTileLayer(style: style)])
+```
+
+`MapStyleJson.parse` converts a document you already have. What is read:
+
+* the background and the `fill`, `line`, `fill-extrusion` and `symbol`
+  (text) layers of one vector source, with zoom ranges and visibility;
+* filters in the old syntax and as expressions (`==`, `!=`, comparisons,
+  `in`, `has`, `!`, `all`, `any`, `none`, `match`, `geometry-type`);
+* colors, widths, opacities, gaps, dashes, caps and joins, text size, color,
+  halo, font weight and style, as constants, zoom functions, or
+  `interpolate` / `step` expressions over the zoom;
+* values that depend on the feature through `match`, `case` or a categorical
+  property function: the layer is drawn once per case;
+* building heights and colors read from feature properties.
+
+Not read yet, and reported to `onWarning`: icons and patterns (sprites),
+`raster`, `hillshade`, `circle` and `heatmap` layers, a second vector
+source, and expressions that compute with feature properties. Text is drawn
+with Flutter's fonts, not with the style's glyphs.
 
 ### Image maps: OpenStreetMap, topo, cycling
 
@@ -437,7 +471,8 @@ it yourself.
 * **Labels:** text only, laid out by Flutter's text engine. No icons, no
   curved text along bends (street names follow the straightest part of a
   road), and no Mapbox glyph or sprite sheets.
-* **No style JSON.** Styles are Dart objects.
+* **Style JSON** is read in part: no icons, patterns or raster layers. See
+  [MapLibre styles](#maplibre-styles).
 * **No offline cache.** Tiles are kept in memory only; pass your own
   `httpClient` to a layer to add caching.
 * **No sky.** Above the horizon the background color shows, which is why the

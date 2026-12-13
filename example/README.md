@@ -15,8 +15,10 @@ flutter run -d chrome   # or any other device
 
 On the web the view can be set from the URL, for example
 `?demo=buildings&lat=40.7128&lng=-74.006&zoom=15.5&pitch=55&theme=dark` or
-`?terrain=1&hillshade=1&contours=1&lat=47.42&lng=10.98&zoom=12&pitch=60`.
-On other platforms pass the same string at build time:
+`?terrain=1&hillshade=1&contours=1&lat=47.42&lng=10.98&zoom=12&pitch=60`,
+or `?style=https://tiles.openfreemap.org/styles/liberty` for a MapLibre
+style. On other platforms
+pass the same string at build time:
 
 ```sh
 flutter run -d macos --dart-define='MAP_QUERY=base=topo&lat=47.42&lng=10.98&zoom=12'

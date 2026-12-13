@@ -1,10 +1,10 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
-import 'dart:ui' show Color;
 
 import '../geo/tile_id.dart';
 import '../geo/web_mercator.dart';
 import '../mvt/vector_tile.dart';
+import '../style/css_color.dart';
 import '../style/map_style.dart';
 import '../style/style_layer.dart';
 import '../terrain/terrain_grid.dart';
@@ -798,55 +798,4 @@ class _TileBuilder {
           (line[segment * 2 + 1] - line[segment * 2 - 1]) * t,
     );
   }
-}
-
-const Map<String, int> _namedColors = {
-  'black': 0xFF000000,
-  'white': 0xFFFFFFFF,
-  'red': 0xFFFF0000,
-  'green': 0xFF008000,
-  'blue': 0xFF0000FF,
-  'yellow': 0xFFFFFF00,
-  'orange': 0xFFFFA500,
-  'brown': 0xFFA52A2A,
-  'grey': 0xFF808080,
-  'gray': 0xFF808080,
-  'silver': 0xFFC0C0C0,
-  'beige': 0xFFF5F5DC,
-  'pink': 0xFFFFC0CB,
-  'purple': 0xFF800080,
-  'maroon': 0xFF800000,
-  'tan': 0xFFD2B48C,
-  'ivory': 0xFFFFFFF0,
-  'cream': 0xFFFFFDD0,
-};
-
-/// Parses a CSS hex color (`#rgb`, `#rrggbb`, `#rrggbbaa`) or one of a few
-/// basic color names, as found in OpenStreetMap `building:colour` tags.
-/// Returns null for anything else.
-Color? parseCssColor(String value) {
-  final text = value.trim().toLowerCase();
-  final named = _namedColors[text];
-  if (named != null) return Color(named);
-  if (!text.startsWith('#')) return null;
-  final hex = text.substring(1);
-  int? parse(String s) => int.tryParse(s, radix: 16);
-  if (hex.length == 3) {
-    final v = parse(hex);
-    if (v == null) return null;
-    final r = (v >> 8) & 0xF, g = (v >> 4) & 0xF, b = v & 0xF;
-    return Color.fromARGB(255, r * 17, g * 17, b * 17);
-  }
-  if (hex.length == 6) {
-    final v = parse(hex);
-    if (v == null) return null;
-    return Color.fromARGB(255, (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
-  }
-  if (hex.length == 8) {
-    final rgb = parse(hex.substring(0, 6));
-    final a = parse(hex.substring(6));
-    if (rgb == null || a == null) return null;
-    return Color.fromARGB(a, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
-  }
-  return null;
 }

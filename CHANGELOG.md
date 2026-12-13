@@ -10,6 +10,10 @@
   tiles, for flat maps and maps with terrain.
 * `ContourLayer`: contour lines traced from elevation tiles, with major
   lines and an interval that follows the zoom.
+* `MapStyleJson`: reads MapLibre / Mapbox GL style documents into
+  `MapStyle`s: layers, filters (old and expression syntax), zoom functions
+  and `interpolate` / `step` expressions, and feature-dependent values by
+  splitting layers. `parseCssColor` reads any CSS color.
 * `MapViewport.screenToScene` returns the height of the hit as `y` and takes
   a `planeY`; `MapViewport.sceneHeightAt` and `isHiddenByTerrain` are new.
 * `RasterTileLayer`: maps from image tiles (XYZ, TMS, TileJSON), with
