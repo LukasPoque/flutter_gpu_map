@@ -23,8 +23,8 @@ tilted, pan / pinch / rotate / tilt gestures, and the attribution line.
 
 ## Status
 
-Version 0.1.0, a first working version. The web and macOS builds are the ones
-that have been built and exercised. Android, iOS, Linux and Windows run the
+Version 0.1.0, a first working version. The macOS build is the one that has
+been exercised most; the web build was run for the first version. Android, iOS, Linux and Windows run the
 same Dart code on flutter_scene's native backend, and the example carries the
 setup for each of them, but those builds have not been run yet. See
 [Limitations](#limitations).
@@ -564,9 +564,11 @@ it yourself.
   builds have been run so far.
 * **3D Tiles:** no metadata (properties of features cannot be read or
   styled), no Draco-compressed point clouds, and bounding volumes are
-  handled as spheres. A layer that replaces the ones below removes whole
-  triangles, so the edge of the cut is as fine as the mesh. Tested with the
-  sample tilesets of the 3D Tiles repository.
+  handled as spheres. A layer that replaces the ones below cuts them in
+  steps of about a quarter of a meter, not exactly along its outline.
+  Tested with the sample tilesets of the 3D Tiles repository; Cesium ion
+  and Google's photorealistic tiles have not been run against the live
+  services.
 * **Contour lines** carry no height labels yet. Terrain, hillshade and
   contours each download their own copy of the elevation tiles.
 * **Terrain:** off by default. 3D Tiles are placed by ellipsoid height and
