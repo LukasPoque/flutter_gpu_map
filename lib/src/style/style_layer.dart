@@ -79,15 +79,21 @@ class FillStyle extends StyleLayer {
     super.filter,
     super.minZoom,
     super.maxZoom,
-    required this.color,
+    this.color = const ZoomColor(Color(0xFF000000)),
     this.opacity = const ZoomDouble(1),
+    this.pattern,
   });
 
-  /// The fill color.
+  /// The fill color. Not used when [pattern] is set.
   final ZoomColor color;
 
   /// The fill opacity, 0 to 1, multiplied with the color's own alpha.
   final ZoomDouble opacity;
+
+  /// The name of an image in the style's sprite sheet to tile the polygons
+  /// with (a forest or wetland texture) instead of filling them with
+  /// [color]. Nothing is drawn while the image is missing.
+  final String? pattern;
 }
 
 /// Strokes lines (and polygon outlines) with a width in logical pixels.
@@ -195,11 +201,33 @@ class SymbolStyle extends StyleLayer {
     this.sortDescending = false,
     this.padding = 3,
     this.dot = false,
+    this.iconImage,
+    this.iconSize = const ZoomDouble(1),
+    this.iconTextFit = false,
+    this.upright = false,
   });
 
   /// The feature properties to read the label text from; the first one a
-  /// feature has is used. Typically `['name:en', 'name']`.
+  /// feature has is used. Typically `['name:en', 'name']`. May be empty for
+  /// a layer that only draws icons.
   final List<String> textProperties;
+
+  /// The name of an image in the style's sprite sheet to draw with the
+  /// label: a point of interest icon, a road shield, a one-way arrow.
+  /// `{property}` in the name is replaced by the feature's value, as in
+  /// `'{class}_11'`. Features whose image is missing get no icon.
+  final String? iconImage;
+
+  /// How much larger than its natural size the icon is drawn.
+  final ZoomDouble iconSize;
+
+  /// Stretches the icon behind the text instead of putting it above: a
+  /// road shield around its number.
+  final bool iconTextFit;
+
+  /// With [SymbolPlacement.line]: places the labels along the line but lets
+  /// them face the screen instead of following the line, like road shields.
+  final bool upright;
 
   /// Whether labels sit on points or follow lines.
   final SymbolPlacement placement;

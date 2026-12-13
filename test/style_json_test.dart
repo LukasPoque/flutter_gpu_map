@@ -700,7 +700,14 @@ void main() {
         ]),
       );
       final symbols = style.layers.cast<SymbolStyle>();
-      expect(symbols.map((s) => s.id), ['tokens', 'coalesce', 'concat']);
+      expect(symbols.map((s) => s.id), [
+        'tokens',
+        'coalesce',
+        'concat',
+        'icon',
+      ]);
+      expect(symbols[3].iconImage, 'bus');
+      expect(symbols[3].textProperties, isEmpty);
       final tokens = symbols[0];
       expect(tokens.textProperties, ['name:latin', 'name:nonlatin']);
       expect(tokens.fontWeight, 700);
@@ -731,6 +738,123 @@ void main() {
         'name:de',
         'name',
       ]);
+    });
+  });
+
+  group('sprites', () {
+    test('the sprite sheet address follows the document', () {
+      final json = document([layer('roads', 'line')])
+        ..['sprite'] = 'sprites/ofm';
+      final style = MapStyleJson.parse(
+        json,
+        baseUri: Uri.parse('https://example.com/styles/liberty/style.json'),
+      );
+      expect(style.sprite, 'https://example.com/styles/liberty/sprites/ofm');
+
+      final several = document([layer('roads', 'line')])
+        ..['sprite'] = [
+          {'id': 'default', 'url': 'https://example.com/a'},
+          {'id': 'extra', 'url': 'https://example.com/b'},
+        ];
+      expect(MapStyleJson.parse(several).sprite, 'https://example.com/a');
+      expect(MapStyleJson.parse(document([])).sprite, isNull);
+    });
+
+    test('fill patterns', () {
+      final style = MapStyleJson.parse(
+        document([
+          layer(
+            'wetland',
+            'fill',
+            paint: {'fill-pattern': 'wetland_bg_11', 'fill-opacity': 0.8},
+          ),
+        ]),
+      );
+      final fill = style.layers.single as FillStyle;
+      expect(fill.pattern, 'wetland_bg_11');
+      expect(fill.opacity.at(12), 0.8);
+    });
+
+    test('icons: names from the feature, shields, arrows', () {
+      final style = MapStyleJson.parse(
+        document([
+          layer(
+            'poi',
+            'symbol',
+            layout: {
+              'text-field': '{name}',
+              'icon-image': [
+                'concat',
+                ['get', 'class'],
+                '_11',
+              ],
+              'icon-size': 1.5,
+            },
+          ),
+          layer(
+            'shield',
+            'symbol',
+            layout: {
+              'text-field': '{ref}',
+              'icon-image': 'road_{ref_length}',
+              'icon-text-fit': 'both',
+              'symbol-placement': 'line',
+              'text-rotation-alignment': 'viewport',
+              'icon-rotation-alignment': 'viewport',
+            },
+          ),
+          layer(
+            'oneway',
+            'symbol',
+            layout: {'icon-image': 'arrow', 'symbol-placement': 'line'},
+          ),
+          layer(
+            'by class',
+            'symbol',
+            layout: {
+              'text-field': '{name}',
+              'icon-image': [
+                'match',
+                ['get', 'class'],
+                'rail',
+                'railway',
+                'bus',
+              ],
+            },
+          ),
+        ]),
+      );
+      final symbols = style.layers.cast<SymbolStyle>();
+      final poi = symbols.singleWhere((s) => s.id == 'poi');
+      expect(poi.iconImage, '{class}_11');
+      expect(poi.iconSize.at(14), 1.5);
+      expect(poi.iconTextFit, isFalse);
+      expect(poi.upright, isFalse);
+
+      final shield = symbols.singleWhere((s) => s.id == 'shield');
+      expect(shield.iconImage, 'road_{ref_length}');
+      expect(shield.iconTextFit, isTrue);
+      expect(shield.placement, SymbolPlacement.line);
+      expect(shield.upright, isTrue);
+
+      final oneway = symbols.singleWhere((s) => s.id == 'oneway');
+      expect(oneway.textProperties, isEmpty);
+      expect(oneway.iconImage, 'arrow');
+      expect(oneway.upright, isFalse, reason: 'arrows follow the road');
+
+      // A match on the icon gives one variant per icon.
+      final byClass = symbols.where((s) => s.id.startsWith('by class'));
+      expect(byClass.map((s) => s.iconImage).toSet(), {'railway', 'bus'});
+    });
+
+    test('a symbol layer with neither text nor icon is dropped', () {
+      final warnings = <String>[];
+      final style = MapStyleJson.parse(
+        document([layer('empty', 'symbol')]),
+        onWarning: warnings.add,
+      );
+      expect(style.layers, isEmpty);
+      expect(warnings.single, contains('"empty"'));
     });
   });
 

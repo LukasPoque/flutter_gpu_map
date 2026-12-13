@@ -5,9 +5,13 @@
 //   position  x, y, z      tile-local scene units, origin at the tile center;
 //                          y is the height of the ground (0 on a flat map)
 //   normal    ex, side, ez stroke extrusion direction; side is -1/0/+1
+//                          a patterned fill has side 2 and carries the size
+//                          of one repeat of its pattern in ex, ez
 //   uv        w0, w1       stroke width in pixels at the style zoom and one closer
 //   uv1       dx, dz       slope of the ground beside a stroke (0 on a flat map)
 //   tangent   d, dash, gap distance along the line; dash pattern in line widths
+//                          a patterned fill carries its rectangle in the
+//                          sprite sheet: u, v, width, height
 //   color     linear rgba, straight alpha
 material {
   name: "GpuMapFlat",
@@ -16,6 +20,8 @@ material {
   culling: none,
 
   parameters: [
+    // The style's sprite sheet, for patterned fills.
+    { type: sampler2d, name: sprites, hint: default_white },
     // The camera zoom minus the zoom the tile was styled for.
     { type: float, name: zoom_t, default: 0.0 },
     // Scene units covered by one logical pixel at the map center.
@@ -42,6 +48,10 @@ material {
     { type: vec4, name: stroke },
     { type: vec2, name: dash },
     { type: float, name: fog },
+    // A patterned fill: the pattern's rectangle in the sprite sheet, and the
+    // size of one repeat (z is 1 for a patterned fill, else 0).
+    { type: vec4, name: pattern_rect },
+    { type: vec3, name: pattern_size },
   ],
 }
 
@@ -50,12 +60,16 @@ vertex {
     float t = clamp(material_params.zoom_t, -1.0, 2.0);
     float width_px = max(mix(vertex.uv.x, vertex.uv.y, t), 0.0);
     float is_stroke = step(0.0001, vertex.uv.x + vertex.uv.y);
+    float is_pattern = step(1.5, vertex.normal.y);
+    pattern_rect = vertex.tangent;
+    pattern_size = vec3(vertex.normal.xz, is_pattern);
 
     // Strokes are never drawn thinner than a pixel; they fade out instead.
     float half_px = max(0.5 * width_px, 0.5);
     // One extra pixel on each side leaves room for the anti-aliased edge.
     float reach_px = (half_px + 1.0) * is_stroke;
-    vec2 offset = vertex.normal.xz * (reach_px * material_params.units_per_pixel);
+    vec2 offset = vertex.normal.xz * (reach_px * material_params.units_per_pixel) *
+        (1.0 - is_pattern);
 
     vertex.world_position.x += offset.x;
     vertex.world_position.z += offset.y;
@@ -66,7 +80,7 @@ vertex {
     tile_pos = (vertex.position.xz + offset) * material_params.inv_tile_size + 0.5;
     float width_units = max(width_px, 1.0) * material_params.units_per_pixel;
     stroke = vec4(
-        vertex.normal.y * reach_px,
+        vertex.normal.y * reach_px * (1.0 - is_pattern),
         mix(-1.0, half_px, is_stroke),
         vertex.tangent.x / width_units,
         min(width_px, 1.0));
@@ -81,6 +95,10 @@ vertex {
 }
 
 fragment {
+  vec3 SpriteToLinear(vec3 c) {
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+  }
+
   void Surface(inout MaterialInputs material) {
     vec4 clip = material_params.clip;
     if (tile_pos.x < clip.x || tile_pos.y < clip.y ||
@@ -89,6 +107,14 @@ fragment {
     }
 
     vec4 color = GetVertexColor();
+    if (pattern_size.z > 0.5) {
+      // Repeat the pattern over the ground, north up.
+      vec2 ground = (tile_pos - 0.5) / material_params.inv_tile_size;
+      vec2 cell = fract(ground / max(pattern_size.xy, vec2(0.0001)));
+      vec4 texel = texture(sprites,
+          pattern_rect.xy + vec2(cell.x, 1.0 - cell.y) * pattern_rect.zw);
+      color = vec4(SpriteToLinear(texel.rgb), texel.a * color.a);
+    }
     float alpha = color.a * material_params.opacity *
         (1.0 - fog * material_params.fade_out);
 

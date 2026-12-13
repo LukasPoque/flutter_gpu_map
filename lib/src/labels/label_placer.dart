@@ -122,14 +122,15 @@ class LabelPlacer {
     for (final item in items) {
       // The same name again close by (a street crossing a tile edge, or
       // shown by two tiles) is noise.
-      final others = sameName[item.sprite.text];
+      final text = item.sprite.text;
+      final others = text.isEmpty ? null : sameName[text];
       if (others != null) {
         final reach = item.sprite.angle == null ? 90.0 : 220.0;
         if (others.any((o) => (o - item.center).distance < reach)) continue;
       }
       if (collides(item.boxes)) continue;
       insert(item.boxes);
-      (sameName[item.sprite.text] ??= []).add(item.center);
+      if (text.isNotEmpty) (sameName[text] ??= []).add(item.center);
       item.labels.shown[item.index] = 1;
     }
   }

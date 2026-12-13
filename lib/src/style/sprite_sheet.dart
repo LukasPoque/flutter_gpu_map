@@ -1,0 +1,168 @@
+import 'dart:convert';
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+
+/// Where one image sits in a sprite sheet.
+///
+/// Plain data, so the index of a sheet can be handed to a background
+/// isolate.
+@immutable
+class SpriteImage {
+  /// Creates the description of an image at ([x], [y]) in the sheet, of
+  /// [width] by [height] pixels.
+  const SpriteImage({
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+    this.pixelRatio = 1,
+  });
+
+  /// The position of the image in the sheet, in pixels.
+  final int x, y;
+
+  /// The size of the image in the sheet, in pixels.
+  final int width, height;
+
+  /// Sheet pixels per logical pixel: 2 for a `@2x` sheet.
+  final double pixelRatio;
+
+  /// The width the image is drawn at, in logical pixels.
+  double get displayWidth => width / pixelRatio;
+
+  /// The height the image is drawn at, in logical pixels.
+  double get displayHeight => height / pixelRatio;
+}
+
+/// A sprite sheet in the MapLibre / Mapbox format: one picture holding many
+/// small images (icons, road shields, fill patterns) and an index of where
+/// each one is.
+class SpriteSheet {
+  /// Creates a sheet from its decoded [image] and the index [images].
+  SpriteSheet(this.image, this.images);
+
+  /// Creates a sheet from the decoded [index] document (`sprite.json`) and
+  /// its [image].
+  factory SpriteSheet.fromJson(Map<String, Object?> index, ui.Image image) =>
+      SpriteSheet(image, parseSpriteIndex(index));
+
+  /// The picture.
+  final ui.Image image;
+
+  /// The images by name.
+  final Map<String, SpriteImage> images;
+
+  /// The width of the picture in pixels.
+  int get width => image.width;
+
+  /// The height of the picture in pixels.
+  int get height => image.height;
+
+  /// Downloads the sheet at [url]: the address of a sprite without its file
+  /// extension, as a style document's `sprite` gives it. With [highDpi] the
+  /// double-resolution sheet is tried first.
+  static Future<SpriteSheet> load(
+    String url, {
+    http.Client? httpClient,
+    Map<String, String> headers = const {},
+    bool highDpi = false,
+  }) async {
+    final client = httpClient ?? http.Client();
+    try {
+      Future<SpriteSheet?> attempt(String suffix) async {
+        final index = await client.get(
+          spriteUri(url, '$suffix.json'),
+          headers: headers,
+        );
+        if (index.statusCode != 200) return null;
+        final picture = await client.get(
+          spriteUri(url, '$suffix.png'),
+          headers: headers,
+        );
+        if (picture.statusCode != 200) return null;
+        final Object? json = jsonDecode(utf8.decode(index.bodyBytes));
+        if (json is! Map<String, Object?>) return null;
+        return SpriteSheet.fromJson(json, await _decode(picture.bodyBytes));
+      }
+
+      final sheet =
+          (highDpi ? await attempt('@2x') : null) ?? await attempt('');
+      if (sheet == null) {
+        throw http.ClientException(
+          'No sprite sheet at this address',
+          Uri.parse(url),
+        );
+      }
+      return sheet;
+    } finally {
+      if (httpClient == null) client.close();
+    }
+  }
+
+  static Future<ui.Image> _decode(Uint8List bytes) async {
+    final codec = await ui.instantiateImageCodec(bytes);
+    try {
+      return (await codec.getNextFrame()).image;
+    } finally {
+      codec.dispose();
+    }
+  }
+
+  /// Releases the picture.
+  void dispose() => image.dispose();
+}
+
+/// The address of the part of the sprite at [base] that ends in [suffix]
+/// (`.json`, `@2x.png`), keeping a query string such as an API key.
+Uri spriteUri(String base, String suffix) {
+  final query = base.indexOf('?');
+  return Uri.parse(
+    query < 0
+        ? '$base$suffix'
+        : '${base.substring(0, query)}$suffix${base.substring(query)}',
+  );
+}
+
+/// Reads the index document of a sprite sheet.
+Map<String, SpriteImage> parseSpriteIndex(Map<String, Object?> index) {
+  final images = <String, SpriteImage>{};
+  for (final entry in index.entries) {
+    final value = entry.value;
+    if (value is! Map) continue;
+    final x = value['x'], y = value['y'];
+    final width = value['width'], height = value['height'];
+    if (x is! num || y is! num || width is! num || height is! num) continue;
+    if (width <= 0 || height <= 0) continue;
+    images[entry.key] = SpriteImage(
+      x: x.toInt(),
+      y: y.toInt(),
+      width: width.toInt(),
+      height: height.toInt(),
+      pixelRatio: (value['pixelRatio'] as num?)?.toDouble() ?? 1,
+    );
+  }
+  return images;
+}
+
+/// Replaces every `{property}` in [template] by the value [lookup] gives for
+/// it. Returns null when a property is missing, so that an image name with a
+/// hole in it is never looked up.
+String? fillTemplate(String template, Object? Function(String key) lookup) {
+  if (!template.contains('{')) return template;
+  var missing = false;
+  final filled = template.replaceAllMapped(RegExp(r'\{([^}]+)\}'), (match) {
+    final value = lookup(match.group(1)!);
+    if (value == null) {
+      missing = true;
+      return '';
+    }
+    // Whole numbers arrive as doubles from some tiles.
+    if (value is double && value == value.roundToDouble()) {
+      return value.toInt().toString();
+    }
+    return '$value';
+  });
+  return missing ? null : filled;
+}

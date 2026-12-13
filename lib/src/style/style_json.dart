@@ -184,11 +184,18 @@ class _StyleReader {
         _warn('Layer "$id" is not drawn: $error.');
       }
     }
+    final sprite = switch (json['sprite']) {
+      final String url => url,
+      // Several sheets: the first one is used.
+      [{'url': final String url}, ...] => url,
+      _ => null,
+    };
     return MapStyle(
       name: '${json['name'] ?? 'style'}',
       source: source.source,
       background: background,
       layers: out,
+      sprite: sprite == null ? null : _resolve(sprite),
     );
   }
 
@@ -276,13 +283,10 @@ class _StyleReader {
     final maxZoom = (layer['maxzoom'] as num?)?.toDouble() ?? 24;
     final properties = {..._map(layer['layout']), ..._map(layer['paint'])};
 
-    if (type == 'fill' &&
-        properties['fill-pattern'] != null &&
-        properties['fill-color'] == null) {
-      throw _Unsupported('patterns are not supported');
-    }
-    if (type == 'symbol' && properties['text-field'] == null) {
-      throw _Unsupported('icons are not supported');
+    if (type == 'symbol' &&
+        properties['text-field'] == null &&
+        properties['icon-image'] == null) {
+      throw _Unsupported('it has neither text nor an icon');
     }
 
     // Which of the layer's values depend on the feature, and how.
@@ -356,7 +360,7 @@ class _StyleReader {
 
   /// The properties that shape each kind of layer.
   static const _relevant = <String, List<String>>{
-    'fill': ['fill-color', 'fill-opacity'],
+    'fill': ['fill-color', 'fill-opacity', 'fill-pattern'],
     'line': [
       'line-color',
       'line-width',
@@ -378,6 +382,11 @@ class _StyleReader {
       'text-max-width',
       'text-padding',
       'symbol-placement',
+      'text-rotation-alignment',
+      'icon-image',
+      'icon-size',
+      'icon-text-fit',
+      'icon-rotation-alignment',
     ],
   };
 
@@ -406,6 +415,7 @@ class _StyleReader {
           maxZoom: maxZoom,
           color: color('fill-color', black),
           opacity: number('fill-opacity', 1),
+          pattern: _imageName(values['fill-pattern']),
         );
       case 'line':
         final dash = _numbers(values['line-dasharray']);
@@ -502,7 +512,15 @@ class _StyleReader {
     final layer = _layerById(id);
     final layout = _map(layer['layout']);
     final properties = _textProperties(layout['text-field']);
-    if (properties.isEmpty) return null;
+    final icon = _imageName(values['icon-image']);
+    if (properties.isEmpty && icon == null) return null;
+    final alongLine =
+        values['symbol-placement'] == 'line' ||
+        values['symbol-placement'] == 'line-center';
+    // Road shields: placed along the road, but facing the reader.
+    final facesScreen = properties.isEmpty
+        ? values['icon-rotation-alignment'] == 'viewport'
+        : values['text-rotation-alignment'] == 'viewport';
     final fonts = [
       for (final font in _list(values['text-font']) ?? const <Object?>[])
         '$font'.toLowerCase(),
@@ -547,7 +565,47 @@ class _StyleReader {
       maxWidthEms: _zoomDouble(values['text-max-width'])?.at(12) ?? 10,
       padding: _zoomDouble(values['text-padding'])?.at(12) ?? 2,
       sortProperty: _propertyOf(sortKey),
+      iconImage: icon,
+      iconSize: _zoomDouble(values['icon-size']) ?? const ZoomDouble(1),
+      iconTextFit: switch (values['icon-text-fit']) {
+        null || 'none' => false,
+        _ => true,
+      },
+      upright: alongLine && facesScreen,
     );
+  }
+
+  /// The name of a sprite image as [value] gives it, with `{property}` for
+  /// the parts read from the feature; null when it cannot be told.
+  String? _imageName(Object? value) {
+    if (value is String) return value.isEmpty ? null : value;
+    if (value is Map) {
+      // A zoom function of names: the one for the closest zooms.
+      final stops = value['stops'];
+      if (stops is List && stops.isNotEmpty) {
+        final last = stops.last;
+        if (last is List && last.length == 2) return _imageName(last[1]);
+      }
+      return null;
+    }
+    if (value is! List || value.isEmpty) return null;
+    switch (value.first) {
+      case 'get' when value.length == 2 && value[1] is String:
+        return '{${value[1]}}';
+      case 'literal' || 'image' || 'to-string' || 'string'
+          when value.length >= 2:
+        return _imageName(value[1]);
+      case 'coalesce' when value.length >= 2:
+        return _imageName(value[1]);
+      case 'concat':
+        final parts = [for (final part in value.skip(1)) _imageName(part)];
+        if (parts.contains(null)) return null;
+        return parts.join();
+      case 'step' || 'interpolate' when value.length >= 3:
+        // The image for the closest zooms.
+        return _imageName(value.last);
+    }
+    return null;
   }
 
   /// The feature properties a `text-field` reads, in the order it prefers

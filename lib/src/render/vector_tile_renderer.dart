@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' show Color;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_scene/gpu.dart' as gpu;
 import 'package:flutter_scene/scene.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -16,6 +17,7 @@ import '../labels/label_set.dart';
 import '../layers/map_layer.dart';
 import '../layers/vector_tile_layer.dart';
 import '../style/map_style.dart';
+import '../style/sprite_sheet.dart';
 import '../style/style_layer.dart';
 import '../terrain/terrain_grid.dart';
 import '../terrain/terrain_provider.dart';
@@ -82,6 +84,9 @@ class _Slot {
 
   /// The labels [labelNode] currently draws.
   LabelSet? labels;
+
+  /// The sprite sheet bound to [flatMaterial].
+  Texture2D? sprites;
 }
 
 class _Templates {
@@ -136,6 +141,13 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   final _slots = <_SlotKey, _Slot>{};
   final _freeSlots = <_Slot>[];
 
+  // The style's sprite sheet: null while it is loading, when the style has
+  // none, and when it could not be loaded.
+  SpriteSheet? _sprites;
+  Texture2D? _spriteTexture;
+  String? _spriteUrl;
+  bool _spritesSettled = true;
+
   // The terrain the current meshes were laid on.
   TerrainProvider? _terrain;
   int _surfaceVersion = 0;
@@ -164,6 +176,47 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     _loadMaterials();
     _resolveSource();
   }
+
+  /// Loads the sprite sheet of the current style, if it names one. Tiles and
+  /// labels wait for it, so that patterns and icons are there from the start.
+  /// Called every frame; does nothing unless the style's sheet changed.
+  Future<void> _loadSprites() async {
+    final url = _style.sprite;
+    if (url == _spriteUrl) return;
+    _spriteUrl = url;
+    _sprites = null;
+    _spriteTexture = null;
+    _spritesSettled = url == null;
+    if (url == null) return;
+    try {
+      final sheet = await SpriteSheet.load(
+        url,
+        httpClient: layer.httpClient,
+        headers: _style.source.headers,
+        highDpi: _highDpi,
+      ).timeout(const Duration(seconds: 10));
+      if (!isAttached || _spriteUrl != url) return;
+      _sprites = sheet;
+      _spriteTexture = await Texture2D.fromImage(
+        sheet.image,
+        sampling: const TextureSampling(
+          mipmaps: false,
+          addressMode: gpu.SamplerAddressMode.clampToEdge,
+        ),
+      );
+    } on Exception catch (error) {
+      debugPrint('flutter_gpu_map: could not load the sprite sheet: $error');
+    } finally {
+      if (isAttached && _spriteUrl == url) {
+        _spritesSettled = true;
+        // Tiles styled before the sheet was known are built again.
+        _generation++;
+        host.requestFrame();
+      }
+    }
+  }
+
+  bool _highDpi = false;
 
   @override
   void didUpdateLayer(VectorTileLayer oldLayer) {
@@ -264,6 +317,8 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   void frame(MapFrame frame) {
     _frame++;
     _clock += frame.deltaSeconds;
+    _highDpi = frame.pixelRatio >= 1.5;
+    _loadSprites();
     final templates = _templates;
     final source = _source;
     if (source == null) {
@@ -276,6 +331,8 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       }
     }
     if (templates == null || source == null) return;
+    // Until the sprite sheet is there, or has failed.
+    if (!_spritesSettled) return;
 
     // Meshes are laid on the terrain when they are built: when the terrain
     // appears, goes or changes, build them again. The old ones stay as
@@ -368,6 +425,15 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       slot.flatMaterial
         ..depthLayer = depthLayer
         ..depthBias = depthBias;
+      final spriteTexture = _spriteTexture;
+      if (spriteTexture != null && !identical(slot.sprites, spriteTexture)) {
+        slot.sprites = spriteTexture;
+        slot.flatMaterial.parameters.setTexture(
+          'sprites',
+          spriteTexture.gpuTexture,
+          sampler: spriteTexture.sampledSampler,
+        );
+      }
       final flat = slot.flatMaterial.parameters;
       flat.setFloat('zoom_t', zoom - mesh.styleZoom);
       flat.setFloat('units_per_pixel', viewport.unitsPerPixel);
@@ -409,6 +475,8 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       }
       if (labels != null) {
         placed.add(PlacedTile(labels, origin.x, origin.z));
+        // Text along bending roads is laid along them again for this zoom.
+        labels.layout(viewport.unitsPerPixel, viewport.rightX, viewport.rightZ);
         slot.labelMaterial.parameters
           ..setFloat('units_per_pixel', viewport.unitsPerPixel)
           ..setFloat('camera_distance', viewport.distance)
@@ -565,6 +633,9 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
           style: _style,
           buildLabels: _hasLabels,
           terrain: terrain,
+          sprites: _sprites?.images,
+          spriteWidth: _sprites?.width ?? 0,
+          spriteHeight: _sprites?.height ?? 0,
         ),
       );
       if (!isAttached || _meshes[key] != mesh) return;
@@ -640,6 +711,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         style,
         mesh.styleZoom,
         pixelRatio: pixelRatio,
+        sprites: _sprites,
       );
       if (atlas == null || !isAttached) return;
       mesh.labels = LabelSet(atlas);

@@ -219,12 +219,45 @@ GpuMap(layers: [VectorTileLayer(style: style)])
   `interpolate` / `step` expressions over the zoom;
 * values that depend on the feature through `match`, `case` or a categorical
   property function: the layer is drawn once per case;
-* building heights and colors read from feature properties.
+* building heights and colors read from feature properties;
+* the style's sprite sheet: icons of points of interest, road shields,
+  one-way arrows and fill patterns.
 
-Not read yet, and reported to `onWarning`: icons and patterns (sprites),
-`raster`, `hillshade`, `circle` and `heatmap` layers, a second vector
-source, and expressions that compute with feature properties. Text is drawn
-with Flutter's fonts, not with the style's glyphs.
+Not read yet, and reported to `onWarning`: `raster`, `hillshade`, `circle`
+and `heatmap` layers, a second vector source, and expressions that compute
+with feature properties. Text is drawn with Flutter's fonts, not with the
+style's glyphs.
+
+### Icons and patterns
+
+A style of your own gets icons and patterns the same way: name a sprite
+sheet in the MapLibre format (`sprite.json` and `sprite.png`, with `@2x`
+variants) and refer to its images.
+
+```dart
+const MapStyle(
+  source: VectorTileSource.tileJson('https://tiles.openfreemap.org/planet'),
+  sprite: 'https://tiles.openfreemap.org/sprites/ofm_f384/ofm',
+  layers: [
+    FillStyle(id: 'wetland', sourceLayer: 'landcover', pattern: 'wetland_bg_11'),
+    SymbolStyle(
+      id: 'poi',
+      sourceLayer: 'poi',
+      textProperties: ['name'],
+      iconImage: '{class}_11', // the feature's class picks the icon
+    ),
+    SymbolStyle(
+      id: 'shields',
+      sourceLayer: 'transportation_name',
+      textProperties: ['ref'],
+      iconImage: 'road_{ref_length}',
+      iconTextFit: true, // the icon wraps the text
+      placement: SymbolPlacement.line,
+      upright: true, // along the road, facing the reader
+    ),
+  ],
+)
+```
 
 ### Image maps: OpenStreetMap, topo, cycling
 
@@ -468,10 +501,9 @@ it yourself.
   do not follow it. Labels along streets lie level rather than on the slope.
   Where layers of very different tile sizes meet, hairline gaps can show the
   background color.
-* **Labels:** text only, laid out by Flutter's text engine. No icons, no
-  curved text along bends (street names follow the straightest part of a
-  road), and no Mapbox glyph or sprite sheets.
-* **Style JSON** is read in part: no icons, patterns or raster layers. See
+* **Labels:** laid out by Flutter's text engine, with the fonts of the
+  platform; a style's glyphs are not used.
+* **Style JSON** is read in part: no raster, circle or heatmap layers. See
   [MapLibre styles](#maplibre-styles).
 * **No offline cache.** Tiles are kept in memory only; pass your own
   `httpClient` to a layer to add caching.

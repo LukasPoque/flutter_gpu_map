@@ -6,6 +6,7 @@ import '../geo/web_mercator.dart';
 import '../mvt/vector_tile.dart';
 import '../style/css_color.dart';
 import '../style/map_style.dart';
+import '../style/sprite_sheet.dart';
 import '../style/style_layer.dart';
 import '../terrain/terrain_grid.dart';
 import 'buffers.dart';
@@ -27,6 +28,9 @@ class TileBuildJob {
     this.buildExtrusions = true,
     this.buildLabels = true,
     this.terrain,
+    this.sprites,
+    this.spriteWidth = 0,
+    this.spriteHeight = 0,
   });
 
   /// The decompressed vector tile.
@@ -51,7 +55,26 @@ class TileBuildJob {
   /// The terrain surface over [tile] to lay the geometry on, or null on a
   /// flat map.
   final TerrainGrid? terrain;
+
+  /// The images of the style's sprite sheet by name, for fill patterns and
+  /// for the size of icons. Null when the style has no sprite sheet.
+  final Map<String, SpriteImage>? sprites;
+
+  /// The size of the sprite sheet in pixels.
+  final int spriteWidth, spriteHeight;
 }
+
+/// How a polygon is tiled with a pattern: the size of one repeat in scene
+/// units and the pattern's rectangle in the sprite sheet, in texture
+/// coordinates.
+typedef _Pattern = ({
+  double sizeX,
+  double sizeZ,
+  double u,
+  double v,
+  double du,
+  double dv,
+});
 
 double _srgbToLinear(double c) =>
     c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
@@ -233,11 +256,34 @@ class _TileBuilder {
 
   void _buildFill(FillStyle layer, MvtLayer source) {
     final color = layer.color.at(zoom);
-    final alpha = color.a * layer.opacity.at(zoom).clamp(0.0, 1.0);
+    final opacity = layer.opacity.at(zoom).clamp(0.0, 1.0);
+    var alpha = color.a * opacity;
+    var r = _srgbToLinear(color.r);
+    var g = _srgbToLinear(color.g);
+    var b = _srgbToLinear(color.b);
+    _Pattern? pattern;
+    final patternName = layer.pattern;
+    if (patternName != null) {
+      // Nothing is drawn until the pattern's image is there.
+      final image = job.sprites?[patternName];
+      if (image == null || job.spriteWidth <= 0 || job.spriteHeight <= 0) {
+        return;
+      }
+      final unitsPerPixel = WebMercator.unitsPerPixel(zoom);
+      // Half a pixel inside its rectangle, so that neighbors in the sheet
+      // do not bleed in.
+      pattern = (
+        sizeX: image.displayWidth * unitsPerPixel,
+        sizeZ: image.displayHeight * unitsPerPixel,
+        u: (image.x + 0.5) / job.spriteWidth,
+        v: (image.y + 0.5) / job.spriteHeight,
+        du: (image.width - 1) / job.spriteWidth,
+        dv: (image.height - 1) / job.spriteHeight,
+      );
+      alpha = opacity;
+      r = g = b = 1;
+    }
     if (alpha <= 0) return;
-    final r = _srgbToLinear(color.r);
-    final g = _srgbToLinear(color.g);
-    final b = _srgbToLinear(color.b);
     final filter = layer.filter;
     for (final feature in source.features) {
       if (feature.type != GeometryType.polygon) continue;
@@ -245,9 +291,34 @@ class _TileBuilder {
       final rings = feature.decodeGeometry();
       for (final polygon in classifyRings(rings)) {
         if (!_touchesTile(polygon.first, source.extent, 0)) continue;
-        _addPolygon(polygon, source.extent, r, g, b, alpha);
+        _addPolygon(polygon, source.extent, r, g, b, alpha, pattern);
       }
     }
+  }
+
+  /// Appends one vertex of a fill. A patterned fill marks itself with a 2
+  /// where strokes carry their side, and carries the pattern's repeat size
+  /// and sheet rectangle where strokes carry their direction and dashes.
+  void _fillVertex(
+    double x,
+    double y,
+    double z,
+    double r,
+    double g,
+    double b,
+    double a,
+    _Pattern? pattern,
+  ) {
+    positions.add3(x, y, z);
+    if (pattern == null) {
+      extrusions.add3(0, 0, 0);
+      lineInfo.add4(0, 0, 0, 0);
+    } else {
+      extrusions.add3(pattern.sizeX, 2, pattern.sizeZ);
+      lineInfo.add4(pattern.u, pattern.v, pattern.du, pattern.dv);
+    }
+    widths.add2(0, 0);
+    colors.add4(r, g, b, a);
   }
 
   void _addPolygon(
@@ -257,6 +328,7 @@ class _TileBuilder {
     double g,
     double b,
     double a,
+    _Pattern? pattern,
   ) {
     var total = 0;
     for (final ring in polygon) {
@@ -292,12 +364,8 @@ class _TileBuilder {
             final base = positions.length ~/ 3;
             for (var k = 0; k < piece.length; k += 2) {
               final x = piece[k], z = piece[k + 1];
-              positions.add3(x, draper.heightAt(x, z), z);
+              _fillVertex(x, draper.heightAt(x, z), z, r, g, b, a, pattern);
               slopes.add2(0, 0);
-              extrusions.add3(0, 0, 0);
-              widths.add2(0, 0);
-              lineInfo.add4(0, 0, 0, 0);
-              colors.add4(r, g, b, a);
             }
             for (var k = 2; k < piece.length ~/ 2; k++) {
               indices.addTriangle(base, base + k - 1, base + k);
@@ -309,11 +377,7 @@ class _TileBuilder {
     }
     final base = positions.length ~/ 3;
     for (var i = 0; i < flat.length; i += 2) {
-      positions.add3(flat[i], level, flat[i + 1]);
-      extrusions.add3(0, 0, 0);
-      widths.add2(0, 0);
-      lineInfo.add4(0, 0, 0, 0);
-      colors.add4(r, g, b, a);
+      _fillVertex(flat[i], level, flat[i + 1], r, g, b, a, pattern);
     }
     for (var i = 0; i + 2 < triangles.length; i += 3) {
       indices.addTriangle(
@@ -598,7 +662,12 @@ class _TileBuilder {
     for (final feature in source.features) {
       if (filter != null && !filter.matches(feature)) continue;
       final text = _labelText(layer, feature);
-      if (text == null) continue;
+      final iconName = layer.iconImage;
+      final icon = iconName == null
+          ? null
+          : fillTemplate(iconName, (key) => feature[key]);
+      if (text == null && icon == null) continue;
+      final label = text ?? '';
       var sort = 0.0;
       if (sortKey != null) {
         sort = _number(feature[sortKey]) ?? 1e6;
@@ -616,7 +685,8 @@ class _TileBuilder {
               if (x < 0 || y < 0 || x >= extent || y >= extent) continue;
               labels.add(
                 LabelCandidate(
-                  text: text,
+                  text: label,
+                  icon: icon,
                   x: (x - half) * scale,
                   y: groundAt((x - half) * scale, (half - y) * scale),
                   z: (half - y) * scale,
@@ -636,7 +706,8 @@ class _TileBuilder {
           }
           labels.add(
             LabelCandidate(
-              text: text,
+              text: label,
+              icon: icon,
               x: (c.$1 - half) * scale,
               y: groundAt((c.$1 - half) * scale, (half - c.$2) * scale),
               z: (half - c.$2) * scale,
@@ -651,17 +722,80 @@ class _TileBuilder {
       if (feature.type != GeometryType.lineString) continue;
       // A rough width, enough to decide whether the label fits; the real
       // glyph metrics are only known on the UI isolate.
-      final estimatedWidth = text.length * size * 0.58 * unitsPerPixel;
+      final iconWidth = icon == null
+          ? 0.0
+          : (job.sprites?[icon]?.displayWidth ?? 16) * layer.iconSize.at(zoom);
+      final estimatedWidth =
+          math.max(label.length * size * 0.58, iconWidth) * unitsPerPixel;
       for (final path in feature.decodeGeometry()) {
-        _placeAlongLine(
-          _toScene(path, extent),
-          text,
-          estimatedWidth,
-          styleIndex,
-          rank,
-          unitsPerPixel,
-        );
+        if (layer.upright) {
+          _placeUpright(
+            _toScene(path, extent),
+            label,
+            icon,
+            styleIndex,
+            rank,
+            unitsPerPixel,
+          );
+        } else {
+          _placeAlongLine(
+            _toScene(path, extent),
+            label,
+            icon,
+            estimatedWidth,
+            styleIndex,
+            rank,
+            unitsPerPixel,
+          );
+        }
       }
+    }
+  }
+
+  /// Places labels that face the screen (road shields) along [line], about
+  /// every 300 logical pixels.
+  void _placeUpright(
+    Float64List line,
+    String text,
+    String? icon,
+    int styleIndex,
+    double rank,
+    double unitsPerPixel,
+  ) {
+    final n = line.length ~/ 2;
+    if (n < 2) return;
+    final cumulative = Float64List(n);
+    for (var i = 1; i < n; i++) {
+      final dx = line[i * 2] - line[i * 2 - 2];
+      final dz = line[i * 2 + 1] - line[i * 2 - 1];
+      cumulative[i] = cumulative[i - 1] + math.sqrt(dx * dx + dz * dz);
+    }
+    final total = cumulative[n - 1];
+    final spacing = 300 * unitsPerPixel;
+    // A stub of road is not worth a shield.
+    if (total < spacing * 0.25) return;
+    final count = math.max(1, (total / spacing).round());
+    final halfTile = tileSize / 2;
+    for (var k = 0; k < count; k++) {
+      final at = _pointAt(line, cumulative, total * (k + 0.5) / count);
+      // Anchors in the buffer belong to the neighboring tile.
+      if (at.$1 < -halfTile ||
+          at.$2 <= -halfTile ||
+          at.$1 >= halfTile ||
+          at.$2 > halfTile) {
+        continue;
+      }
+      labels.add(
+        LabelCandidate(
+          text: text,
+          icon: icon,
+          x: at.$1,
+          y: groundAt(at.$1, at.$2),
+          z: at.$2,
+          styleIndex: styleIndex,
+          rank: rank,
+        ),
+      );
     }
   }
 
@@ -685,6 +819,7 @@ class _TileBuilder {
   void _placeAlongLine(
     Float64List line,
     String text,
+    String? icon,
     double labelWidth,
     int styleIndex,
     double rank,
@@ -731,51 +866,81 @@ class _TileBuilder {
         continue;
       }
 
-      // The label is drawn straight, so the line must be close to straight
-      // under it: compare the chord with every segment in the span.
+      // The text bends with the line, but not around corners: the stretch
+      // under it must not fold back, and no single bend may be sharp.
       final start = _pointAt(line, cumulative, from);
       final end = _pointAt(line, cumulative, to);
       final cdx = end.$1 - start.$1, cdz = end.$2 - start.$2;
       final chord = math.sqrt(cdx * cdx + cdz * cdz);
-      if (chord < labelWidth * 0.94) continue;
+      if (chord < labelWidth * 0.7) continue;
       final angle = math.atan2(cdz, cdx);
-      var straight = true;
+      var readable = true;
+      double? previous;
       for (var i = 1; i < n; i++) {
         if (cumulative[i] < from || cumulative[i - 1] > to) continue;
         final sdx = line[i * 2] - line[i * 2 - 2];
         final sdz = line[i * 2 + 1] - line[i * 2 - 1];
-        var delta = math.atan2(sdz, sdx) - angle;
-        while (delta > math.pi) {
-          delta -= 2 * math.pi;
-        }
-        while (delta < -math.pi) {
-          delta += 2 * math.pi;
-        }
-        if (delta.abs() > 0.38) {
-          straight = false;
+        final direction = math.atan2(sdz, sdx);
+        if (_turn(direction - angle).abs() > 0.9 ||
+            (previous != null && _turn(direction - previous).abs() > 0.55)) {
+          readable = false;
           break;
         }
+        previous = direction;
       }
-      if (!straight) continue;
+      if (!readable) continue;
+
+      // The stretch of line the label may use, with room to spare for the
+      // zooms at which the text is longer on the ground.
+      final pathFrom = math.max(0.0, from - labelWidth * 0.3);
+      final pathTo = math.min(total, to + labelWidth * 0.3);
+      final first = _pointAt(line, cumulative, pathFrom);
+      final last = _pointAt(line, cumulative, pathTo);
+      final path = <double>[first.$1, first.$2];
+      for (var i = 0; i < n; i++) {
+        if (cumulative[i] > pathFrom && cumulative[i] < pathTo) {
+          path
+            ..add(line[i * 2])
+            ..add(line[i * 2 + 1]);
+        }
+      }
+      path
+        ..add(last.$1)
+        ..add(last.$2);
 
       labels.add(
         LabelCandidate(
           text: text,
-          x: (start.$1 + end.$1) / 2,
+          icon: icon,
+          x: ax,
           // The label lies level: high enough to clear the ground under its
           // whole length.
           y: math.max(
-            groundAt((start.$1 + end.$1) / 2, (start.$2 + end.$2) / 2),
+            groundAt(ax, az),
             math.max(groundAt(start.$1, start.$2), groundAt(end.$1, end.$2)),
           ),
-          z: (start.$2 + end.$2) / 2,
+          z: az,
           styleIndex: styleIndex,
           rank: rank,
           angle: angle,
-          lineLength: chord,
+          lineLength: pathTo - pathFrom,
+          path: Float64List.fromList(path),
+          pathAnchor: at - pathFrom,
         ),
       );
     }
+  }
+
+  /// An angle difference brought into -pi..pi.
+  static double _turn(double delta) {
+    var d = delta;
+    while (d > math.pi) {
+      d -= 2 * math.pi;
+    }
+    while (d < -math.pi) {
+      d += 2 * math.pi;
+    }
+    return d;
   }
 
   (double, double) _pointAt(

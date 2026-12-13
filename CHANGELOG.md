@@ -1,5 +1,13 @@
 ## Unreleased
 
+* Sprites: `MapStyle.sprite` names a MapLibre sprite sheet.
+  `SymbolStyle.iconImage` draws icons with or instead of text (points of
+  interest, one-way arrows), `iconTextFit` wraps them around the text and
+  `upright` keeps labels along a line facing the reader (road shields);
+  `FillStyle.pattern` tiles polygons with an image. `MapStyleJson` reads
+  all of these.
+* Street names bend with their roads, letter by letter, and turn around
+  rather than read upside down.
 * Terrain: `GpuMap.terrain` (`MapTerrain`, `ElevationSource`,
   `ElevationSources.terrarium`) gives the ground real heights from elevation
   tiles in Terrarium or Mapbox Terrain-RGB encoding. Vector and raster

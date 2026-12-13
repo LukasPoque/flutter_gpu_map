@@ -109,10 +109,24 @@ class LabelCandidate {
     this.y = 0,
     this.angle,
     this.lineLength = 0,
+    this.icon,
+    this.path,
+    this.pathAnchor = 0,
   });
 
-  /// The text to draw.
+  /// The text to draw; empty for a label that is only an icon.
   final String text;
+
+  /// The name of the sprite image to draw with the label, if any.
+  final String? icon;
+
+  /// For a label along a line: the stretch of line the label may follow,
+  /// as interleaved `x, z` in tile-local scene coordinates, so that the text
+  /// can bend with the line.
+  final Float64List? path;
+
+  /// How far along [path] the anchor is, in scene units.
+  final double pathAnchor;
 
   /// The anchor in tile-local scene coordinates.
   final double x;

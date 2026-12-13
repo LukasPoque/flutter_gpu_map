@@ -29,6 +29,7 @@ export 'src/style/filter.dart';
 export 'src/style/map_style.dart';
 export 'src/style/map_styles.dart';
 export 'src/style/map_theme.dart';
+export 'src/style/sprite_sheet.dart' show SpriteImage, SpriteSheet;
 export 'src/style/style_json.dart';
 export 'src/style/style_layer.dart';
 export 'src/style/zoom_value.dart';

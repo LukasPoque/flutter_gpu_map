@@ -32,6 +32,7 @@ class MapStyle {
     required this.layers,
     this.background = const Color(0xFFF2EFE9),
     this.name = 'custom',
+    this.sprite,
   });
 
   /// A short name, used in debug output.
@@ -46,16 +47,23 @@ class MapStyle {
   /// The layers, in drawing order (later layers draw on top).
   final List<StyleLayer> layers;
 
+  /// The address of the style's sprite sheet, without file extension: the
+  /// icons, road shields and fill patterns its layers name. Null when the
+  /// style uses none.
+  final String? sprite;
+
   /// A copy of this style with some fields replaced.
   MapStyle copyWith({
     String? name,
     VectorTileSource? source,
     Color? background,
     List<StyleLayer>? layers,
+    String? sprite,
   }) => MapStyle(
     name: name ?? this.name,
     source: source ?? this.source,
     background: background ?? this.background,
     layers: layers ?? this.layers,
+    sprite: sprite ?? this.sprite,
   );
 }
