@@ -422,7 +422,8 @@ GpuMap(
 `maximumScreenSpaceError` trades detail for speed, `heightOffset` lifts or
 lowers a tileset that does not sit on the map's ground (the map is flat, at
 ellipsoid height 0), `headers` carries API keys, and `onLoaded` tells you where
-the tileset is.
+the tileset is. Keys and session tokens in the tileset's address are passed
+on to every tile and never printed in error messages.
 
 What is read of 3D Tiles 1.0 and 1.1:
 
@@ -430,7 +431,7 @@ What is read of 3D Tiles 1.0 and 1.1:
 | --- | --- |
 | Tile trees | explicit, nested tilesets, and implicit quadtrees and octrees with `.subtree` files |
 | Content | `.b3dm`, `.i3dm` (instanced models), `.pnts` (point clouds), `.cmpt`, `.glb`, `.gltf`; several contents per tile |
-| glTF | Draco and meshopt compression, KTX2 / Basis textures, WebP, quantized meshes, `CESIUM_RTC` |
+| glTF | Draco and meshopt compression, KTX2 / Basis textures, WebP, quantized meshes, unlit materials, `CESIUM_RTC`, models placed in Earth coordinates (kept exact to the millimeter) |
 | Bounding volumes | box, region, sphere; viewer request volumes |
 | Refinement | `ADD` and `REPLACE`, by screen space error |
 
@@ -441,30 +442,66 @@ one from its asset depot:
 const Tiles3DLayer.ion(assetId: 96188, accessToken: '...')
 ```
 
-**Several tilesets, one replacing the other.** Layers are ordered: give the
-detailed tileset `replaceBelow` and put it after the coarse one. Where it
-stands, the 3D Tiles layers before it are cut away, so a drone capture of
-one house replaces that house in a city model:
+**Google's Photorealistic 3D Tiles.** `Tiles3DLayer.google` shows Google's
+textured 3D model of the Earth, with a Google Maps Platform key that has the
+[Map Tiles API](https://developers.google.com/maps/documentation/tile/3d-tiles)
+enabled:
 
 ```dart
 GpuMap(
-  layers: [
-    const VectorTileLayer(),
-    const Tiles3DLayer(url: 'https://example.com/city/tileset.json'),
-    const Tiles3DLayer.ion(
-      assetId: 123456,
-      accessToken: '...',
-      replaceBelow: true,
-      // The outline of the house; left out, the ground under the
-      // tileset's bounding volume is cleared.
-      footprint: [LatLng(52.5201, 13.4049), LatLng(52.5201, 13.4053), ...],
-    ),
+  maxPitch: 75,
+  layers: const [Tiles3DLayer.google(apiKey: '...')],
+)
+```
+
+It is the ground of the map (`isGround`): the camera stands on the model and
+turns around the point of it in the middle of the view, on a plain as on a
+mountain, and gestures and `screenToLatLng` work on its surface. The model is
+made for a globe; the map is flat. Tiles up to a few kilometers across are
+put on the map as they are, larger ones are re-projected corner by corner, so
+the model fits the map from street level out to the whole world. The height
+of the ground is looked up straight under the middle of the view, so the
+camera finds it also when it starts inside a mountain. The credit line names
+Google and the data providers in view, as Google's terms ask. Sessions that
+run out after some hours are renewed.
+
+**Several tilesets, a later one replacing the earlier ones.** Layers are
+ordered. Where a 3D Tiles layer has models, the 3D Tiles layers before it
+give way: a survey of one house replaces that house in the model of the city
+or of the world under it, instead of the two showing through each other.
+
+```dart
+GpuMap(
+  layers: const [
+    Tiles3DLayer.google(apiKey: '...'),
+    // A drone capture of a building, uploaded to Cesium ion.
+    Tiles3DLayer.ion(assetId: 123456, accessToken: '...'),
   ],
 )
 ```
 
-A photorealistic base such as Google's 3D Tiles goes in as the coarse layer:
-`Tiles3DLayer(url: 'https://tile.googleapis.com/v1/3dtiles/root.json?key=...')`.
+The lower layers are not cut open but pressed down: inside the outline of
+the upper tileset, whatever of them would stick out of its models is lowered
+to just under them. So an older, taller version of a building disappears, a
+pit that the survey dug shows as a pit, and nowhere is there a hole to look
+into, also not from the side where the two do not meet at the same height.
+What already lies lower stays as it is, and shows through holes in the
+survey.
+
+The outline and the heights are read from the upper tileset's coarsest
+tiles as soon as they are loaded; nothing changes before that. Gaps of a
+cell or two in the outline are closed, and it is drawn in a little so the
+layers below still reach under the frayed rim of the upper one. To tune it:
+
+| | |
+| --- | --- |
+| `footprint` | the outline, as a list of `LatLng`, instead of the automatic one |
+| `footprintInset` | meters to draw the automatic outline in (negative: let it out) |
+| `replaceBelow: false` | change nothing below: for tilesets that add to what is under them, like trees |
+| `heightOffset` | meters to raise or lower a tileset whose heights do not match the one below |
+
+Point clouds and instanced models never press anything down: they stand on
+the ground.
 
 **Models without a place on the globe.** `origin`, `originHeight`, `heading`
 and `scale` put a tileset that is in its own coordinates (x east, y north,
@@ -563,12 +600,18 @@ it yourself.
 * **Android, iOS, Linux and Windows are untested.** Only the web and macOS
   builds have been run so far.
 * **3D Tiles:** no metadata (properties of features cannot be read or
-  styled), no Draco-compressed point clouds, and bounding volumes are
-  handled as spheres. A layer that replaces the ones below cuts them in
-  steps of about a quarter of a meter, not exactly along its outline.
-  Tested with the sample tilesets of the 3D Tiles repository; Cesium ion
-  and Google's photorealistic tiles have not been run against the live
-  services.
+  styled) and no Draco-compressed point clouds. A layer that replaces the
+  ones below works from above only, on a grid (a 256th of its width) read
+  from its coarsest tiles: the layers below are lowered in steps of about a
+  quarter of a meter along its outline, and by up to 3 m more than needed
+  where its coarse and fine tiles differ. Their shading is not redone, and
+  vector buildings and terrain are left as they are. Tested with the sample
+  tilesets of the 3D Tiles repository, Google's Photorealistic 3D Tiles and
+  photogrammetry hosted on Cesium ion.
+* **Google's 3D Tiles** are the ground only for the camera: vector and
+  raster layers, labels and terrain do not lie on them, so show them
+  without a vector or raster map underneath. Far from the equator and
+  zoomed far out the model shows the stretch of the map projection.
 * **Contour lines** carry no height labels yet. Terrain, hillshade and
   contours each download their own copy of the elevation tiles.
 * **Terrain:** off by default. 3D Tiles are placed by ellipsoid height and

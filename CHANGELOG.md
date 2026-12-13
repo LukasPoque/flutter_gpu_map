@@ -1,5 +1,33 @@
 ## Unreleased
 
+* `Tiles3DLayer.google`: Google's Photorealistic 3D Tiles, from street level
+  to the whole Earth. Tiles too large for a flat map are re-projected corner
+  by corner; keys and sessions are passed on to every request, renewed when
+  they run out, and kept out of error messages; the credit line follows the
+  data in view.
+* `Tiles3DLayer.isGround` makes a tileset the ground of the map: the camera,
+  gestures and `screenToLatLng` follow its surface. Custom layers can do the
+  same through `MapLayerRenderer.surface` (`MapGroundSurface`).
+* A 3D Tiles layer now replaces the 3D Tiles layers before it by default
+  (`replaceBelow` is true). Its outline is the ground its own models cover
+  instead of its bounding volume, with holes left open, and the layers
+  below are pressed down under its models rather than cut away, so there is
+  no hole to look into where the two meet at different heights.
+  `footprintInset` tunes the outline, `footprint` still overrides it.
+  **Breaking:** pass `replaceBelow: false` for a tileset that should leave
+  the ones below alone.
+* 3D Tiles models that state their place on the globe in a glTF node are
+  placed in full precision (they were off by up to half a meter). Tiles are
+  stretched towards north and east the way Web Mercator stretches the
+  ellipsoid (they stood up to 0.7 % apart: hairline gaps between the tiles
+  of a survey). Tiles load coarse to fine with fewer in-between levels
+  downloaded.
+* `MapCutout.holes`: places inside a cutout that are left as they are.
+  `MapCutout.floor` (`MapCutoutFloor`): how low the layers below have to
+  lie; without it they are cut away as before.
+* `MapLayerHost.hasCuttableBelow` and `MapLayerRenderer.honorsCutouts` let a
+  layer skip working out cutouts that no layer would use.
+
 * Sprites: `MapStyle.sprite` names a MapLibre sprite sheet.
   `SymbolStyle.iconImage` draws icons with or instead of text (points of
   interest, one-way arrows), `iconTextFit` wraps them around the text and
