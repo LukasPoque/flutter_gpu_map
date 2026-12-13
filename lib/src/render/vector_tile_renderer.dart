@@ -712,6 +712,12 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         mesh.styleZoom,
         pixelRatio: pixelRatio,
         sprites: _sprites,
+        // A tile shown past its own zoom covers many screens: it needs
+        // more labels to fill each of them.
+        maxLabels: (72 << (2 * (mesh.styleZoom - mesh.id.z).clamp(0, 2))).clamp(
+          72,
+          640,
+        ),
       );
       if (atlas == null || !isAttached) return;
       mesh.labels = LabelSet(atlas);

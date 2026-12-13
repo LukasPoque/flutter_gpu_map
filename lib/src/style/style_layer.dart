@@ -204,6 +204,7 @@ class SymbolStyle extends StyleLayer {
     this.iconImage,
     this.iconSize = const ZoomDouble(1),
     this.iconTextFit = false,
+    this.textOverIcon = false,
     this.upright = false,
   });
 
@@ -224,6 +225,10 @@ class SymbolStyle extends StyleLayer {
   /// Stretches the icon behind the text instead of putting it above: a
   /// road shield around its number.
   final bool iconTextFit;
+
+  /// Draws the text on the middle of the icon instead of under it, at the
+  /// icon's own size: a shield image made for its number.
+  final bool textOverIcon;
 
   /// With [SymbolPlacement.line]: places the labels along the line but lets
   /// them face the screen instead of following the line, like road shields.

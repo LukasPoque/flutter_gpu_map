@@ -273,7 +273,17 @@ void main() {
           iconTextFit: true,
           haloWidth: 0,
         );
-        final style = MapStyle(source: source, layers: [poi, shield]);
+        // An image made for its text: the text lies on its middle.
+        const badge = SymbolStyle(
+          id: 'badge',
+          sourceLayer: 'roads',
+          textProperties: ['ref'],
+          iconImage: 'blue',
+          textOverIcon: true,
+          size: ZoomDouble(10),
+          haloWidth: 0,
+        );
+        final style = MapStyle(source: source, layers: [poi, shield, badge]);
         LabelCandidate candidate(String text, String? icon, int layer) =>
             LabelCandidate(
               text: text,
@@ -290,6 +300,7 @@ void main() {
             candidate('No icon here', 'missing', 0),
             candidate('', 'missing', 0),
             candidate('A 100', 'red', 1),
+            candidate('B 2', 'blue', 2),
           ],
           style,
           14,
@@ -298,7 +309,14 @@ void main() {
         );
         expect(atlas, isNotNull);
         // The label with neither text nor a known icon is left out.
-        expect(atlas!.sprites, hasLength(4));
+        expect(atlas!.sprites, hasLength(5));
+        // The badge keeps the size of its 32 pixel image and is anchored at
+        // its middle.
+        final onIcon = atlas.sprites.firstWhere((s) => s.text == 'B 2');
+        expect(onIcon.width, 34);
+        expect(onIcon.height, 34);
+        expect(onIcon.anchorX, 17);
+        expect(onIcon.anchorY, 17);
         final withText = atlas.sprites.firstWhere((s) => s.text == 'Bakery');
         final iconOnly = atlas.sprites.firstWhere((s) => s.text.isEmpty);
         final textOnly = atlas.sprites.firstWhere(

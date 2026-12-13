@@ -443,6 +443,26 @@ void _arrange(_Laid entry, double size, double iconScale) {
     return;
   }
 
+  if (layer.textOverIcon) {
+    // The text on the middle of the icon, both at their own size.
+    final width = math.max(iconWidth, textWidth) + 2;
+    final height = math.max(iconHeight, textHeight) + 2;
+    entry
+      ..cellWidth = width
+      ..cellHeight = height
+      ..iconRect = ui.Rect.fromLTWH(
+        (width - iconWidth) / 2,
+        (height - iconHeight) / 2,
+        iconWidth,
+        iconHeight,
+      )
+      ..textX = (width - textWidth) / 2
+      ..textY = (height - textHeight) / 2
+      ..anchorX = width / 2
+      ..anchorY = height / 2;
+    return;
+  }
+
   // An icon on its place with the name under it.
   final width = math.max(iconWidth, textWidth + 2 * margin);
   entry

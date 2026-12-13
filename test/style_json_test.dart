@@ -837,6 +837,10 @@ void main() {
       expect(shield.placement, SymbolPlacement.line);
       expect(shield.upright, isTrue);
 
+      // Without an anchor the text lies on the icon; POI styles hang it
+      // below with a "top" anchor.
+      expect(poi.textOverIcon, isTrue);
+
       final oneway = symbols.singleWhere((s) => s.id == 'oneway');
       expect(oneway.textProperties, isEmpty);
       expect(oneway.iconImage, 'arrow');
@@ -845,6 +849,52 @@ void main() {
       // A match on the icon gives one variant per icon.
       final byClass = symbols.where((s) => s.id.startsWith('by class'));
       expect(byClass.map((s) => s.iconImage).toSet(), {'railway', 'bus'});
+    });
+
+    test('choices that change with the zoom use the closest zooms', () {
+      final style = MapStyleJson.parse(
+        document([
+          layer(
+            'shield',
+            'symbol',
+            layout: {
+              'text-field': '{ref}',
+              'icon-image': 'road_{ref_length}',
+              'symbol-placement': [
+                'step',
+                ['zoom'],
+                'point',
+                11,
+                'line',
+              ],
+              'text-rotation-alignment': 'viewport',
+            },
+          ),
+          layer(
+            'poi',
+            'symbol',
+            layout: {
+              'text-field': '{name}',
+              'icon-image': 'dot',
+              'text-anchor': 'top',
+              'text-transform': {
+                'stops': [
+                  [0, 'none'],
+                  [12, 'uppercase'],
+                ],
+              },
+            },
+          ),
+        ]),
+      );
+      final shield = style.layers[0] as SymbolStyle;
+      expect(shield.placement, SymbolPlacement.line);
+      expect(shield.upright, isTrue);
+      expect(shield.textOverIcon, isTrue);
+      final poi = style.layers[1] as SymbolStyle;
+      expect(poi.textOverIcon, isFalse);
+      expect(poi.uppercase, isTrue);
+      expect(poi.placement, SymbolPlacement.point);
     });
 
     test('a symbol layer with neither text nor icon is dropped', () {

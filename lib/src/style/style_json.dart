@@ -387,6 +387,7 @@ class _StyleReader {
       'icon-size',
       'icon-text-fit',
       'icon-rotation-alignment',
+      'text-anchor',
     ],
   };
 
@@ -431,12 +432,12 @@ class _StyleReader {
           gapWidth: values['line-gap-width'] == null
               ? null
               : _zoomDouble(values['line-gap-width']),
-          cap: switch (values['line-cap']) {
+          cap: switch (_choice(values['line-cap'])) {
             'round' => LineCap.round,
             'square' => LineCap.square,
             _ => LineCap.butt,
           },
-          join: switch (values['line-join']) {
+          join: switch (_choice(values['line-join'])) {
             'round' => LineJoin.round,
             'bevel' => LineJoin.bevel,
             _ => LineJoin.miter,
@@ -514,13 +515,12 @@ class _StyleReader {
     final properties = _textProperties(layout['text-field']);
     final icon = _imageName(values['icon-image']);
     if (properties.isEmpty && icon == null) return null;
-    final alongLine =
-        values['symbol-placement'] == 'line' ||
-        values['symbol-placement'] == 'line-center';
+    final placement = _choice(values['symbol-placement']);
+    final alongLine = placement == 'line' || placement == 'line-center';
     // Road shields: placed along the road, but facing the reader.
     final facesScreen = properties.isEmpty
-        ? values['icon-rotation-alignment'] == 'viewport'
-        : values['text-rotation-alignment'] == 'viewport';
+        ? _choice(values['icon-rotation-alignment']) == 'viewport'
+        : _choice(values['text-rotation-alignment']) == 'viewport';
     final fonts = [
       for (final font in _list(values['text-font']) ?? const <Object?>[])
         '$font'.toLowerCase(),
@@ -546,10 +546,7 @@ class _StyleReader {
       minZoom: minZoom,
       maxZoom: maxZoom,
       textProperties: properties,
-      placement: switch (values['symbol-placement']) {
-        'line' || 'line-center' => SymbolPlacement.line,
-        _ => SymbolPlacement.point,
-      },
+      placement: alongLine ? SymbolPlacement.line : SymbolPlacement.point,
       size: _zoomDouble(values['text-size']) ?? const ZoomDouble(16),
       color:
           _zoomColor(values['text-color']) ??
@@ -560,19 +557,47 @@ class _StyleReader {
       haloWidth: _zoomDouble(values['text-halo-width'])?.at(12) ?? 0,
       fontWeight: weight,
       italic: fonts.contains('italic') || fonts.contains('oblique'),
-      uppercase: values['text-transform'] == 'uppercase',
+      uppercase: _choice(values['text-transform']) == 'uppercase',
       letterSpacing: _zoomDouble(values['text-letter-spacing'])?.at(12) ?? 0,
       maxWidthEms: _zoomDouble(values['text-max-width'])?.at(12) ?? 10,
       padding: _zoomDouble(values['text-padding'])?.at(12) ?? 2,
       sortProperty: _propertyOf(sortKey),
       iconImage: icon,
       iconSize: _zoomDouble(values['icon-size']) ?? const ZoomDouble(1),
-      iconTextFit: switch (values['icon-text-fit']) {
+      iconTextFit: switch (_choice(values['icon-text-fit'])) {
         null || 'none' => false,
         _ => true,
       },
+      // Unless the style moves the text off the anchor, it lies on the
+      // icon; styles hang it below with a "top" anchor.
+      textOverIcon: switch (_choice(values['text-anchor'])) {
+        null || 'center' => true,
+        _ => false,
+      },
       upright: alongLine && facesScreen,
     );
+  }
+
+  /// One of a property's named choices (`line`, `viewport`, `uppercase`).
+  /// A choice that changes with the zoom is read as the one for the closest
+  /// zooms, since a layer here has one choice for all of them.
+  Object? _choice(Object? value) {
+    if (value is Map) {
+      final stops = value['stops'];
+      if (stops is List && stops.isNotEmpty) {
+        final last = stops.last;
+        if (last is List && last.length == 2) return _choice(last[1]);
+      }
+      return null;
+    }
+    if (value is List && value.isNotEmpty) {
+      return switch (value.first) {
+        'step' || 'interpolate' when value.length >= 3 => _choice(value.last),
+        'literal' when value.length == 2 => _choice(value[1]),
+        _ => null,
+      };
+    }
+    return value;
   }
 
   /// The name of a sprite image as [value] gives it, with `{property}` for
