@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
+import 'package:flutter_gpu_map/src/geometry/tile_mesh.dart';
 import 'package:flutter_gpu_map/src/terrain/contours.dart';
 import 'package:flutter_gpu_map/src/terrain/elevation_tile.dart';
 import 'package:flutter_gpu_map/src/terrain/terrain_grid.dart';
@@ -108,23 +109,138 @@ void main() {
     expect(whole[4], 300);
   });
 
-  group('contour meshes', () {
-    ContourBuildJob job({TerrainGrid? terrain, int majorEvery = 5}) =>
-        ContourBuildJob(
-          tile: const TileId(13, 4352, 2872),
-          heights: field(16, (x, _) => x * 25),
-          cells: 16,
-          interval: 50,
-          majorEvery: majorEvery,
-          color: const [0.5, 0.25, 0.1, 0.6],
-          majorColor: const [0.4, 0.2, 0.1, 0.9],
-          width: 1,
-          majorWidth: 2,
-          terrain: terrain,
+  group('heights written on the lines', () {
+    // A tile 1000 units wide; a label 60 units long.
+    List<LabelCandidate> place(List<double> line, {double spacing = 400}) =>
+        placeContourLabels(
+          Float64List.fromList(line),
+          text: '1200',
+          labelWidth: 60,
+          tileSize: 1000,
+          spacing: spacing,
         );
 
+    test('a long straight line carries its height every so often', () {
+      final labels = place([-450, 100, 450, 100]);
+      // 900 units, one label about every 400.
+      expect(labels, hasLength(2));
+      for (final label in labels) {
+        expect(label.text, '1200');
+        expect(label.z, closeTo(100, 1e-9));
+        expect(label.angle, closeTo(0, 1e-9));
+        // The text has the stretch of line it lies on, and some to spare.
+        expect(label.path, isNotNull);
+        expect(label.lineLength, greaterThanOrEqualTo(60));
+        expect(label.pathAnchor, greaterThan(0));
+        expect(label.pathAnchor, lessThan(label.lineLength));
+      }
+      expect(labels[0].x, closeTo(-225, 1e-6));
+      expect(labels[1].x, closeTo(225, 1e-6));
+    });
+
+    test('a line too short for the number carries none', () {
+      expect(place([0, 0, 70, 0]), isEmpty);
+      expect(place([0, 0]), isEmpty);
+    });
+
+    test('text does not go around corners', () {
+      // A zigzag with a turn every 20 units: nowhere to read along.
+      final zigzag = <double>[
+        for (var i = 0; i < 40; i++) ...[
+          -400.0 + i * 20,
+          i.isEven ? 0.0 : 20.0,
+        ],
+      ];
+      expect(place(zigzag), isEmpty);
+
+      // A hairpin: the label keeps to one of its straight legs.
+      final hairpin = place([-300, 0, 0, 0, -300, 10], spacing: 600);
+      expect(hairpin, hasLength(1));
+      expect(hairpin.single.x, lessThan(-40));
+    });
+
+    test('the place beside a bend is taken when the middle will not do', () {
+      // A right angle in the middle of the line: the label moves on to
+      // the straight part beside it.
+      final labels = place([-200, 0, 0, 0, 0, 200], spacing: 1000);
+      expect(labels, hasLength(1));
+      final label = labels.single;
+      final onFirstLeg = label.z.abs() < 1e-6 && label.x < -30;
+      final onSecondLeg = label.x.abs() < 1e-6 && label.z > 30;
+      expect(onFirstLeg || onSecondLeg, isTrue);
+    });
+
+    test('anchors beyond the tile are left to the neighbor', () {
+      // The line runs on into the next tile; only labels inside count.
+      final labels = place([-450, 0, 1350, 0]);
+      expect(labels, isNotEmpty);
+      for (final label in labels) {
+        expect(label.x, lessThan(500));
+      }
+      expect(labels.length, lessThan(4));
+    });
+
+    test('on terrain a label is as high as the ground under it', () {
+      final labels = placeContourLabels(
+        Float64List.fromList([-450, 0, 450, 0]),
+        text: '1200',
+        labelWidth: 60,
+        tileSize: 1000,
+        spacing: 1000,
+        heightAt: (x, z) => 1200 + x.abs(),
+      );
+      // The highest of the middle and both ends, so that it is not buried.
+      expect(labels.single.y, closeTo(1230, 1e-6));
+    });
+
+    test('heights are written in whole meters', () {
+      expect(contourLabel(1200), '1200');
+      expect(contourLabel(50), '50');
+      expect(contourLabel(-20), '-20');
+      expect(contourLabel(99.6), '100');
+    });
+  });
+
+  group('contour meshes', () {
+    ContourBuildJob job({
+      TerrainGrid? terrain,
+      int majorEvery = 5,
+      double labelSize = 0,
+    }) => ContourBuildJob(
+      tile: const TileId(13, 4352, 2872),
+      heights: field(16, (x, _) => x * 25),
+      cells: 16,
+      interval: 50,
+      majorEvery: majorEvery,
+      color: const [0.5, 0.25, 0.1, 0.6],
+      majorColor: const [0.4, 0.2, 0.1, 0.9],
+      width: 1,
+      majorWidth: 2,
+      terrain: terrain,
+      labelSize: labelSize,
+    );
+
+    test('major lines carry their height, the others do not', () {
+      // Lines every 50 m from 50 to 350 m, running north to south; 250 m
+      // is the major one.
+      final labels = buildContourMesh(job(labelSize: 11)).labels;
+      expect(labels, isNotEmpty);
+      expect({for (final l in labels) l.text}, {'250'});
+      // Along the line: north-south here.
+      for (final label in labels) {
+        expect((label.angle!.abs() - math.pi / 2).abs(), lessThan(1e-6));
+      }
+      // Without major lines every line is labeled.
+      final all = buildContourMesh(job(labelSize: 11, majorEvery: 0)).labels;
+      expect({
+        for (final l in all) l.text,
+      }, containsAll(['50', '100', '250', '350']));
+      // And without a font size, none.
+      expect(buildContourMesh(job()).labels, isEmpty);
+    });
+
     test('every fifth line is a major line', () {
-      final data = buildContourMesh(job());
+      final data = buildContourMesh(job()).mesh;
       expect(data.isEmpty, isFalse);
       expect(data.slopes, isNull);
       final widths = <double>{
@@ -142,7 +258,7 @@ void main() {
       expect(major, greaterThan(0));
       expect(major, lessThan(data.vertexCount ~/ 3));
 
-      final plain = buildContourMesh(job(majorEvery: 0));
+      final plain = buildContourMesh(job(majorEvery: 0)).mesh;
       expect(
         {for (var v = 0; v < plain.vertexCount; v++) plain.widths[v * 2]},
         {1.0},
@@ -158,7 +274,7 @@ void main() {
         }
       }
       final grid = TerrainGrid(tile, 8, heights, isFinal: true);
-      final data = buildContourMesh(job(terrain: grid));
+      final data = buildContourMesh(job(terrain: grid)).mesh;
       expect(data.slopes, isNotNull);
       expect(data.slopes!.length, data.vertexCount * 2);
       final size = WebMercator.tileSizeUnits(13);

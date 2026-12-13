@@ -9,13 +9,20 @@ import 'package:vector_math/vector_math.dart';
 import '../geo/tile_id.dart';
 import '../geo/web_mercator.dart';
 import '../geometry/tile_mesh.dart';
+import '../labels/label_atlas.dart';
+import '../labels/label_placer.dart';
+import '../labels/label_set.dart';
 import '../layers/contour_layer.dart';
 import '../layers/map_layer.dart';
+import '../style/map_style.dart';
+import '../style/style_layer.dart';
+import '../style/zoom_value.dart';
 import '../terrain/contours.dart';
 import '../terrain/elevation_tile.dart';
 import '../terrain/terrain_grid.dart';
 import '../terrain/terrain_provider.dart';
 import '../tiles/tile_fetcher.dart';
+import '../tiles/tile_source.dart';
 import 'fmat_template.dart';
 
 /// One elevation tile and the state of its download.
@@ -37,14 +44,25 @@ class _ContourTile {
   bool ready = false;
   MeshGeometry? mesh;
   int lastUsedFrame = 0;
+
+  /// Where heights may be written, waiting to be drawn into [labels].
+  List<LabelCandidate>? pendingLabels;
+  LabelSet? labels;
 }
 
 class _Slot {
-  _Slot(FmatTemplate template) : material = template.create();
+  _Slot(FmatTemplate template, FmatTemplate labelTemplate)
+    : material = template.create(),
+      labelMaterial = labelTemplate.create();
 
   final Node node = Node(name: 'contours');
+  final Node labelNode = Node(name: 'contour heights');
   final PreprocessedMaterial material;
+  final PreprocessedMaterial labelMaterial;
   final Vector4 clip = Vector4(0, 0, 1, 1);
+
+  /// The heights [labelNode] draws.
+  LabelSet? labels;
 }
 
 typedef _DrawKey = (int wrap, _ContourTile source, TileId target);
@@ -76,7 +94,16 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
   int _resolveFailures = 0;
 
   FmatTemplate? _template;
+  FmatTemplate? _labelTemplate;
   int _generation = 0;
+
+  // The heights on the lines: drawn like the names along streets.
+  final LabelPlacer _placer = LabelPlacer();
+  bool _buildingLabels = false;
+  double _lastPlacement = -1;
+  Object? _lastPlacementView;
+  int _placedSetsVersion = 0;
+  int _lastPlacedSetsVersion = -1;
   TerrainProvider? _terrain;
   int _surfaceVersion = 0;
 
@@ -125,7 +152,11 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
         oldLayer.color != layer.color ||
         oldLayer.majorColor != layer.majorColor ||
         oldLayer.width != layer.width ||
-        oldLayer.majorWidth != layer.majorWidth) {
+        oldLayer.majorWidth != layer.majorWidth ||
+        oldLayer.labels != layer.labels ||
+        oldLayer.labelSize != layer.labelSize ||
+        oldLayer.labelColor != layer.labelColor ||
+        oldLayer.labelHaloColor != layer.labelHaloColor) {
       _restyle();
     }
     host.requestFrame();
@@ -141,8 +172,10 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
   Future<void> _loadMaterial() async {
     try {
       final template = await FmatTemplate.load('flat');
+      final labelTemplate = await FmatTemplate.load('label');
       if (!isAttached) return;
       _template = template;
+      _labelTemplate = labelTemplate;
       host.requestFrame();
     } catch (error, stack) {
       FlutterError.reportError(
@@ -196,7 +229,9 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
       }
     }
     final viewport = frame.viewport;
+    final labelTemplate = _labelTemplate;
     if (template == null ||
+        labelTemplate == null ||
         source == null ||
         viewport.camera.zoom < layer.minZoom) {
       _releaseAll();
@@ -249,6 +284,11 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
     final depthLayer = terrain == null ? 0 : 1;
     final depthBias = terrain == null ? 0.0 : viewport.unitsPerPixel * 1.5;
     final fogRange = Vector2(viewport.fadeDistance, viewport.horizonDistance);
+    final right = Vector3(viewport.rightX, 0, viewport.rightZ);
+    final up = Vector3(viewport.upX, viewport.upY, viewport.upZ);
+    final view = Vector3(viewport.viewX, viewport.viewY, viewport.viewZ);
+    final placed = <PlacedTile>[];
+    var animating = false;
     for (final key in draws) {
       final (wrap, tile, target) = key;
       tile.lastUsedFrame = _frame;
@@ -256,7 +296,7 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
       if (slot == null) {
         slot = _freeSlots.isNotEmpty
             ? _freeSlots.removeLast()
-            : _newSlot(template);
+            : _newSlot(template, labelTemplate);
         _slots[key] = slot;
         final d = target.z - tile.id.z;
         final n = (1 << d).toDouble();
@@ -288,16 +328,84 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
         // Lines fade out toward the horizon rather than into a fog color.
         ..setFloat('fade_out', 1)
         ..setVec2('fog_range', fogRange);
+
+      // Heights are written by the tile that owns the lines, not by one
+      // standing in for a part of it, so that none appears twice.
+      final labels = target == tile.id ? tile.labels : null;
+      if (!identical(slot.labels, labels)) {
+        slot.labels = labels;
+        slot.labelNode
+          ..mesh = labels == null
+              ? null
+              : Mesh(labels.geometry, slot.labelMaterial)
+          ..visible = labels != null;
+        if (labels != null) {
+          slot.labelMaterial.parameters.setTexture(
+            'atlas',
+            labels.texture.gpuTexture,
+            sampler: labels.texture.sampledSampler,
+          );
+        }
+        _placedSetsVersion++;
+      }
+      slot.labelNode.position = slot.node.position;
+      if (labels != null) {
+        placed.add(
+          PlacedTile(labels, slot.node.position.x, slot.node.position.z),
+        );
+        // The numbers keep their size on screen: laid along their lines
+        // again for this zoom.
+        labels.layout(viewport.unitsPerPixel, viewport.rightX, viewport.rightZ);
+        slot.labelMaterial.parameters
+          ..setFloat('units_per_pixel', viewport.unitsPerPixel)
+          ..setFloat('camera_distance', viewport.distance)
+          ..setFloat('opacity', layer.opacity)
+          ..setVec3('camera_right', right)
+          ..setVec3('camera_up', up)
+          ..setVec3('view_direction', view);
+      } else if (target == tile.id &&
+          tile.pendingLabels != null &&
+          !_buildingLabels) {
+        _buildLabels(tile, frame.pixelRatio);
+      }
     }
 
-    if (waiting) host.requestFrame();
+    // Which heights fit beside each other is worked out again when the
+    // view or the set of them changed, but not more often than the eye
+    // can follow.
+    final cameraState = viewport.camera;
+    if (placed.isNotEmpty &&
+        (_lastPlacedSetsVersion != _placedSetsVersion ||
+            (cameraState != _lastPlacementView &&
+                _clock - _lastPlacement > 0.08))) {
+      _placer.place(placed, viewport);
+      _lastPlacement = _clock;
+      _lastPlacementView = cameraState;
+      _lastPlacedSetsVersion = _placedSetsVersion;
+    } else if (placed.isNotEmpty && cameraState != _lastPlacementView) {
+      animating = true;
+    }
+    final seen = <LabelSet>{};
+    for (final tile in placed) {
+      if (seen.add(tile.labels) && tile.labels.advance(frame.deltaSeconds)) {
+        animating = true;
+      }
+    }
+
+    if (waiting || animating) host.requestFrame();
     if (_frame % 30 == 0) _evict();
   }
 
-  _Slot _newSlot(FmatTemplate template) {
-    final slot = _Slot(template);
+  _Slot _newSlot(FmatTemplate template, FmatTemplate labelTemplate) {
+    final slot = _Slot(template, labelTemplate);
     slot.node.renderOrder = groundRenderOrder;
-    node.add(slot.node);
+    slot.labelNode
+      ..renderOrder = overlayRenderOrder
+      ..frustumCulled = false
+      ..visible = false;
+    node
+      ..add(slot.node)
+      ..add(slot.labelNode);
     return slot;
   }
 
@@ -305,7 +413,68 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
     slot.node
       ..visible = false
       ..mesh = null;
+    slot.labelNode
+      ..visible = false
+      ..mesh = null;
+    if (slot.labels != null) {
+      slot.labels = null;
+      _placedSetsVersion++;
+    }
     _freeSlots.add(slot);
+  }
+
+  /// How the heights are written: the style the label atlas draws with.
+  MapStyle get _labelStyle => MapStyle(
+    name: 'contour heights',
+    source: const VectorTileSource.xyz(''),
+    layers: [
+      SymbolStyle(
+        id: 'contour-heights',
+        sourceLayer: 'contours',
+        textProperties: const ['height'],
+        placement: SymbolPlacement.line,
+        size: ZoomDouble(layer.labelSize),
+        color: ZoomColor(layer.labelColor),
+        haloColor: layer.labelHaloColor,
+        // Wide enough to interrupt the line under the number.
+        haloWidth: 2.4,
+        fontWeight: 500,
+        padding: 4,
+      ),
+    ],
+  );
+
+  /// Draws the heights of [tile] into an atlas.
+  Future<void> _buildLabels(_ContourTile tile, double pixelRatio) async {
+    final candidates = tile.pendingLabels;
+    if (candidates == null) return;
+    tile.pendingLabels = null;
+    _buildingLabels = true;
+    try {
+      final atlas = await buildLabelAtlas(
+        candidates,
+        _labelStyle,
+        tile.id.z,
+        pixelRatio: pixelRatio,
+        maxLabels: 96,
+      );
+      if (atlas == null || !isAttached) return;
+      tile.labels = LabelSet(atlas);
+    } catch (error, stack) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'flutter_gpu_map',
+          context: ErrorDescription(
+            'while drawing the contour heights of tile ${tile.id}',
+          ),
+        ),
+      );
+    } finally {
+      _buildingLabels = false;
+      if (isAttached) host.requestFrame();
+    }
   }
 
   void _releaseAll() {
@@ -415,6 +584,7 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
         width: layer.width,
         majorWidth: layer.majorWidth,
         terrain: terrain,
+        labelSize: layer.labels ? layer.labelSize : 0,
       );
       final data = kIsWeb
           ? buildContourMesh(job)
@@ -424,7 +594,8 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
               debugLabel: 'flutter_gpu_map contours $id',
             );
       if (!isAttached || !identical(_tiles[id], tile)) return;
-      _upload(tile, data, terrain);
+      _upload(tile, data.mesh, terrain);
+      if (data.labels.isNotEmpty) tile.pendingLabels = data.labels;
     } catch (error, stack) {
       FlutterError.reportError(
         FlutterErrorDetails(

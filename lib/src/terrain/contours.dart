@@ -250,6 +250,7 @@ class ContourBuildJob {
     required this.width,
     required this.majorWidth,
     this.terrain,
+    this.labelSize = 0,
   });
 
   /// The tile the contours are for.
@@ -276,10 +277,171 @@ class ContourBuildJob {
   /// The terrain surface over [tile] to lay the lines on, or null on a flat
   /// map.
   final TerrainGrid? terrain;
+
+  /// The font size of the heights written on the lines, in logical pixels;
+  /// 0 for none. With major lines only those are labeled.
+  final double labelSize;
 }
 
-/// Builds the contour lines of one tile as a mesh for the flat material.
-FlatMeshData buildContourMesh(ContourBuildJob job) {
+/// What [buildContourMesh] makes of one tile.
+class ContourMeshData {
+  /// Creates the result of a build.
+  ContourMeshData(this.mesh, this.labels);
+
+  /// The lines, for the flat material.
+  final FlatMeshData mesh;
+
+  /// Where the heights of the lines may be written.
+  final List<LabelCandidate> labels;
+}
+
+/// The height of a contour line as it is written on the map: whole meters.
+String contourLabel(double level) => level.round().toString();
+
+/// An angle difference brought into -pi..pi.
+double _turn(double delta) {
+  var d = delta;
+  while (d > math.pi) {
+    d -= 2 * math.pi;
+  }
+  while (d < -math.pi) {
+    d += 2 * math.pi;
+  }
+  return d;
+}
+
+/// Finds places along a contour line where its height can be written.
+///
+/// [line] holds interleaved `x, z` in tile-local scene units, [labelWidth]
+/// is the room the text needs along the line and [tileSize] the side of the
+/// tile, both in the same units. A label is tried every [spacing] along the
+/// line; where the line turns too sharply to read text along it, a place a
+/// little further on is tried instead. [heightAt] gives the height of the
+/// ground for labels on terrain.
+List<LabelCandidate> placeContourLabels(
+  Float64List line, {
+  required String text,
+  required double labelWidth,
+  required double tileSize,
+  required double spacing,
+  double rank = 0,
+  double Function(double x, double z)? heightAt,
+}) {
+  final n = line.length ~/ 2;
+  final out = <LabelCandidate>[];
+  if (n < 2) return out;
+  final cumulative = Float64List(n);
+  for (var i = 1; i < n; i++) {
+    final dx = line[i * 2] - line[i * 2 - 2];
+    final dz = line[i * 2 + 1] - line[i * 2 - 1];
+    cumulative[i] = cumulative[i - 1] + math.sqrt(dx * dx + dz * dz);
+  }
+  final total = cumulative[n - 1];
+  if (total < labelWidth * 1.5) return out;
+
+  (double, double) pointAt(double distance) {
+    var segment = 1;
+    while (segment < n - 1 && cumulative[segment] < distance) {
+      segment++;
+    }
+    final length = cumulative[segment] - cumulative[segment - 1];
+    final t = length <= 0
+        ? 0.0
+        : ((distance - cumulative[segment - 1]) / length).clamp(0.0, 1.0);
+    return (
+      line[segment * 2 - 2] + (line[segment * 2] - line[segment * 2 - 2]) * t,
+      line[segment * 2 - 1] +
+          (line[segment * 2 + 1] - line[segment * 2 - 1]) * t,
+    );
+  }
+
+  /// A label around [at], or null when the line there cannot carry one.
+  LabelCandidate? tryAt(double at) {
+    final from = at - labelWidth / 2, to = at + labelWidth / 2;
+    if (from < 0 || to > total) return null;
+    final (ax, az) = pointAt(at);
+    // Anchors beyond the tile belong to its neighbor.
+    final half = tileSize / 2;
+    if (ax < -half || az <= -half || ax >= half || az > half) return null;
+
+    // Text bends with the line, but not around corners.
+    final start = pointAt(from), end = pointAt(to);
+    final cdx = end.$1 - start.$1, cdz = end.$2 - start.$2;
+    if (math.sqrt(cdx * cdx + cdz * cdz) < labelWidth * 0.8) return null;
+    final angle = math.atan2(cdz, cdx);
+    double? previous;
+    for (var i = 1; i < n; i++) {
+      if (cumulative[i] < from || cumulative[i - 1] > to) continue;
+      final direction = math.atan2(
+        line[i * 2 + 1] - line[i * 2 - 1],
+        line[i * 2] - line[i * 2 - 2],
+      );
+      // Numbers are short and small: they want a nearly straight stretch,
+      // or their digits drift apart.
+      if (_turn(direction - angle).abs() > 0.4 ||
+          (previous != null && _turn(direction - previous).abs() > 0.25)) {
+        return null;
+      }
+      previous = direction;
+    }
+
+    // The stretch the text may use, with room for the zooms at which it is
+    // longer on the ground.
+    final pathFrom = math.max(0.0, from - labelWidth * 0.3);
+    final pathTo = math.min(total, to + labelWidth * 0.3);
+    final first = pointAt(pathFrom), last = pointAt(pathTo);
+    final path = <double>[first.$1, first.$2];
+    for (var i = 0; i < n; i++) {
+      if (cumulative[i] > pathFrom && cumulative[i] < pathTo) {
+        path
+          ..add(line[i * 2])
+          ..add(line[i * 2 + 1]);
+      }
+    }
+    path
+      ..add(last.$1)
+      ..add(last.$2);
+    return LabelCandidate(
+      text: text,
+      x: ax,
+      y: heightAt == null
+          ? 0
+          : math.max(
+              heightAt(ax, az),
+              math.max(heightAt(start.$1, start.$2), heightAt(end.$1, end.$2)),
+            ),
+      z: az,
+      styleIndex: 0,
+      rank: rank,
+      angle: angle,
+      lineLength: pathTo - pathFrom,
+      path: Float64List.fromList(path),
+      pathAnchor: at - pathFrom,
+    );
+  }
+
+  final count = math.max(1, (total / spacing).round());
+  for (var k = 0; k < count; k++) {
+    final middle = total * (k + 0.5) / count;
+    // The middle of the stretch, or the nearest readable place around it.
+    for (final shift in const [0.0, 0.15, -0.15, 0.3, -0.3, 0.45, -0.45]) {
+      final label = tryAt(middle + shift * total / count);
+      if (label != null) {
+        out.add(label);
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/// Builds the contour lines of one tile as a mesh for the flat material,
+/// and finds the places to write their heights.
+ContourMeshData buildContourMesh(ContourBuildJob job) {
+  final labels = <LabelCandidate>[];
+  // A tile is 512 logical pixels wide at its own zoom.
+  final unitsPerPixel =
+      WebMercator.tileSizeUnits(job.tile.z) / WebMercator.tileSize;
   final positions = FloatBuffer(1 << 13);
   final slopes = FloatBuffer(1 << 12);
   final extrusions = FloatBuffer(1 << 13);
@@ -314,6 +476,24 @@ FlatMeshData buildContourMesh(ContourBuildJob job) {
       path[i * 2] = (line.points[i * 2] / job.cells - 0.5) * tileSize;
       path[i * 2 + 1] = (0.5 - line.points[i * 2 + 1] / job.cells) * tileSize;
     }
+    if (job.labelSize > 0 && (major || job.majorEvery <= 0)) {
+      final text = contourLabel(line.level);
+      labels.addAll(
+        placeContourLabels(
+          // A closed line comes back to where it started.
+          line.closed
+              ? Float64List.fromList([...path, path[0], path[1]])
+              : path,
+          text: text,
+          labelWidth: (text.length * 0.6 + 0.6) * job.labelSize * unitsPerPixel,
+          tileSize: tileSize,
+          spacing: 240 * unitsPerPixel,
+          // Round heights first: 1000 before 900.
+          rank: (line.level / job.interval).round() % 10 == 0 ? 0 : 1,
+          heightAt: draper?.heightAt,
+        ),
+      );
+    }
     if (draper != null) path = draper.densify(path, closed: line.closed);
     final first = positions.length ~/ 3;
     mesher.addLine(
@@ -343,14 +523,17 @@ FlatMeshData buildContourMesh(ContourBuildJob job) {
       slopes.add2(dx, dz);
     }
   }
-  return FlatMeshData(
-    positions: positions.takeBytes(),
-    extrusions: extrusions.takeBytes(),
-    widths: widths.takeBytes(),
-    lineInfo: lineInfo.takeBytes(),
-    colors: colors.takeBytes(),
-    indices: indices.takeBytes(),
-    slopes: draper == null ? null : slopes.takeBytes(),
+  return ContourMeshData(
+    FlatMeshData(
+      positions: positions.takeBytes(),
+      extrusions: extrusions.takeBytes(),
+      widths: widths.takeBytes(),
+      lineInfo: lineInfo.takeBytes(),
+      colors: colors.takeBytes(),
+      indices: indices.takeBytes(),
+      slopes: draper == null ? null : slopes.takeBytes(),
+    ),
+    labels,
   );
 }
 

@@ -30,6 +30,10 @@ class ContourLayer extends MapLayer {
     this.majorWidth = 1.5,
     this.opacity = 1,
     this.minZoom = 9,
+    this.labels = true,
+    this.labelSize = 11,
+    this.labelColor = const Color(0xFF6E4318),
+    this.labelHaloColor = const Color(0xFFFBF8F1),
     this.httpClient,
   }) : assert(interval == null || interval > 0),
        assert(opacity >= 0 && opacity <= 1);
@@ -64,6 +68,23 @@ class ContourLayer extends MapLayer {
   /// The layer is hidden below this camera zoom, where the lines would be
   /// too crowded to read.
   final double minZoom;
+
+  /// Whether the heights of the lines are written on them, in meters above
+  /// sea level: on the major lines, or on all lines when there are no major
+  /// ones ([majorEvery] is 0). The numbers follow their lines and make room
+  /// for each other.
+  final bool labels;
+
+  /// The font size of the heights, in logical pixels.
+  final double labelSize;
+
+  /// The color of the heights.
+  final Color labelColor;
+
+  /// The color of the outline around the heights. It interrupts the line
+  /// under a number, as on a printed map, so it should be close to the
+  /// color of the map.
+  final Color labelHaloColor;
 
   /// The HTTP client for tile requests. The layer does not close a client it
   /// was given.
