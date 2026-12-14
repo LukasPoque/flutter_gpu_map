@@ -300,22 +300,6 @@ cache.policy = MapCachePolicy.cacheOnly;
   downloads.
 - Do not keep Google 3D Tiles in the cache longer than their headers permit.
 
-## Limits
-
-- Labels use the fonts of your application or of the platform. They do not
-  use the glyph files of a style.
-- The style reader does not calculate with feature properties. Such values
-  use their default.
-- Circles are flat on the ground. A heatmap becomes larger with the map
-  above the maximum zoom of its tiles.
-- On the surface of a 3D model, the map shows labels only. Areas and lines
-  of vector layers and raster layers do not follow that surface.
-- The widget reads the properties of 3D Tiles features. It cannot change
-  the color or the visibility of one feature.
-- IFC files are not 3D Tiles. Convert them first, for example with Cesium
-  ion.
-- On the web, the default cache keeps its data in memory only.
-
 ## Example application
 
 The `example` folder contains an application that shows all capabilities.
