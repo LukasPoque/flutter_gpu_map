@@ -12,7 +12,9 @@ dependencies:
     sdk: flutter
   flutter_gpu_map:
     path: ../
+  flutter_scene: ^0.24.6
   material_ui: ^1.1.0
+  vector_math: ^2.4.4
 
 dev_dependencies:
   flutter_test:

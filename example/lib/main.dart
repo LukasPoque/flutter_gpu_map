@@ -1,5 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
+import 'package:flutter_scene/scene.dart'
+    show GradientSkySource, Scene, SkySource;
+import 'package:vector_math/vector_math.dart' show Vector3;
 
 void main() => runApp(const ExampleApp());
 
@@ -130,6 +133,124 @@ class _MapPageState extends State<MapPage> {
   MapCache? _cache;
   bool _offline = false;
   bool _flat = false;
+
+  /// The sky above the horizon: `&sky=0` for none, `&sky=sun` for one with
+  /// a low sun in the southeast, `&sky=sunset` for a sky of the app's own
+  /// (any sky source of flutter_scene; here its gradient sky in the colors
+  /// of an evening).
+  MapSky? _sky = const MapSky();
+
+  /// Dots on the points of interest (`&circles=1`) and a heatmap of them
+  /// (`&heat=1`), on the vector map.
+  bool _circles = false;
+  bool _heat = false;
+
+  /// Place and street names on Google's 3D model (`&labels=0` for none).
+  bool _labels = true;
+
+  /// A style read as a whole (`&document=demo`, or the address of a style):
+  /// image tiles, hillshade, circles, a heatmap, terrain and sky, all from
+  /// one style document.
+  MapStyleDocument? _document;
+
+  static const _planet = VectorTileSource.tileJson(
+    'https://tiles.openfreemap.org/planet',
+    attribution: 'OpenFreeMap © OpenMapTiles Data from OpenStreetMap',
+  );
+
+  /// A style document that uses every kind of layer the package reads.
+  static const _demoDocument = <String, Object?>{
+    'version': 8,
+    'name': 'Demo',
+    'sources': {
+      'osm': {
+        'type': 'raster',
+        'tiles': ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+        'tileSize': 256,
+        'maxzoom': 19,
+        'attribution': '© OpenStreetMap contributors',
+      },
+      'heights': {
+        'type': 'raster-dem',
+        'tiles': [
+          'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png',
+        ],
+        'encoding': 'terrarium',
+        'maxzoom': 15,
+        'attribution': 'Terrain: Mapzen, AWS Terrain Tiles',
+      },
+      'planet': {
+        'type': 'vector',
+        'url': 'https://tiles.openfreemap.org/planet',
+        'attribution': 'OpenFreeMap © OpenMapTiles Data from OpenStreetMap',
+      },
+    },
+    'terrain': {'source': 'heights', 'exaggeration': 1.2},
+    'sky': {'sky-color': '#3d7fc4', 'horizon-color': '#f3e9dc'},
+    'layers': [
+      {'id': 'map', 'type': 'raster', 'source': 'osm'},
+      {
+        'id': 'relief',
+        'type': 'hillshade',
+        'source': 'heights',
+        'paint': {'hillshade-exaggeration': 0.6},
+      },
+      {
+        'id': 'heat',
+        'type': 'heatmap',
+        'source': 'planet',
+        'source-layer': 'poi',
+        'paint': {
+          'heatmap-radius': 24,
+          'heatmap-intensity': 0.25,
+          'heatmap-opacity': 0.75,
+        },
+      },
+      {
+        'id': 'peaks',
+        'type': 'circle',
+        'source': 'planet',
+        'source-layer': 'mountain_peak',
+        'paint': {
+          'circle-radius': 5,
+          'circle-color': '#d7301f',
+          'circle-stroke-width': 1.5,
+          'circle-stroke-color': '#ffffff',
+        },
+      },
+      {
+        'id': 'peak-names',
+        'type': 'symbol',
+        'source': 'planet',
+        'source-layer': 'mountain_peak',
+        'layout': {
+          'text-field': '{name}',
+          'text-size': 12,
+          'text-offset': [0, 1],
+          'text-font': ['Noto Sans Bold'],
+        },
+        'paint': {
+          'text-color': '#402010',
+          'text-halo-color': '#ffffff',
+          'text-halo-width': 1.5,
+        },
+      },
+    ],
+  };
+
+  /// The font of the labels (`&font=Georgia`): a font family of the app or
+  /// of the system. Null uses the font of the platform.
+  String? _font;
+
+  static SkySource _sunsetSky(Scene scene) => GradientSkySource(
+    zenithColor: Vector3(0.04, 0.07, 0.22),
+    horizonColor: Vector3(0.95, 0.42, 0.16),
+    groundColor: Vector3(0.80, 0.50, 0.33),
+    // Low in the southeast, where &bearing=135 looks.
+    sunDirection: Vector3(0.70, 0.07, -0.70),
+    sunColor: Vector3(1.6, 1.1, 0.6),
+    sunSharpness: 900,
+  );
   String? _cacheStatus;
 
   @override
@@ -163,6 +284,28 @@ class _MapPageState extends State<MapPage> {
     _offline = query['offline'] == '1';
     // &flat=1 keeps the map flat when zoomed out, instead of a globe.
     _flat = query['flat'] == '1';
+    _sky = switch (query['sky']) {
+      '0' => null,
+      'sun' => const MapSky(sun: MapSun(azimuth: 135, elevation: 5)),
+      'sunset' => const MapSky.custom(_sunsetSky, hazeColor: Color(0xFFE7B291)),
+      _ => const MapSky(),
+    };
+    _font = query['font'];
+    _circles = query['circles'] == '1';
+    _heat = query['heat'] == '1';
+    _labels = query['labels'] != '0';
+    if (query['document'] case final document?) _loadDocument(document);
+    // &probe=1 asks, once the map has loaded, what lies under the middle of
+    // the screen, as a tap there would: for trying picking without a finger.
+    if (query['probe'] == '1') {
+      Future<void>.delayed(const Duration(seconds: 14), () {
+        final size = _controller.size;
+        if (!mounted || size == null) return;
+        final hit = _controller.hitTest(size.center(Offset.zero));
+        debugPrint('Probe: $hit');
+        if (hit is Tiles3DHit) _onModelTap(hit);
+      });
+    }
     _openCache(downloadView: query['download'] == '1');
     // &style=https://tiles.openfreemap.org/styles/liberty
     if (query['style'] case final url?) _loadStyle(url);
@@ -251,11 +394,53 @@ class _MapPageState extends State<MapPage> {
     if (mounted) setState(() => _cacheStatus = 'Cache emptied');
   }
 
+  Future<void> _loadDocument(String url) async {
+    void warn(String warning) => debugPrint('style: $warning');
+    try {
+      final document = url == 'demo'
+          ? MapStyleJson.parseDocument(_demoDocument, onWarning: warn)
+          : await MapStyleJson.loadDocument(url, onWarning: warn);
+      if (mounted) setState(() => _document = document);
+    } on Exception catch (error) {
+      debugPrint('Could not load the style $url: $error');
+    }
+  }
+
+  /// The vector map with a dot on every point of interest.
+  static final _withCircles = MapStyles.openFreeMap().copyWith(
+    layers: [
+      for (final layer in MapStyles.openFreeMap().layers)
+        if (layer is! SymbolStyle || layer.sourceLayer != 'poi') layer,
+      const CircleStyle(
+        id: 'poi-dots',
+        sourceLayer: 'poi',
+        minZoom: 13,
+        radius: ZoomDouble.stops([(13, 2.5), (17, 6)]),
+        color: ZoomColor(Color(0xFFD7301F)),
+        strokeWidth: ZoomDouble(1.2),
+        strokeColor: ZoomColor(Color(0xFFFFFFFF)),
+      ),
+    ],
+  );
+
   Future<void> _loadStyle(String url) async {
     try {
       final style = await MapStyleJson.load(
         url,
         httpClient: _cache?.client,
+        // With a font, every font of the style is drawn in it.
+        fonts: switch (_font) {
+          final font? => {
+            for (final family in const [
+              'Noto Sans',
+              'Open Sans',
+              'Roboto',
+              'Arial Unicode MS',
+            ])
+              family: font,
+          },
+          null => null,
+        },
         onWarning: (warning) => debugPrint('style: $warning'),
       );
       if (mounted) setState(() => _jsonStyle = style);
@@ -340,10 +525,34 @@ class _MapPageState extends State<MapPage> {
     }
   }
 
+  /// A tap on a model: says where it was hit and what the model knows
+  /// about the feature there.
+  void _onModelTap(Tiles3DHit hit) {
+    debugPrint('Hit: $hit');
+    final properties = hit.properties.entries
+        .take(6)
+        .map((e) => '${e.key}: ${e.value}')
+        .join(', ');
+    setState(() {
+      _cacheStatus =
+          '${hit.position.latitude.toStringAsFixed(5)}, '
+          '${hit.position.longitude.toStringAsFixed(5)} at '
+          '${hit.altitude.toStringAsFixed(1)} m'
+          '${hit.featureId == null ? '' : ' · feature ${hit.featureId}'}'
+          '${properties.isEmpty ? '' : ' · $properties'}';
+    });
+  }
+
   Tiles3DLayer _tilesLayer(Tileset tileset) => tileset == Tileset.google
-      ? const Tiles3DLayer.google(apiKey: _googleKey)
+      // Google's model has no features to tell apart.
+      ? Tiles3DLayer.google(
+          apiKey: _googleKey,
+          onTap: _onModelTap,
+          features: false,
+        )
       : Tiles3DLayer(
           url: tileset.url,
+          onTap: _onModelTap,
           // The samples without a place on the globe are unit cubes: made
           // 60 m wide and put beside the tower.
           origin: tileset.local ? const LatLng(40.0420, -75.6131) : null,
@@ -414,15 +623,28 @@ class _MapPageState extends State<MapPage> {
       VectorTileLayer(
         style:
             _jsonStyle ??
+            (_circles ? _withCircles : null) ??
             (_base == BaseMap.cyclingVector
-                ? MapStyles.cycling(buildings3d: _demo != Demo.flat)
+                ? MapStyles.cycling(
+                    buildings3d: _demo != Demo.flat,
+                    fontFamily: _font,
+                  )
                 : MapStyles.openFreeMap(
                     theme: _dark ? MapTheme.dark : MapTheme.light,
                     buildings3d: _demo != Demo.flat,
+                    fontFamily: _font,
                   )),
       ),
+    if (_heat && !_photorealistic)
+      const HeatmapLayer(
+        source: _planet,
+        sourceLayer: 'poi',
+        radius: ZoomDouble(26),
+        intensity: ZoomDouble.stops([(12, 0.12), (15, 0.05)]),
+        heatOpacity: ZoomDouble(0.8),
+      ),
     if (_hillshade && !_photorealistic) const HillshadeLayer(),
-    if (_contours && !_photorealistic) const ContourLayer(),
+    if (_contours && !_photorealistic) ContourLayer(labelFontFamily: _font),
     if (_trails case final kind? when !_photorealistic)
       RasterTileLayer(source: RasterSources.waymarkedTrails(kind)),
     if (_demo == Demo.tiles3d) ...[
@@ -435,6 +657,13 @@ class _MapPageState extends State<MapPage> {
           accessToken: _ionToken,
           replaceBelow: _replace,
           onLoaded: _onAssetLoaded,
+          onTap: _onModelTap,
+        ),
+      // The names of the vector map, standing on the model.
+      if (_photorealistic && _labels)
+        VectorTileLayer(
+          labelsOnly: true,
+          style: MapStyles.openFreeMap(fontFamily: _font),
         ),
     ],
   ];
@@ -446,10 +675,13 @@ class _MapPageState extends State<MapPage> {
         controller: _controller,
         cache: _cache,
         projection: _flat ? MapProjection.mercator : MapProjection.globe,
-        terrain: _terrain && !_photorealistic ? const MapTerrain() : null,
-        maxPitch: _terrain || _photorealistic ? 75 : 60,
+        terrain:
+            _document?.terrain ??
+            (_terrain && !_photorealistic ? const MapTerrain() : null),
+        sky: _document?.sky ?? _sky,
+        backgroundColor: _document?.background,
         maxZoom: 24,
-        layers: _layers,
+        layers: _document?.layers ?? _layers,
         children: [
           const MapMarker(
             position: _brandenburgGate,
@@ -495,7 +727,14 @@ class _MapPageState extends State<MapPage> {
                         horizontal: 12,
                         vertical: 6,
                       ),
-                      child: Text(status),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 320),
+                        child: Text(
+                          status,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
                     ),
                   ),
                 ),

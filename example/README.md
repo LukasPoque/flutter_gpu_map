@@ -33,6 +33,21 @@ pass the same string at build time:
 flutter run -d macos --dart-define='MAP_QUERY=base=topo&lat=47.42&lng=10.98&zoom=12'
 ```
 
+More start parameters:
+
+| Parameter | Shows |
+| --- | --- |
+| `pitch=80` | The sky above the horizon. `sky=sun` adds a sun, `sky=sunset` is a sky of the app's own, `sky=0` none. |
+| `font=Georgia` | The labels in a font of the app or the system. |
+| `circles=1` | A dot on every point of interest (`CircleStyle`). |
+| `heat=1` | A heatmap of the points of interest (`HeatmapLayer`). |
+| `document=demo` | A style document read as a whole: image tiles, hillshade, heatmap, circles, labels, terrain and sky. `document=<url>` reads a style from the network. |
+| `labels=0` | Google's 3D Tiles without the names of the vector map on them. |
+| `probe=1` | Prints what lies under the middle of the screen, as a tap there would. |
+
+In the 3D Tiles mode a tap on a model shows where it was hit and, when the
+model tells its features apart, the properties of the feature.
+
 ## Keys
 
 Google's Photorealistic 3D Tiles need a Google Maps Platform key with the
