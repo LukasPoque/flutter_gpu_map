@@ -3,6 +3,7 @@ import 'dart:ui' show Color;
 import 'package:flutter/foundation.dart';
 
 import '../tiles/tile_source.dart';
+import 'sprite_sheet.dart';
 import 'style_layer.dart';
 
 /// Everything needed to draw a vector map: where the tiles come from and how
@@ -33,6 +34,7 @@ class MapStyle {
     this.background = const Color(0xFFF2EFE9),
     this.name = 'custom',
     this.sprite,
+    this.images,
     this.fontFamily,
     this.fontFamilyFallback = const [],
   });
@@ -54,6 +56,11 @@ class MapStyle {
   /// style uses none.
   final String? sprite;
 
+  /// The icons and patterns the layers name, as a sheet made in the app
+  /// (`SpriteSheet.fromImages`) instead of one to download; comes before
+  /// [sprite].
+  final SpriteSheet? images;
+
   /// The font family of the labels, as the app declares it in its
   /// `pubspec.yaml` (or a font of the system). Null uses the font of the
   /// platform. A [SymbolStyle] with a font of its own takes that instead.
@@ -63,6 +70,18 @@ class MapStyle {
   /// does not have.
   final List<String> fontFamilyFallback;
 
+  /// This style with its layers only, without its source and its pictures:
+  /// what a background isolate needs to build tiles. Data made in memory
+  /// and pictures cannot, or should not, be sent there.
+  MapStyle get layersOnly => MapStyle(
+    name: name,
+    source: const VectorTileSource.xyz(''),
+    background: background,
+    layers: layers,
+    fontFamily: fontFamily,
+    fontFamilyFallback: fontFamilyFallback,
+  );
+
   /// A copy of this style with some fields replaced.
   MapStyle copyWith({
     String? name,
@@ -70,6 +89,7 @@ class MapStyle {
     Color? background,
     List<StyleLayer>? layers,
     String? sprite,
+    SpriteSheet? images,
     String? fontFamily,
     List<String>? fontFamilyFallback,
   }) => MapStyle(
@@ -78,6 +98,7 @@ class MapStyle {
     background: background ?? this.background,
     layers: layers ?? this.layers,
     sprite: sprite ?? this.sprite,
+    images: images ?? this.images,
     fontFamily: fontFamily ?? this.fontFamily,
     fontFamilyFallback: fontFamilyFallback ?? this.fontFamilyFallback,
   );

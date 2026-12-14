@@ -30,7 +30,11 @@ class LabelSprite {
     this.strips,
     this.path,
     this.pathAnchor = 0,
+    this.overlap = false,
   });
+
+  /// Whether the label shows also where it covers others, or is covered.
+  final bool overlap;
 
   /// The label text, to recognize repeats of the same name.
   final String text;
@@ -126,6 +130,9 @@ class _Laid {
   final LabelCandidate candidate;
   final SymbolStyle style;
 
+  /// The other labels that look just the same and share the cell.
+  final more = <LabelCandidate>[];
+
   /// The text, or null for a label that is only an icon.
   ui.Paragraph? paragraph;
   double textWidth = 0, textHeight = 0;
@@ -171,12 +178,24 @@ Future<LabelAtlas?> buildLabelAtlas(
   final ratio = pixelRatio.clamp(1.0, 3.0);
 
   final laid = <_Laid>[];
+  // Labels that look the same (a thousand pins) are drawn once.
+  final shared = <(int, String, String?), _Laid>{};
+  var count = 0;
   for (final candidate in sorted) {
-    if (laid.length >= maxLabels) break;
+    if (count >= maxLabels) break;
     final layer = style.layers[candidate.styleIndex];
     if (layer is! SymbolStyle) continue;
     final size = layer.size.at(zoom);
     final isLine = candidate.angle != null;
+    final look = (candidate.styleIndex, candidate.text, candidate.icon);
+    if (!isLine) {
+      final same = shared[look];
+      if (same != null) {
+        same.more.add(candidate);
+        count++;
+        continue;
+      }
+    }
     final entry = _Laid(candidate, layer);
 
     if (candidate.text.isNotEmpty && size >= 4) {
@@ -258,7 +277,12 @@ Future<LabelAtlas?> buildLabelAtlas(
     entry.icon = icon;
     if (entry.paragraph == null && icon == null) continue;
     _arrange(entry, size, layer.iconSize.at(zoom));
+    if (icon != null && layer.iconAnchor == SymbolAnchor.bottom) {
+      entry.anchorY = entry.iconRect.bottom;
+    }
     laid.add(entry);
+    count++;
+    if (!isLine) shared[look] = entry;
   }
   if (laid.isEmpty) return null;
 
@@ -343,7 +367,6 @@ Future<LabelAtlas?> buildLabelAtlas(
         ..drawCircle(center, radius, ui.Paint()..color = layer.color.at(zoom));
       anchorY = l.cellHeight - l.margin - radius;
     }
-    final c = l.candidate;
     // The strips of bending text, from the left edge of the cell: the first
     // and the last take the margin with them.
     Float32List? strips;
@@ -357,29 +380,36 @@ Future<LabelAtlas?> buildLabelAtlas(
             : l.textX + edges[i + 1];
       }
     }
-    labelSprites.add(
-      LabelSprite(
-        text: c.text,
-        x: c.x,
-        y: c.y,
-        z: c.z,
-        rank: c.rank,
-        width: l.cellWidth,
-        height: l.cellHeight,
-        anchorX: l.anchorX,
-        anchorY: anchorY,
-        u0: l.cellX * ratio / pixelWidth,
-        v0: l.cellY * ratio / pixelHeight,
-        u1: (l.cellX + l.cellWidth) * ratio / pixelWidth,
-        v1: (l.cellY + l.cellHeight) * ratio / pixelHeight,
-        padding: layer.padding - l.margin,
-        angle: c.angle,
-        lineLength: c.lineLength,
-        strips: strips,
-        path: strips == null ? null : c.path,
-        pathAnchor: c.pathAnchor,
-      ),
-    );
+    for (final c in [l.candidate, ...l.more]) {
+      labelSprites.add(
+        LabelSprite(
+          text: c.text,
+          x: c.x,
+          y: c.y,
+          z: c.z,
+          rank: c.rank,
+          width: l.cellWidth,
+          height: l.cellHeight,
+          anchorX: l.anchorX,
+          anchorY: anchorY,
+          u0: l.cellX * ratio / pixelWidth,
+          v0: l.cellY * ratio / pixelHeight,
+          u1: (l.cellX + l.cellWidth) * ratio / pixelWidth,
+          v1: (l.cellY + l.cellHeight) * ratio / pixelHeight,
+          padding: layer.padding - l.margin,
+          angle: c.angle,
+          lineLength: c.lineLength,
+          strips: strips,
+          path: strips == null ? null : c.path,
+          pathAnchor: c.pathAnchor,
+          overlap: layer.allowOverlap,
+        ),
+      );
+    }
+  }
+  // Most important first, also where labels shared a cell.
+  if (laid.any((l) => l.more.isNotEmpty)) {
+    labelSprites.sort((a, b) => a.rank.compareTo(b.rank));
   }
   final picture = recorder.endRecording();
   final image = await picture.toImage(pixelWidth, pixelHeight);

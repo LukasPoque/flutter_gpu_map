@@ -24,7 +24,7 @@ class TileBuildJob {
     required this.bytes,
     required this.tile,
     required this.styleZoom,
-    required this.style,
+    required MapStyle style,
     this.buildFlat = true,
     this.buildExtrusions = true,
     this.buildLabels = true,
@@ -32,7 +32,7 @@ class TileBuildJob {
     this.sprites,
     this.spriteWidth = 0,
     this.spriteHeight = 0,
-  });
+  }) : style = style.layersOnly;
 
   /// The decompressed vector tile.
   final Uint8List bytes;
@@ -44,7 +44,7 @@ class TileBuildJob {
   /// larger when the tile is shown closer than the source's deepest zoom.
   final int styleZoom;
 
-  /// The style to apply.
+  /// The style to apply: its layers, without its source and pictures.
   final MapStyle style;
 
   /// Whether to build the flat layers: [FillStyle], [LineStyle] and

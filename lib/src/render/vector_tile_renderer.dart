@@ -146,7 +146,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   // none, and when it could not be loaded.
   SpriteSheet? _sprites;
   Texture2D? _spriteTexture;
-  String? _spriteUrl;
+  Object? _spriteUrl;
   bool _spritesSettled = true;
 
   // The terrain the current meshes were laid on.
@@ -159,6 +159,10 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   double _clock = 0;
   bool _hasExtrusions = false;
   bool _hasLabels = false;
+
+  // Whether a layer shows every one of its labels: markers, of which a
+  // tile may hold thousands.
+  bool _hasMarkers = false;
 
   @override
   String? get attribution => _source?.attribution ?? _style.source.attribution;
@@ -191,7 +195,8 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   /// labels wait for it, so that patterns and icons are there from the start.
   /// Called every frame; does nothing unless the style's sheet changed.
   Future<void> _loadSprites() async {
-    final url = _style.sprite;
+    // A sheet the app made, or the address of one to download.
+    final Object? url = _style.images ?? _style.sprite;
     if (url == _spriteUrl) return;
     _spriteUrl = url;
     _sprites = null;
@@ -199,12 +204,14 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     _spritesSettled = url == null;
     if (url == null) return;
     try {
-      final sheet = await SpriteSheet.load(
-        url,
-        httpClient: layer.httpClient ?? host.httpClient,
-        headers: _style.source.headers,
-        highDpi: _highDpi,
-      ).timeout(const Duration(seconds: 10));
+      final sheet = url is SpriteSheet
+          ? url
+          : await SpriteSheet.load(
+              url as String,
+              httpClient: layer.httpClient ?? host.httpClient,
+              headers: _style.source.headers,
+              highDpi: _highDpi,
+            ).timeout(const Duration(seconds: 10));
       if (!isAttached || _spriteUrl != url) return;
       _sprites = sheet;
       _spriteTexture = await Texture2D.fromImage(
@@ -270,6 +277,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   void _inspectStyle() {
     _hasExtrusions = _style.layers.any((l) => l is ExtrusionStyle);
     _hasLabels = layer.showLabels && _style.layers.any((l) => l is SymbolStyle);
+    _hasMarkers = _style.layers.any((l) => l is SymbolStyle && l.allowOverlap);
   }
 
   Future<void> _loadMaterials() async {
@@ -769,10 +777,12 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         sprites: _sprites,
         // A tile shown past its own zoom covers many screens: it needs
         // more labels to fill each of them.
-        maxLabels: (72 << (2 * (mesh.styleZoom - mesh.id.z).clamp(0, 2))).clamp(
-          72,
-          640,
-        ),
+        maxLabels: _hasMarkers
+            ? 8192
+            : (72 << (2 * (mesh.styleZoom - mesh.id.z).clamp(0, 2))).clamp(
+                72,
+                640,
+              ),
       );
       if (atlas == null || !isAttached) return;
       mesh.labels = LabelSet(atlas);

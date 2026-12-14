@@ -36,6 +36,19 @@ class SpriteImage {
   double get displayHeight => height / pixelRatio;
 }
 
+/// Paints one picture of a sheet made with [SpriteSheet.paint].
+@immutable
+class SpritePainter {
+  /// Creates a painter of a picture of [size] logical pixels.
+  const SpritePainter(this.size, this.paint);
+
+  /// The size of the picture in logical pixels.
+  final ui.Size size;
+
+  /// Paints the picture on [canvas], from the origin to [size].
+  final void Function(ui.Canvas canvas, ui.Size size) paint;
+}
+
 /// A sprite sheet in the MapLibre / Mapbox format: one picture holding many
 /// small images (icons, road shields, fill patterns) and an index of where
 /// each one is.
@@ -47,6 +60,87 @@ class SpriteSheet {
   /// its [image].
   factory SpriteSheet.fromJson(Map<String, Object?> index, ui.Image image) =>
       SpriteSheet(image, parseSpriteIndex(index));
+
+  /// Makes a sheet of pictures of your own, such as the icons of markers:
+  /// [images] by the names that style layers call them (`iconImage`,
+  /// `pattern`). [pixelRatio] is the number of pixels of the pictures per
+  /// logical pixel: 2 for pictures made for dense screens.
+  factory SpriteSheet.fromImages(
+    Map<String, ui.Image> images, {
+    double pixelRatio = 1,
+  }) {
+    // One row, each picture with a clear pixel around it.
+    var width = 1, height = 2;
+    final index = <String, SpriteImage>{};
+    for (final entry in images.entries) {
+      final image = entry.value;
+      index[entry.key] = SpriteImage(
+        x: width,
+        y: 1,
+        width: image.width,
+        height: image.height,
+        pixelRatio: pixelRatio,
+      );
+      width += image.width + 1;
+      if (image.height + 2 > height) height = image.height + 2;
+    }
+    final recorder = ui.PictureRecorder();
+    final canvas = ui.Canvas(recorder);
+    for (final entry in images.entries) {
+      final at = index[entry.key]!;
+      canvas.drawImage(
+        entry.value,
+        ui.Offset(at.x.toDouble(), at.y.toDouble()),
+        ui.Paint(),
+      );
+    }
+    final picture = recorder.endRecording();
+    final sheet = picture.toImageSync(width, height);
+    picture.dispose();
+    return SpriteSheet(sheet, index);
+  }
+
+  /// Makes a sheet of pictures drawn here: every entry of [painters]
+  /// paints one picture of its [SpritePainter.size] in logical pixels. The
+  /// sheet has [pixelRatio] pixels per logical pixel.
+  factory SpriteSheet.paint(
+    Map<String, SpritePainter> painters, {
+    double pixelRatio = 3,
+  }) {
+    var width = 1, height = 2;
+    final index = <String, SpriteImage>{};
+    for (final entry in painters.entries) {
+      final w = (entry.value.size.width * pixelRatio).ceil();
+      final h = (entry.value.size.height * pixelRatio).ceil();
+      index[entry.key] = SpriteImage(
+        x: width,
+        y: 1,
+        width: w,
+        height: h,
+        pixelRatio: pixelRatio,
+      );
+      width += w + 1;
+      if (h + 2 > height) height = h + 2;
+    }
+    final recorder = ui.PictureRecorder();
+    final canvas = ui.Canvas(recorder);
+    for (final entry in painters.entries) {
+      final at = index[entry.key]!;
+      canvas
+        ..save()
+        ..translate(at.x.toDouble(), at.y.toDouble())
+        ..clipRect(
+          ui.Rect.fromLTWH(0, 0, at.width.toDouble(), at.height.toDouble()),
+        )
+        ..scale(pixelRatio);
+      entry.value.paint(canvas, entry.value.size);
+      canvas.restore();
+    }
+    final picture = recorder.endRecording();
+    final sheet = picture.toImageSync(width, height);
+    picture.dispose();
+    return SpriteSheet(sheet, index);
+  }
 
   /// The picture.
   final ui.Image image;

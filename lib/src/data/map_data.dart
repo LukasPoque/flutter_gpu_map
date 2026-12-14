@@ -1,10 +1,12 @@
 import 'dart:typed_data';
 
 import '../geo/lat_lng.dart';
+import '../mvt/vector_tile.dart' show GeometryType;
 import '../geo/tile_id.dart';
 import '../geo/web_mercator.dart';
 import '../mvt/vector_tile_writer.dart';
 import '../tiles/tile_source.dart';
+import 'clustering.dart';
 import 'data_tiles.dart';
 import 'map_feature.dart';
 
@@ -37,8 +39,16 @@ class MapData {
   /// [maxZoom] is the deepest zoom tiles are cut for; closer in, those
   /// tiles are magnified, which keeps the positions exact to a hand's
   /// width at the default of 16.
-  MapData(this.features, {this.maxZoom = 16, this.attribution})
-    : assert(maxZoom >= 0 && maxZoom <= 22);
+  ///
+  /// With [cluster], points that come close together on screen are shown
+  /// as one cluster; see [MapClustering].
+  MapData(
+    this.features, {
+    this.maxZoom = 16,
+    this.attribution,
+    MapClustering? cluster,
+  }) : assert(maxZoom >= 0 && maxZoom <= 22),
+       cluster = cluster == null ? null : fitClustering(cluster, maxZoom);
 
   /// Creates data from [GeoJSON](https://geojson.org), as text or already
   /// decoded; see [MapFeature.fromGeoJson].
@@ -46,10 +56,12 @@ class MapData {
     Object geoJson, {
     int maxZoom = 16,
     String? attribution,
+    MapClustering? cluster,
   }) => MapData(
     MapFeature.fromGeoJson(geoJson),
     maxZoom: maxZoom,
     attribution: attribution,
+    cluster: cluster,
   );
 
   /// The features.
@@ -60,6 +72,9 @@ class MapData {
 
   /// The credit line the data needs on the map, if any.
   final String? attribution;
+
+  /// How points are gathered into clusters, or null when they are not.
+  final MapClustering? cluster;
 
   /// The data as a source of vector tiles, each with one layer without a
   /// name: for a [MapStyle] of your own, or a `HeatmapLayer` of your
@@ -75,8 +90,64 @@ class MapData {
       ProjectedFeature.of(features[i], i),
   ];
 
+  // Everything but the points, which are clustered.
+  late final List<ProjectedFeature> _shapes = [
+    for (final feature in _projected)
+      if (feature.type != GeometryType.point) feature,
+  ];
+
+  // For each clustered point the feature it is of.
+  late final Int32List _owner;
+
+  late final ClusterIndex? _clusters = () {
+    final options = cluster;
+    if (options == null) return null;
+    final xs = <double>[], ys = <double>[], owner = <int>[];
+    for (var i = 0; i < _projected.length; i++) {
+      final feature = _projected[i];
+      if (feature.type != GeometryType.point) continue;
+      for (final path in feature.paths) {
+        for (var k = 0; k + 1 < path.length; k += 2) {
+          xs.add(path[k]);
+          ys.add(path[k + 1]);
+          owner.add(i);
+        }
+      }
+    }
+    _owner = Int32List.fromList(owner);
+    return ClusterIndex(
+      Float64List.fromList(xs),
+      Float64List.fromList(ys),
+      options,
+    );
+  }();
+
+  final _byZoom = <int, List<ProjectedFeature>>{};
+
   /// What the tiles of zoom [zoom] are cut from.
-  Iterable<ProjectedFeature> featuresAt(int zoom) => _projected;
+  Iterable<ProjectedFeature> featuresAt(int zoom) {
+    final clusters = _clusters;
+    if (clusters == null) return _projected;
+    final level = zoom.clamp(0, clusters.options.maxZoom + 1);
+    return _byZoom[level] ??= [
+      ..._shapes,
+      ...clusterFeatures(clusters, level, _projected, _owner),
+    ];
+  }
+
+  /// The zoom at which the cluster with the property `cluster_id` of
+  /// [clusterId] falls apart: zoom there when it is tapped.
+  double clusterExpansionZoom(int clusterId) =>
+      (_clusters?.expansionZoom(clusterId) ?? maxZoom).toDouble();
+
+  /// The features the cluster [clusterId] stands for.
+  List<MapFeature> clusterFeaturesOf(int clusterId) {
+    final clusters = _clusters;
+    if (clusters == null) return const [];
+    return [
+      for (final point in clusters.leaves(clusterId)) features[_owner[point]],
+    ];
+  }
 
   /// The vector tile [id] of the data, or null when nothing of it is there.
   Future<Uint8List?> tile(TileId id) async {

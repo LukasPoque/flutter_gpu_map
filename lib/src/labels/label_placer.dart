@@ -120,6 +120,11 @@ class LabelPlacer {
     }
 
     for (final item in items) {
+      // A marker shows wherever it is.
+      if (item.sprite.overlap) {
+        item.labels.shown[item.index] = 1;
+        continue;
+      }
       // The same name again close by (a street crossing a tile edge, or
       // shown by two tiles) is noise.
       final text = item.sprite.text;

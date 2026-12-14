@@ -7,6 +7,7 @@ import '../data/map_feature.dart';
 import '../geo/lat_lng.dart';
 import '../style/filter.dart';
 import '../style/map_style.dart';
+import '../style/sprite_sheet.dart';
 import '../style/style_layer.dart';
 import '../style/zoom_value.dart';
 import 'vector_tile_layer.dart';
@@ -15,10 +16,17 @@ import 'vector_tile_layer.dart';
 /// values keeps its style (styles are compared by identity).
 final _stylesOf = Expando<List<MapStyle>>('styles');
 
-MapStyle _styleFor(MapData data, List<StyleLayer> styles, String? sprite) {
+MapStyle _styleFor(
+  MapData data,
+  List<StyleLayer> styles,
+  String? sprite, [
+  SpriteSheet? images,
+]) {
   final known = _stylesOf[data] ??= [];
   for (final style in known) {
-    if (style.sprite == sprite && listEquals(style.layers, styles)) {
+    if (style.sprite == sprite &&
+        identical(style.images, images) &&
+        listEquals(style.layers, styles)) {
       return style;
     }
   }
@@ -29,6 +37,7 @@ MapStyle _styleFor(MapData data, List<StyleLayer> styles, String? sprite) {
     background: const Color(0x00000000),
     layers: List.unmodifiable(styles),
     sprite: sprite,
+    images: images,
   );
   known.add(style);
   if (known.length > 4) known.removeAt(0);
@@ -65,6 +74,7 @@ class DataLayer extends VectorTileLayer {
     required this.data,
     required this.styles,
     this.sprite,
+    this.images,
     super.showLabels,
     super.maxCachedTiles,
   });
@@ -79,8 +89,13 @@ class DataLayer extends VectorTileLayer {
   /// and patterns that [styles] name; see [MapStyle.sprite].
   final String? sprite;
 
+  /// The icons and patterns that [styles] name, as a sheet made in the app
+  /// (`SpriteSheet.fromImages`, `SpriteSheet.paint`); comes before [sprite].
+  /// Keep the sheet: another one draws the layer again.
+  final SpriteSheet? images;
+
   @override
-  MapStyle get effectiveStyle => _styleFor(data, styles, sprite);
+  MapStyle get effectiveStyle => _styleFor(data, styles, sprite, images);
 }
 
 /// A line of a [PolylineLayer].
@@ -202,22 +217,25 @@ class MapPolygon {
 /// kept for the last few lists, so that a layer built again with equal
 /// shapes is not cut into tiles again.
 class _Shapes<T> {
-  final _known = <(List<T>, MapData, MapStyle)>[];
+  final _known = <(List<T>, Object?, MapData, MapStyle)>[];
 
+  /// What [build] made of [shapes] and of the [look] of the layer as a
+  /// whole, or makes now.
   (MapData, MapStyle) of(
     List<T> shapes,
-    (List<MapFeature>, List<StyleLayer>) Function() build,
-  ) {
+    (MapData, List<StyleLayer>, SpriteSheet?) Function() build, {
+    Object? look,
+  }) {
     for (var i = _known.length - 1; i >= 0; i--) {
-      final (list, data, style) = _known[i];
-      if (identical(list, shapes) || listEquals(list, shapes)) {
+      final (list, itsLook, data, style) = _known[i];
+      if (itsLook == look &&
+          (identical(list, shapes) || listEquals(list, shapes))) {
         return (data, style);
       }
     }
-    final (features, styles) = build();
-    final data = MapData(features);
-    final style = _styleFor(data, styles, null);
-    _known.add((List.unmodifiable(shapes), data, style));
+    final (data, styles, images) = build();
+    final style = _styleFor(data, styles, null, images);
+    _known.add((List.unmodifiable(shapes), look, data, style));
     if (_known.length > 6) _known.removeAt(0);
     return (data, style);
   }
@@ -271,7 +289,7 @@ class PolylineLayer extends VectorTileLayer {
       );
     }
     return (
-      features,
+      MapData(features),
       [
         // The borders under every line, so that lines that meet join up.
         for (var i = 0; i < first.length; i++)
@@ -295,6 +313,7 @@ class PolylineLayer extends VectorTileLayer {
             dash: first[i].dash,
           ),
       ],
+      null,
     );
   });
 
@@ -345,7 +364,7 @@ class PolygonLayer extends VectorTileLayer {
       );
     }
     return (
-      features,
+      MapData(features),
       [
         for (var i = 0; i < first.length; i++) ...[
           if (first[i].color.a > 0)
@@ -364,6 +383,7 @@ class PolygonLayer extends VectorTileLayer {
             ),
         ],
       ],
+      null,
     );
   });
 

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 import 'package:flutter_scene/scene.dart'
@@ -181,6 +183,43 @@ class _MapPageState extends State<MapPage> {
     ],
   });
 
+  /// Markers drawn on the GPU (`&markers=5000`): that many of them spread
+  /// over Berlin, gathered into clusters unless `&cluster=0`.
+  List<MapPin> _markers = const [];
+  bool _cluster = true;
+
+  static List<MapPin> _randomMarkers(int count) {
+    final random = math.Random(1);
+    // Around a few centers, as places of a city are.
+    const centers = [
+      LatLng(52.5200, 13.4050),
+      LatLng(52.5163, 13.3777),
+      LatLng(52.5075, 13.3320),
+      LatLng(52.4990, 13.4180),
+      LatLng(52.5400, 13.4130),
+    ];
+    double spread() =>
+        (random.nextDouble() +
+            random.nextDouble() +
+            random.nextDouble() -
+            1.5) *
+        0.02;
+    return [
+      for (var i = 0; i < count; i++)
+        MapPin(
+          position: LatLng(
+            centers[i % centers.length].latitude + spread(),
+            centers[i % centers.length].longitude + spread() * 1.6,
+          ),
+          icon: i % 7 == 0
+              ? const MarkerIcon.dot(color: Color(0xFF2E7D32))
+              : const MarkerIcon.pin(),
+          label: i % 50 == 0 ? 'Place $i' : null,
+          data: i,
+        ),
+    ];
+  }
+
   /// Place and street names on Google's 3D model (`&labels=0` for none).
   bool _labels = true;
 
@@ -331,6 +370,8 @@ class _MapPageState extends State<MapPage> {
     _heat = query['heat'] == '1';
     _labels = query['labels'] != '0';
     _shapes = query['shapes'] == '1';
+    _markers = _randomMarkers(int.tryParse(query['markers'] ?? '') ?? 0);
+    _cluster = query['cluster'] != '0';
     if (query['document'] case final document?) _loadDocument(document);
     // &probe=1 asks, once the map has loaded, what lies under the middle of
     // the screen, as a tap there would: for trying picking without a finger.
@@ -742,6 +783,12 @@ class _MapPageState extends State<MapPage> {
         ],
       ),
     ],
+    if (_markers.isNotEmpty && !_photorealistic)
+      MarkerLayer(
+        markers: _markers,
+        cluster: _cluster ? const MapClustering() : null,
+        fontFamily: _font,
+      ),
     if (_hillshade && !_photorealistic) const HillshadeLayer(),
     if (_contours && !_photorealistic) ContourLayer(labelFontFamily: _font),
     if (_trails case final kind? when !_photorealistic)

@@ -39,6 +39,15 @@ enum SymbolPlacement {
   line,
 }
 
+/// The point of an icon that sits on the place it marks.
+enum SymbolAnchor {
+  /// The middle of the icon: a dot, a badge.
+  center,
+
+  /// The middle of its lower edge: a pin, a flag.
+  bottom,
+}
+
 /// One drawing instruction of a [MapStyle]: which features of which source
 /// layer to draw, and how. Layers draw in list order, later ones on top.
 @immutable
@@ -299,6 +308,8 @@ class SymbolStyle extends StyleLayer {
     this.iconTextFit = false,
     this.textOverIcon = false,
     this.upright = false,
+    this.iconAnchor = SymbolAnchor.center,
+    this.allowOverlap = false,
   });
 
   /// The feature properties to read the label text from; the first one a
@@ -326,6 +337,15 @@ class SymbolStyle extends StyleLayer {
   /// With [SymbolPlacement.line]: places the labels along the line but lets
   /// them face the screen instead of following the line, like road shields.
   final bool upright;
+
+  /// Which point of the icon sits on the place: its middle, or the middle
+  /// of its lower edge for a pin.
+  final SymbolAnchor iconAnchor;
+
+  /// Shows every label of the layer, also where labels cover each other:
+  /// for markers, which must not go missing. Labels of the layer that look
+  /// the same are drawn from one picture, so there can be thousands.
+  final bool allowOverlap;
 
   /// Whether labels sit on points or follow lines.
   final SymbolPlacement placement;
@@ -389,6 +409,8 @@ class SymbolStyle extends StyleLayer {
     iconTextFit,
     textOverIcon,
     upright,
+    iconAnchor,
+    allowOverlap,
     placement,
     size,
     color,
