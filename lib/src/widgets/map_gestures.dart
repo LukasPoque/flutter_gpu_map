@@ -6,6 +6,72 @@ import 'package:flutter/widgets.dart';
 
 import '../camera/map_controller.dart';
 
+/// Which gestures move the camera of a map.
+///
+/// ```dart
+/// GpuMap(interactions: const MapInteractions(rotate: false, tilt: false))
+/// ```
+@immutable
+class MapInteractions {
+  /// Every gesture, unless turned off here.
+  const MapInteractions({
+    this.drag = true,
+    this.pinchZoom = true,
+    this.scrollZoom = true,
+    this.doubleTapZoom = true,
+    this.rotate = true,
+    this.tilt = true,
+  });
+
+  /// Every gesture.
+  static const MapInteractions all = MapInteractions();
+
+  /// No gesture: the camera moves from code only.
+  static const MapInteractions none = MapInteractions(
+    drag: false,
+    pinchZoom: false,
+    scrollZoom: false,
+    doubleTapZoom: false,
+    rotate: false,
+    tilt: false,
+  );
+
+  /// Dragging pans the map, with momentum.
+  final bool drag;
+
+  /// Pinching, on the screen or on a trackpad, zooms.
+  final bool pinchZoom;
+
+  /// The scroll wheel zooms.
+  final bool scrollZoom;
+
+  /// A double tap zooms in. Without it single taps are reported at once,
+  /// not after the wait for a second tap.
+  final bool doubleTapZoom;
+
+  /// Twisting two fingers, or dragging with the right button or Ctrl,
+  /// turns the map.
+  final bool rotate;
+
+  /// Dragging two fingers up or down, or dragging with the right button
+  /// or Ctrl, tilts the map.
+  final bool tilt;
+
+  @override
+  bool operator ==(Object other) =>
+      other is MapInteractions &&
+      other.drag == drag &&
+      other.pinchZoom == pinchZoom &&
+      other.scrollZoom == scrollZoom &&
+      other.doubleTapZoom == doubleTapZoom &&
+      other.rotate == rotate &&
+      other.tilt == tilt;
+
+  @override
+  int get hashCode =>
+      Object.hash(drag, pinchZoom, scrollZoom, doubleTapZoom, rotate, tilt);
+}
+
 /// Turns pointer input into camera moves on a [MapController].
 ///
 /// * drag: pan, with momentum
@@ -20,6 +86,7 @@ class MapGestures extends StatefulWidget {
     super.key,
     required this.controller,
     required this.enabled,
+    this.interactions = MapInteractions.all,
     this.onTap,
     this.onLongPress,
     this.child,
@@ -30,6 +97,9 @@ class MapGestures extends StatefulWidget {
 
   /// Whether camera gestures are handled. Taps are reported either way.
   final bool enabled;
+
+  /// Which of the gestures are handled.
+  final MapInteractions interactions;
 
   /// Called with the position of a tap.
   final ValueChanged<Offset>? onTap;
@@ -60,6 +130,7 @@ class _MapGesturesState extends State<MapGestures> {
   Offset _doubleTapPosition = Offset.zero;
 
   MapController get _controller => widget.controller;
+  MapInteractions get _on => widget.interactions;
 
   void _onPointerDown(PointerDownEvent event) {
     _trackpad = false;
@@ -67,7 +138,9 @@ class _MapGesturesState extends State<MapGestures> {
   }
 
   void _onScaleStart(ScaleStartDetails details) {
-    _controller.stop();
+    _controller
+      ..gestureActive = true
+      ..stop();
     _lastFocal = _startFocal = details.localFocalPoint;
     _lastScale = 1;
     _lastRotation = 0;
@@ -85,14 +158,13 @@ class _MapGesturesState extends State<MapGestures> {
     final focal = details.localFocalPoint;
     final delta = focal - _lastFocal;
     if (_orbit) {
-      _controller
-        ..rotateBy(delta.dx * 0.5)
-        ..pitchBy(-delta.dy * 0.35);
+      if (_on.rotate) _controller.rotateBy(delta.dx * 0.5);
+      if (_on.tilt) _controller.pitchBy(-delta.dy * 0.35);
       _lastFocal = focal;
       return;
     }
     if (details.pointerCount < 2) {
-      _controller.drag(_lastFocal, focal);
+      if (_on.drag) _controller.drag(_lastFocal, focal);
       _lastFocal = focal;
       return;
     }
@@ -109,7 +181,7 @@ class _MapGesturesState extends State<MapGestures> {
         if (spread > 0.06 || twist > 0.12 || travel.dx.abs() > 14) {
           _mode = _TwoFingerMode.zoomRotate;
         } else if (travel.dy.abs() > 14) {
-          _mode = _TwoFingerMode.tilt;
+          _mode = _on.tilt ? _TwoFingerMode.tilt : _TwoFingerMode.zoomRotate;
         }
       }
     }
@@ -119,13 +191,13 @@ class _MapGesturesState extends State<MapGestures> {
       return;
     }
 
-    _controller.drag(_lastFocal, focal);
-    if (details.scale > 0 && _lastScale > 0) {
+    if (_on.drag) _controller.drag(_lastFocal, focal);
+    if (_on.pinchZoom && details.scale > 0 && _lastScale > 0) {
       final zoom = math.log(details.scale / _lastScale) / math.ln2;
       if (zoom != 0) _controller.zoomBy(zoom, focal: focal);
     }
     // Ignore the small twist that comes with every pinch.
-    if (!_rotating && details.rotation.abs() > 0.14) {
+    if (_on.rotate && !_rotating && details.rotation.abs() > 0.14) {
       _rotating = true;
       _lastRotation = details.rotation;
     }
@@ -139,19 +211,28 @@ class _MapGesturesState extends State<MapGestures> {
   }
 
   void _onScaleEnd(ScaleEndDetails details) {
-    if (!_orbit && _pointers == 1 && !_trackpad) {
+    _controller.gestureActive = false;
+    if (_on.drag && !_orbit && _pointers == 1 && !_trackpad) {
       _controller.fling(details.velocity.pixelsPerSecond);
     }
   }
 
+  @override
+  void dispose() {
+    _controller.gestureActive = false;
+    super.dispose();
+  }
+
   void _onPointerSignal(PointerSignalEvent event) {
     if (event is PointerScrollEvent) {
+      if (!_on.scrollZoom) return;
       GestureBinding.instance.pointerSignalResolver.register(event, (event) {
         final scroll = event as PointerScrollEvent;
         final delta = (-scroll.scrollDelta.dy * 0.004).clamp(-1.0, 1.0);
         _controller.zoomSmoothlyBy(delta, focal: scroll.localPosition);
       });
     } else if (event is PointerScaleEvent) {
+      if (!_on.pinchZoom) return;
       GestureBinding.instance.pointerSignalResolver.register(event, (event) {
         final scale = event as PointerScaleEvent;
         _controller
@@ -191,7 +272,7 @@ class _MapGesturesState extends State<MapGestures> {
                     ..onUpdate = _onScaleUpdate
                     ..onEnd = _onScaleEnd,
                 ),
-          if (enabled)
+          if (enabled && _on.doubleTapZoom)
             DoubleTapGestureRecognizer:
                 GestureRecognizerFactoryWithHandlers<
                   DoubleTapGestureRecognizer

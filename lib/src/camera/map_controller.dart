@@ -414,7 +414,22 @@ class MapController extends ChangeNotifier {
     var bearing = camera.bearing % 360;
     if (bearing > 180) bearing -= 360;
     final pitch = camera.pitch.clamp(0.0, _maxPitch);
-    final wrapped = camera.center.wrapped;
+    var wrapped = camera.center.wrapped;
+    final bounds = _bounds;
+    if (bounds != null) {
+      final south = bounds.southwest.latitude;
+      final north = bounds.northeast.latitude;
+      final west = bounds.southwest.longitude;
+      final east = bounds.northeast.longitude;
+      final latitude = wrapped.latitude.clamp(south, north);
+      // Bounds that span the antimeridian are kept in latitude only.
+      final longitude = west <= east
+          ? wrapped.longitude.clamp(west, east)
+          : wrapped.longitude;
+      if (latitude != wrapped.latitude || longitude != wrapped.longitude) {
+        wrapped = LatLng(latitude, longitude);
+      }
+    }
     final p = WebMercator.project(wrapped);
     var y = p.y;
     final size = _size;
@@ -465,13 +480,16 @@ class MapController extends ChangeNotifier {
     required double minZoom,
     required double maxZoom,
     required double maxPitch,
+    LatLngBounds? bounds,
   }) {
     final changed =
         size != _size ||
         minZoom != _minZoom ||
         maxZoom != _maxZoom ||
-        maxPitch != _maxPitch;
+        maxPitch != _maxPitch ||
+        bounds != _bounds;
     if (!changed) return;
+    _bounds = bounds;
     _size = size;
     _minZoom = minZoom;
     _maxZoom = math.max(maxZoom, minZoom);
@@ -482,6 +500,19 @@ class MapController extends ChangeNotifier {
   /// Called by the map when its terrain appears, changes or goes away.
   @internal
   set terrain(ViewportTerrain? value) => _terrain = value;
+
+  /// Set by the map's gestures: whether fingers are moving the camera.
+  @internal
+  bool gestureActive = false;
+
+  /// Whether the camera is moving or about to: an animation or momentum is
+  /// running, or a gesture is under way.
+  bool get isMoving => isAnimating || gestureActive;
+
+  /// The area the center of the camera is kept in, or null for the whole
+  /// world; set by `GpuMap.cameraBounds`.
+  LatLngBounds? get bounds => _bounds;
+  LatLngBounds? _bounds;
 
   /// Set by the map: asks its layers what lies under a point of the screen.
   @internal
@@ -538,8 +569,9 @@ class MapController extends ChangeNotifier {
       } else {
         final before = _camera.zoom;
         zoomBy(remaining * (1 - math.exp(-dt * 14)), focal: _zoomFocal);
-        // A limit was hit; nothing left to do.
-        if (_camera.zoom == before) {
+        // A limit was hit; nothing left to do. (No time has passed in the
+        // first frame after a rest: that is no limit.)
+        if (dt > 0 && _camera.zoom == before) {
           _zoomTarget = null;
           notifyListeners();
         }

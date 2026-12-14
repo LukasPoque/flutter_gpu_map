@@ -220,6 +220,12 @@ class _MapPageState extends State<MapPage> {
     ];
   }
 
+  /// `&bounds=1` keeps the camera over Berlin, `&gestures=flat` leaves out
+  /// turning and tilting, `&events=1` prints when the camera comes to rest.
+  bool _bounded = false;
+  bool _flatGestures = false;
+  bool _events = false;
+
   /// Place and street names on Google's 3D model (`&labels=0` for none).
   bool _labels = true;
 
@@ -370,6 +376,9 @@ class _MapPageState extends State<MapPage> {
     _heat = query['heat'] == '1';
     _labels = query['labels'] != '0';
     _shapes = query['shapes'] == '1';
+    _bounded = query['bounds'] == '1';
+    _flatGestures = query['gestures'] == 'flat';
+    _events = query['events'] == '1';
     _markers = _randomMarkers(int.tryParse(query['markers'] ?? '') ?? 0);
     _cluster = query['cluster'] != '0';
     if (query['document'] case final document?) _loadDocument(document);
@@ -827,6 +836,23 @@ class _MapPageState extends State<MapPage> {
         sky: _document?.sky ?? _sky,
         backgroundColor: _document?.background,
         maxZoom: 24,
+        interactions: _flatGestures
+            ? const MapInteractions(rotate: false, tilt: false)
+            : MapInteractions.all,
+        cameraBounds: _bounded
+            ? const LatLngBounds(
+                southwest: LatLng(52.34, 13.09),
+                northeast: LatLng(52.68, 13.76),
+              )
+            : null,
+        minZoom: _bounded ? 9 : 0,
+        onCameraIdle: _events
+            ? (camera) => debugPrint(
+                'Idle: ${camera.center.latitude.toStringAsFixed(4)}, '
+                '${camera.center.longitude.toStringAsFixed(4)} '
+                'zoom ${camera.zoom.toStringAsFixed(2)}',
+              )
+            : null,
         layers: _document?.layers ?? _layers,
         children: [
           const MapMarker(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -62,6 +63,8 @@ class GpuMap extends StatefulWidget {
     this.cache,
     this.projection = MapProjection.globe,
     this.interactive = true,
+    this.interactions = MapInteractions.all,
+    this.cameraBounds,
     this.minZoom = 0,
     this.maxZoom = 22,
     this.maxPitch,
@@ -72,6 +75,7 @@ class GpuMap extends StatefulWidget {
     this.onTap,
     this.onLongPress,
     this.onCameraChanged,
+    this.onCameraIdle,
     this.children = const [],
   });
 
@@ -104,6 +108,15 @@ class GpuMap extends StatefulWidget {
 
   /// Whether the user can pan, zoom, rotate and tilt the map.
   final bool interactive;
+
+  /// Which gestures move the camera when the map is [interactive]: turn
+  /// off rotating and tilting for a map that stays north up and flat, say.
+  final MapInteractions interactions;
+
+  /// The area the center of the camera is kept in, by gestures and from
+  /// code alike. Null (the default) is the whole world. Use [minZoom] to
+  /// keep the user from zooming out of it.
+  final LatLngBounds? cameraBounds;
 
   /// The lowest zoom level the camera can reach.
   final double minZoom;
@@ -145,6 +158,12 @@ class GpuMap extends StatefulWidget {
 
   /// Called whenever the camera moves, by gesture, animation or controller.
   final ValueChanged<MapCamera>? onCameraChanged;
+
+  /// Called when the camera has come to rest after it moved: the gesture
+  /// is over, its momentum has run out, an animation has ended. The moment
+  /// to load what belongs to the new view (see
+  /// `MapController.visibleBounds`).
+  final ValueChanged<MapCamera>? onCameraIdle;
 
   /// Widgets drawn over the map: [MapMarker]s pinned to places, buttons, a
   /// search field. They are laid out in a [Stack] that fills the map, so
@@ -475,6 +494,26 @@ class _GpuMapState extends State<GpuMap>
   void _onCameraChanged() {
     requestFrame();
     widget.onCameraChanged?.call(_controller.camera);
+    _moved = true;
+    _idleTimer?.cancel();
+    _idleTimer = Timer(_idleAfter, _checkIdle);
+  }
+
+  // The camera is at rest when nothing has moved it for this long and
+  // nothing is about to.
+  static const _idleAfter = Duration(milliseconds: 80);
+  Timer? _idleTimer;
+  bool _moved = false;
+
+  void _checkIdle() {
+    if (!mounted || !_moved) return;
+    if (_controller.isMoving) {
+      // A finger rests on the map, or an animation pauses: ask again.
+      _idleTimer = Timer(_idleAfter, _checkIdle);
+      return;
+    }
+    _moved = false;
+    widget.onCameraIdle?.call(_controller.camera);
   }
 
   @override
@@ -763,6 +802,7 @@ class _GpuMapState extends State<GpuMap>
             minZoom: widget.minZoom,
             maxZoom: widget.maxZoom,
             maxPitch: widget.maxPitch ?? (widget.sky == null ? 60 : 80),
+            bounds: widget.cameraBounds,
           );
         }
         return _GpuMapScope(
@@ -782,6 +822,7 @@ class _GpuMapState extends State<GpuMap>
                 MapGestures(
                   controller: _controller,
                   enabled: widget.interactive,
+                  interactions: widget.interactions,
                   onTap: onTap == null && !layersTakeTaps ? null : _tapped,
                   onLongPress: onLongPress == null
                       ? null
@@ -815,6 +856,7 @@ class _GpuMapState extends State<GpuMap>
 
   @override
   void dispose() {
+    _idleTimer?.cancel();
     _controller
       ..removeListener(_onCameraChanged)
       ..hitTester = null;
