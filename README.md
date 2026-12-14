@@ -24,9 +24,14 @@ This code shows a full interactive map. The map data comes from
 | --- | --- | --- |
 | ![A flat vector map of Berlin](doc/images/map_2d.jpg) | ![A tilted map of Berlin with 3D buildings](doc/images/map_25d.jpg) | ![The vector map as a globe](doc/images/globe.jpg) |
 
+| Sky | Sky above terrain | Custom sky |
+| --- | --- | --- |
+| ![A tilted map of Berlin with a sky above the horizon](doc/images/sky.jpg) | ![Mountains with a sky above the horizon](doc/images/sky_terrain.jpg) | ![A map with an evening sky and a low sun](doc/images/sky_custom.jpg) |
+
 - The widget draws OpenStreetMap vector tiles with labels and icons.
 - When you tilt the camera, the buildings show their height.
 - When you zoom out, the map becomes a globe.
+- When you tilt the camera to the horizon, the map shows a sky.
 - You can pan, zoom, turn, and tilt the map with gestures or from code.
 
 ### Styles and image maps
@@ -35,9 +40,16 @@ This code shows a full interactive map. The map data comes from
 | --- | --- | --- |
 | ![A map with the OpenFreeMap Liberty style](doc/images/style_liberty.jpg) | ![A dark map of Berlin with 3D buildings](doc/images/theme_dark.jpg) | ![An OpenTopoMap image map of the Zugspitze mountain](doc/images/raster_topo.jpg) |
 
+| Circle layer | Heatmap layer | Style document with all layer types |
+| --- | --- | --- |
+| ![A map with a red circle on each point of interest](doc/images/circles.jpg) | ![A heatmap of the points of interest in Berlin](doc/images/heatmap.jpg) | ![Terrain with image tiles, hillshade, a heatmap, circles, and labels from one style document](doc/images/style_document.jpg) |
+
 - You can write a map style in Dart.
 - You can load a MapLibre style document, with its icons and patterns.
+- A style document can contain vector, raster, hillshade, circle, and
+  heatmap layers.
 - A light theme and a dark theme are available. You can change each color.
+- Labels can use the fonts of your application.
 - A raster layer shows image tiles from OpenStreetMap, OpenTopoMap, CyclOSM,
   or your server.
 
@@ -58,10 +70,17 @@ This code shows a full interactive map. The map data comes from
 | --- | --- | --- |
 | ![Google Photorealistic 3D Tiles of Berlin](doc/images/tiles3d_google.jpg) | ![A blue sample tileset that replaces a part of the white tileset below it](doc/images/tiles3d_replace.jpg) | ![A point cloud of Melbourne on the vector map](doc/images/tiles3d_points.jpg) |
 
+| Names on a 3D model | Names from a large distance | Properties of a feature |
+| --- | --- | --- |
+| ![Street names and place names on the Google 3D model of Berlin](doc/images/tiles3d_labels.jpg) | ![District names on the Google 3D model of Berlin](doc/images/tiles3d_labels_far.jpg) | ![The position and the properties of a building that the user tapped](doc/images/tiles3d_pick.jpg) |
+
 - The widget loads OGC 3D Tiles 1.0 and 1.1, Cesium ion assets, and Google
   Photorealistic 3D Tiles.
 - When 3D Tiles layers overlap, the top layer replaces the layers below it.
 - The widget shows point clouds, also with Draco compression.
+- Place names and street names can stand on the surface of a 3D model.
+- A tap on a 3D model gives the position and the properties of the feature
+  at that position.
 
 ### Cache and offline use
 
@@ -147,12 +166,56 @@ final style = await MapStyleJson.load(
 GpuMap(layers: [VectorTileLayer(style: style)])
 ```
 
+Load all layers of a style document. This includes the raster, hillshade,
+and heatmap layers, the terrain, and the sky:
+
+```dart
+final document = await MapStyleJson.loadDocument(url);
+
+GpuMap(
+  layers: document.layers,
+  terrain: document.terrain,
+  sky: document.sky ?? const MapSky(),
+  backgroundColor: document.background,
+)
+```
+
+Use a font of your application for the labels:
+
+```dart
+VectorTileLayer(style: MapStyles.openFreeMap(fontFamily: 'Inter'))
+```
+
+### Sky
+
+The map shows a sky when the pitch is more than approximately 72 degrees.
+The default sky agrees with the colors of the map.
+
+```dart
+GpuMap(sky: const MapSky(sun: MapSun(azimuth: 135, elevation: 10)))
+
+GpuMap(sky: null, maxPitch: 60) // No sky.
+```
+
+### Heatmap
+
+```dart
+GpuMap(
+  layers: const [
+    VectorTileLayer(),
+    HeatmapLayer(
+      source: VectorTileSource.tileJson('https://tiles.openfreemap.org/planet'),
+      sourceLayer: 'poi',
+    ),
+  ],
+)
+```
+
 ### Terrain, hillshade, and contour lines
 
 ```dart
 const GpuMap(
   terrain: MapTerrain(),
-  maxPitch: 75,
   layers: [VectorTileLayer(), HillshadeLayer(), ContourLayer()],
 )
 ```
@@ -161,16 +224,32 @@ const GpuMap(
 
 ```dart
 GpuMap(
-  maxPitch: 75,
   layers: const [
     Tiles3DLayer.google(apiKey: '...'),
     // This layer replaces the Google model at its location.
     Tiles3DLayer.ion(assetId: 123456, accessToken: '...'),
+    // This layer puts the names of the vector map on the models.
+    VectorTileLayer(labelsOnly: true),
   ],
 )
 ```
 
 Use `Tiles3DLayer(url: ...)` for a tileset on your server.
+
+Get the feature that the user taps, for example an element of a BIM model:
+
+```dart
+Tiles3DLayer(
+  url: 'https://example.com/building/tileset.json',
+  onTap: (hit) {
+    print(hit.position);   // Latitude and longitude
+    print(hit.altitude);   // Height in meters
+    print(hit.properties); // For example {name: Door 12, class: IfcDoor}
+  },
+)
+```
+
+`MapController.hitTest` gives the same data for each point of the screen.
 
 ### Markers
 
@@ -223,14 +302,18 @@ cache.policy = MapCachePolicy.cacheOnly;
 
 ## Limits
 
-- We tested the builds for macOS, the web, Android (emulator), and iOS
-  (simulator). We did not test the builds for Linux and Windows.
-- The map has no sky. Thus the default maximum pitch is 60 degrees.
-- Labels use the fonts of the platform, not the glyphs of a style.
-- The style reader does not read raster, circle, and heatmap layers.
-- Vector layers, raster layers, and terrain do not follow the surface of
-  Google 3D Tiles.
-- The widget does not read the metadata of 3D Tiles.
+- Labels use the fonts of your application or of the platform. They do not
+  use the glyph files of a style.
+- The style reader does not calculate with feature properties. Such values
+  use their default.
+- Circles are flat on the ground. A heatmap becomes larger with the map
+  above the maximum zoom of its tiles.
+- On the surface of a 3D model, the map shows labels only. Areas and lines
+  of vector layers and raster layers do not follow that surface.
+- The widget reads the properties of 3D Tiles features. It cannot change
+  the color or the visibility of one feature.
+- IFC files are not 3D Tiles. Convert them first, for example with Cesium
+  ion.
 - On the web, the default cache keeps its data in memory only.
 
 ## Example application

@@ -1,5 +1,41 @@
 ## Unreleased
 
+* A sky above the horizon (`GpuMap.sky`, `MapSky`): by default one that
+  goes with the map, a day sky over a light map and a night sky over a dark
+  one, optionally with a sun (`MapSun`). The map fades into the haze of the
+  sky toward the horizon, and the sky gives way to space as the map turns
+  into a globe. `MapSky.custom` takes any sky source of flutter_scene.
+  **Breaking:** on a map with a sky the camera tilts to 80° instead of 60°
+  (`GpuMap.maxPitch` is now nullable; pass `maxPitch: 60` or `sky: null`
+  for the old behavior). `MapFrame.haze` gives custom layers the color to
+  fade into.
+* Fonts for labels: `MapStyle.fontFamily` and `SymbolStyle.fontFamily`
+  (with fallbacks), a `fontFamily` argument on the ready-made styles,
+  `ContourLayer.labelFontFamily`, and `MapStyleJson.load(fonts: ...)`,
+  which maps the font names of a style to font families of the app.
+* `CircleStyle`: circles on points, with an outline; read from `circle`
+  layers of a style document.
+* `MapStyleJson.loadDocument` / `parseDocument` read a style as a whole
+  into a `MapStyleDocument`: the layers of every vector source, `raster`,
+  `hillshade` and `heatmap` layers as map layers in drawing order, and the
+  terrain, sky and camera the style names.
+* `HeatmapLayer`: the density of the points of a vector tile layer as
+  colors, as MapLibre's heatmap layers draw it. Image tile layers can be
+  made from the tiles around each tile (`ImageTileLayer.neighborhood`,
+  `pictureWith`).
+* `VectorTileLayer(labelsOnly: true)` draws only the labels of a style, for
+  names over image tiles or a 3D model. Over a 3D Tiles layer that is the
+  ground of the map (Google's Photorealistic 3D Tiles) the labels stand on
+  the surface of the model, and those behind a building are hidden.
+* Hit testing: `MapController.hitTest(point)` and `Tiles3DLayer.onTap`
+  report what a point of the screen hits on a 3D model: the place, its
+  height, and with `Tiles3DLayer.features` the feature of the model and its
+  properties, from the batch table of a `.b3dm` or the
+  `EXT_mesh_features` / `EXT_structural_metadata` extensions of a glTF
+  (also Draco-compressed). `GpuMap.onTap` now reports the place on a model
+  that was tapped rather than the ground behind it. Custom layers answer
+  through `MapLayerRenderer.hitTest`.
+
 * Fixed: a `MapMarker`, or any child that places itself with the
   controller, did not show before the camera first moved when the map got
   its size after the first frame, as it does on Android. Children are now

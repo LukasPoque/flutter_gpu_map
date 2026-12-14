@@ -35,6 +35,9 @@ What it draws:
 | Hillshade, contours | Shaded relief and contour lines with their heights, traced from elevation tiles |
 | 3D Tiles | OGC 3D Tiles 1.0 and 1.1, Cesium ion assets, Google's Photorealistic 3D Tiles, point clouds; a later tileset replaces the earlier ones where it stands |
 | Globe | Zoomed out, the same map on a sphere |
+| Sky | A sky above the horizon of a tilted map: built in, or any sky of flutter_scene |
+| Circles, heatmap | Points as circles, and the density of points as a heatmap |
+| Hit testing | What a tap hits on a 3D model: the place, the feature and its properties (BIM elements, buildings) |
 | Cache, offline | A cache for everything the map downloads, and region downloads for offline use |
 | Custom layers | Your own flutter_scene nodes on the map |
 
@@ -53,7 +56,7 @@ not been run.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 316 tests, no GPU and no network needed |
+| Tests | `test/`, 394 tests, no GPU and no network needed |
 | Example app | `example/` |
 
 ```sh
@@ -124,6 +127,10 @@ Where things are, by task:
 | Camera math, hit-testing, tile cover | `lib/src/camera/map_viewport.dart` |
 | Animations, `flyTo`, drag and zoom anchors | `lib/src/camera/map_controller.dart` |
 | Globe shape and bend | `lib/src/camera/map_globe.dart`, `GlobeBend` in the materials |
+| Sky and haze | `lib/src/widgets/map_sky.dart`, `_updateSky` in `gpu_map.dart` |
+| Heatmap | `lib/src/geometry/heatmap.dart`, `lib/src/layers/heatmap_layer.dart` |
+| Style documents as map layers | `readDocument` in `lib/src/style/style_json.dart` |
+| Features of 3D models, hit testing | `lib/src/tiles3d/tile_features.dart`, `hitTest` in `tiles3d_renderer.dart` |
 | Vector tile → triangles | `lib/src/geometry/tile_builder.dart`, `line_mesher.dart` |
 | Vector tile lifecycle on the GPU | `lib/src/render/vector_tile_renderer.dart` |
 | Raster and hillshade tiles | `lib/src/render/raster_tile_renderer.dart`, `image_tile_layer.dart` |
@@ -200,7 +207,8 @@ tilted, gestures, the attribution line, and a globe when zoomed out.
 | `projection` | `MapProjection.globe` | `mercator` keeps the map flat at every zoom. |
 | `interactive` | true | Gestures on or off. |
 | `minZoom`, `maxZoom` | 0, 22 | Limits of the camera zoom. |
-| `maxPitch` | 60 | Steepest tilt in degrees. There is no sky, so go above 60 only with terrain or 3D Tiles as ground. |
+| `maxPitch` | 80, or 60 without a sky | Steepest tilt in degrees. From about 72° the horizon is in view. |
+| `sky` | `MapSky()` | The sky above the horizon; null for none. See 4.12. |
 | `backgroundColor` | from the first layer | Color behind the map. |
 | `spaceColor` | `0xFF0B1220` | Color around the globe. |
 | `showAttribution` | true | The credit line in the bottom right corner. |
@@ -388,9 +396,12 @@ GpuMap(layers: [VectorTileLayer(style: style)])
 * building heights and colors read from feature properties;
 * the style's sprite sheet: icons, road shields, one-way arrows, patterns.
 
-Not read, and reported to `onWarning`: `raster`, `hillshade`, `circle` and
-`heatmap` layers, a second vector source, and expressions that compute with
-feature properties. Text is drawn with Flutter's fonts, not with the style's
+`MapStyleJson.load` gives the `MapStyle` of one vector source, with its
+`fill`, `line`, `circle`, `fill-extrusion` and `symbol` layers.
+`MapStyleJson.loadDocument` (4.14) reads the whole document: `raster`,
+`hillshade` and `heatmap` layers, further vector sources, terrain and sky.
+Not read, and reported to `onWarning`: expressions that compute with
+feature properties. Text is drawn with Flutter's fonts (4.13), not with the style's
 glyphs.
 
 ### 4.6 Image maps
@@ -743,6 +754,193 @@ OpenStreetMap data must be credited. `GpuMap` shows the attribution of its
 layers in the bottom right corner. With `showAttribution: false` the app has
 to show it elsewhere.
 
+### 4.12 Sky
+
+Tilted past about 72°, the camera sees the horizon. Above it the map draws
+a sky; toward it the map fades into the haze of that sky.
+
+```dart
+GpuMap(sky: const MapSky())                                  // the default
+GpuMap(sky: const MapSky(sun: MapSun(azimuth: 135, elevation: 10)))
+GpuMap(
+  sky: const MapSky(
+    zenithColor: Color(0xFF1B3A6B),
+    horizonColor: Color(0xFFF4D9B0),
+  ),
+)
+GpuMap(sky: null, maxPitch: 60)                              // no sky
+```
+
+The default sky goes with the map: a day sky over a light map, a night sky
+over a dark one, with a horizon that takes some of the color of the land.
+`MapSun` adds a sun at a compass direction and a height above the horizon.
+Zoomed out, where the map is a globe, the sky gives way to `spaceColor`.
+
+`MapSky.custom` shows any `SkySource` of flutter_scene instead: an
+`EnvironmentSkySource` for an environment image, a `ShaderSkySource` for a
+shader of your own, or one of its built-in skies with other settings. The
+builder gets the map's `Scene` and runs once; keep the `MapSky` object.
+Under such a sky the map draws its ground out to the horizon in
+`hazeColor`, which should be the color that sky has at the horizon.
+
+```dart
+static SkySource _evening(Scene scene) => GradientSkySource(
+  zenithColor: Vector3(0.04, 0.07, 0.22),   // linear RGB
+  horizonColor: Vector3(0.95, 0.42, 0.16),
+);
+
+GpuMap(sky: const MapSky.custom(_evening, hazeColor: Color(0xFFE7B291)))
+```
+
+A custom layer that fades toward the horizon reads the color to fade into
+from `MapFrame.haze` (null on a map without a sky).
+
+### 4.13 Fonts, circles and heatmaps
+
+**Fonts.** Labels are drawn by Flutter's text engine, in the platform's
+font unless a style names another: a font family the app declares in its
+`pubspec.yaml`, or one of the system.
+
+```dart
+MapStyles.openFreeMap(fontFamily: 'Inter')
+MapStyle(source: ..., layers: ..., fontFamily: 'Inter', fontFamilyFallback: ['Noto Sans'])
+SymbolStyle(id: 'places', ..., fontFamily: 'Merriweather')   // one layer
+ContourLayer(labelFontFamily: 'Inter')
+
+// The fonts a style document names: by full name or by family. A font
+// that is not in the map is looked for under its own family name
+// ("Noto Sans Regular" -> the family "Noto Sans").
+MapStyleJson.load(url, fonts: {'Noto Sans': 'Inter', 'Open Sans Bold': 'Inter'})
+MapStyleJson.load(url, fonts: const {})   // the style's own families
+```
+
+Without `fonts`, labels of a style document use the platform's font. Weight
+and slant always come from the style's font names.
+
+**Circles.** `CircleStyle` draws a circle on every point of a source layer
+(and on every corner of lines and polygons), with a radius in pixels and an
+optional outline. The circles lie on the ground.
+
+```dart
+const CircleStyle(
+  id: 'stops',
+  sourceLayer: 'poi',
+  filter: Filter.eq('class', 'bus'),
+  radius: ZoomDouble.stops([(12, 2), (16, 6)]),
+  color: ZoomColor(Color(0xFFD7301F)),
+  strokeWidth: ZoomDouble(1.5),
+  strokeColor: ZoomColor(Color(0xFFFFFFFF)),
+)
+```
+
+**Heatmap.** `HeatmapLayer` is a map layer of its own: it shows how dense
+the points of a vector tile layer lie.
+
+```dart
+const HeatmapLayer(
+  source: VectorTileSource.tileJson('https://tiles.example.com/quakes.json'),
+  sourceLayer: 'earthquakes',
+  radius: ZoomDouble.stops([(0, 4), (9, 30)]),   // pixels
+  intensity: ZoomDouble(1),
+  weightProperty: 'mag',                         // heavier points count more
+  weightStops: [(0, 0), (6, 1)],
+  colors: HeatmapLayer.defaultColors,            // heat 0..1 to color
+  heatOpacity: ZoomDouble(0.8),
+  maxZoom: 9,
+)
+```
+
+Every point spreads its weight as a bell that has faded out `radius` pixels
+away; where the bells add up to 1 the last color shows. Raise `intensity`
+where points are few.
+
+### 4.14 Style documents as a whole
+
+`MapStyleJson.loadDocument` (and `parseDocument`) turn a MapLibre style into
+map layers, in the order the style draws them:
+
+| In the style | Becomes |
+| --- | --- |
+| The layers of a vector source, as long as no layer of another kind comes in between | One `VectorTileLayer` with a `MapStyle` |
+| A `raster` layer | A `RasterTileLayer` (source, tile size, `raster-opacity`) |
+| A `hillshade` layer | A `HillshadeLayer` (colors, strength, light direction) |
+| A `heatmap` layer | A `HeatmapLayer` |
+| `terrain` | `MapStyleDocument.terrain` |
+| `sky` (`sky-color`, `horizon-color`) | `MapStyleDocument.sky` |
+| `center`, `zoom`, `bearing`, `pitch` | `MapStyleDocument.camera` |
+| The `background` layer | `MapStyleDocument.background` |
+
+```dart
+final document = await MapStyleJson.loadDocument(url, onWarning: debugPrint);
+
+GpuMap(
+  layers: document.layers,          // keep the document: layers compare by identity
+  terrain: document.terrain,
+  sky: document.sky ?? const MapSky(),
+  backgroundColor: document.background,
+  initialCamera: document.camera,
+)
+```
+
+### 4.15 Names on a 3D model, and what a tap hits
+
+**Names.** `VectorTileLayer(labelsOnly: true)` draws only the labels and
+icons of its style: for names over image tiles or over a 3D model. Over a
+3D Tiles layer that is the ground of the map (`isGround`, as Google's
+tiles are) the labels stand on the surface of the model, and labels behind
+a building or a hill are hidden.
+
+```dart
+GpuMap(
+  layers: const [
+    Tiles3DLayer.google(apiKey: '...'),
+    VectorTileLayer(labelsOnly: true),
+  ],
+)
+```
+
+**Hits.** A tap on a model of a `Tiles3DLayer` is reported to its `onTap`,
+and `MapController.hitTest(point)` answers the same question for any point
+of the screen:
+
+```dart
+Tiles3DLayer(
+  url: 'https://example.com/building/tileset.json',
+  onTap: (Tiles3DHit hit) {
+    hit.position;      // LatLng of the point on the model
+    hit.altitude;      // meters above the ellipsoid
+    hit.distance;      // meters from the camera
+    hit.featureId;     // the element that was hit, or null
+    hit.featureClass;  // its class in the tileset's schema
+    hit.properties;    // {'name': 'Door 12', 'IfcClass': 'IfcDoor', ...}
+    hit.content;       // the tile file, without keys
+  },
+)
+
+final hit = controller.hitTest(const Offset(200, 300));
+if (hit is Tiles3DHit) { ... }
+```
+
+The nearest model under the point wins, whichever layer it is in.
+`GpuMap.onTap` is still called for every tap, with the place on the model
+when one was hit.
+
+Features (the elements of a BIM model, the buildings of a city model) and
+their properties are read when `Tiles3DLayer.features` is on, which it is
+by default for a layer with `onTap`. They come from the batch table of a
+`.b3dm` (`_BATCHID`), or from `EXT_mesh_features` and
+`EXT_structural_metadata` of a glTF, also when the model is
+Draco-compressed. Property values are numbers, strings, booleans, or lists
+of them. Set `features: false` for a model that has none (Google's), to
+save the work.
+
+**BIM / IFC.** An IFC file is not a tileset. Convert it to 3D Tiles (Cesium
+ion does, and keeps the properties of the elements); the result is shown
+and hit like any other tileset.
+
+Custom layers take part by overriding `MapLayerRenderer.hitTest`, which
+returns a `MapHit` (layer, position, altitude, distance).
+
 ## 5. How it works
 
 ### 5.1 Coordinates
@@ -931,7 +1129,73 @@ sprites, elevation, a walk of 3D tilesets down to `detail`) and fetches them
 through a client that tags the region. On the web the built-in file store is
 a stub; the default is memory.
 
-### 5.11 Materials
+### 5.11 Sky
+
+`_updateSky` in `gpu_map.dart` runs every frame. The built-in sky is
+flutter_scene's `GradientSkySource` behind the scene (`Scene.skybox`); its
+colors come from `SkyColors` (`widgets/map_sky.dart`): zenith and horizon
+from the `MapSky` or from the brightness of the land color, the lower half
+in the land color, all of them blended into `spaceColor` by the globe's
+`mix`. The same class works out the haze: the color the sky has in the
+direction where the map ends (`viewport.horizonDistance` away). That color
+goes to the layers as `MapFrame.haze` and into the fog of `flat.fmat`,
+`extrusion.fmat` and `terrain.fmat`, so tiles fade into the sky they stand
+in front of; image tiles fade out and uncover it.
+
+A `MapSky.custom` sky has a lower half of its own. To hide it, the body of
+the globe (`globe.fmat`, the flat world in the land color) is shown on the
+flat map too, with fog toward `hazeColor`, and the far plane is pushed out
+to 80 camera distances. While the map turns into a globe the gradient sky
+takes over from the custom one.
+
+The scene's tone mapping is linear, so sky colors come out as given.
+Sky sources that expect a tone mapper (`PhysicalSkySource`) look flat.
+
+### 5.12 Heatmap
+
+A `HeatmapLayer` is an `ImageTileLayer`: `RasterTileRenderer` downloads its
+vector tiles and asks the layer for a picture per tile. Because the heat of
+a point reaches into the tiles around its own, the layer declares
+`neighborhood: 1`, and the renderer hands `pictureWith` the bytes of the
+nine tiles around each tile (downloaded once each, kept in a small cache).
+
+`geometry/heatmap.dart` does the rest off the UI thread: it puts the weight
+of every point into a grid of the tile plus a margin as wide as the radius
+(a point in the margin of a tile's own data is skipped: it belongs to the
+neighbor, which is there too), spreads the weights with a bell curve along
+the rows and then along the columns, and maps the sum through a 256-color
+ramp. The bell and its height are MapLibre's, so `heatmap-*` values of a
+style mean the same here.
+
+### 5.13 Features of 3D models and hit testing
+
+The line of sight through a point of the screen (`MapViewport.rayThrough`)
+is cast through the nodes of a 3D Tiles layer with flutter_scene's
+`raycastNode`, which tests the triangles as drawn and returns the node, the
+mesh and the triangle that was hit. `Tiles3DRenderer.hitTest` turns that
+into a `Tiles3DHit`: the place and height from the hit point, the tile
+from the node (`Expando`s map holder nodes to tiles and model nodes to
+their file).
+
+To name the feature, `tile_features.dart` reads, when a tile loads and the
+layer keeps features:
+
+* which feature every corner of every mesh belongs to: the `_BATCHID`
+  attribute of a batched model, or the attribute an `EXT_mesh_features`
+  set names (read from the accessor, or for a Draco-compressed mesh with
+  the decoder of flutter_scene's importer, see `draco_mesh_ids.dart`);
+* the property tables: the batch table of a `.b3dm` (JSON arrays and
+  binary columns), or the tables of `EXT_structural_metadata` (numbers,
+  vectors, strings, booleans, enums, arrays, with normalization, offset
+  and scale).
+
+The importer keeps no custom attributes, so ids and drawn meshes are
+matched by order: the meshes of the file, node by node as the scene lists
+them, against the meshes of the imported node tree. Before an id is used
+the count of meshes and of the hit mesh's corners is compared; a mesh that
+was re-projected or cut open no longer matches and tells no feature.
+
+### 5.14 Materials
 
 A `.fmat` file (`assets/materials/`) is a material description with GLSL
 vertex and fragment blocks. `hook/build.dart` calls flutter_scene's
@@ -988,7 +1252,10 @@ tiles (`test/fixtures/`), style JSON, sprites, raster sources, terrain
 grids, hillshade, contours and their labels, 3D Tiles (tree, implicit
 tiling, formats, selection, placement, footprints, pressing), Draco point
 clouds (with an encoder in the test), the cache and downloads (with fake
-HTTP clients), and the widget's fallback without Flutter GPU.
+HTTP clients), sky colors, fonts, circles, heatmaps (with a small vector
+tile writer in the test), style documents, the features and property
+tables of 3D models (with glTF and b3dm files built in the test), and the
+widget's fallback without Flutter GPU.
 
 Practice:
 
@@ -1013,6 +1280,12 @@ elsewhere pass the same string as `--dart-define=MAP_QUERY=...`.
 | Parameter | Values |
 | --- | --- |
 | `demo` | `flat`, `buildings`, `tiles3d` |
+| `sky` | `0` none, `sun` with a sun, `sunset` a custom sky; see it with `pitch=80` |
+| `font` | A font family for the labels, such as `Georgia` |
+| `circles`, `heat` | `1`: dots on, or a heatmap of, the points of interest |
+| `document` | `demo`, or the URL of a style to read as a whole |
+| `labels` | `0`: no names on Google's 3D Tiles |
+| `probe` | `1`: prints what lies under the middle of the screen (hit test) |
 | `lat`, `lng`, `zoom`, `pitch`, `bearing` | The camera |
 | `base` | `vector`, `cyclingVector`, `osm`, `topo`, `cycle`, `humanitarian` |
 | `trails` | `hiking`, `cycling`, `mtb`, `riding`, `skating`, `slopes` |
@@ -1047,7 +1320,13 @@ Anything that changes pixels has to be looked at in the running example:
 Views worth checking after a change to shared code (viewport, materials,
 tile cover): flat city at zoom 14, tilted city at zoom 16, globe at zoom 2
 and in the transition (zoom 5–6.5), terrain with contours in the mountains,
-Google's tiles at street level and at zoom 3, a tileset on top of another.
+Google's tiles at street level and at zoom 3, a tileset on top of another,
+a view at pitch 80 for the sky and the haze, `document=demo` for every kind
+of style layer at once.
+
+Taps cannot be sent to the macOS window from a script; `probe=1` runs the
+hit test under the middle of the screen and prints the result. On the
+Android emulator `adb shell input tap x y` is a real tap.
 
 ### 6.6 API keys
 
@@ -1118,8 +1397,8 @@ Pass the file with `--dart-define-from-file=../.env`. Rules:
 | `CHANGELOG.md` | Users | One entry per change under `Unreleased`. |
 | `example/README.md` | Users of the example | Buttons, start parameters, keys. |
 
-README images are screenshots of the example app without the title bar,
-720 × 540 pixels (4:3), JPEG. Take a new one when the look of a feature
+README images are screenshots of the example app on macOS without the
+title bar, 720 × 540 pixels (4:3), JPEG. Take a new one when the look of a feature
 changes. Use public data only: no private captures or assets.
 
 ### 6.10 Git
@@ -1178,19 +1457,38 @@ shortest complete example, and the store tests in
   simulator (iOS 26.5, Impeller on Metal), with the views of section 6.5:
   all drew as on macOS. Not run: real phones, Impeller on Vulkan, and
   pinch, twist and two-finger tilt gestures.
-* **No sky.** Above the horizon the background color shows, which is why the
-  default `maxPitch` is 60°.
-* **Labels:** laid out by Flutter's text engine with the fonts of the
-  platform; a style's glyphs are not used. Labels along streets lie level
-  rather than on the slope of terrain.
-* **Style JSON** is read in part: no raster, circle or heatmap layers, one
-  vector source, no arithmetic on feature properties.
+* **Sky:** the built-in sky is a gradient with an optional sun; no clouds,
+  stars or atmosphere around the globe. `PhysicalSkySource` of flutter_scene
+  is made for a tone-mapped scene and looks flat grey in the map's linear
+  one. Between zoom 5 and 6.5, tilted far, the land without tiles shows as
+  a bright band under the limb of the half-formed globe.
+* **Labels:** laid out by Flutter's text engine with fonts of the app or
+  the platform; a style's glyph files are not used. Labels along streets
+  lie level rather than on the slope of terrain.
+* **Style JSON:** no arithmetic on feature properties. A source whose
+  layers a style draws in several goes becomes several map layers, whose
+  labels do not make room for each other.
+* **Circles** lie on the ground (MapLibre's face the screen). An outline is
+  a second circle under the fill, so it shows through a translucent fill.
+* **Heatmap:** painted per tile on the CPU. Beyond the deepest zoom of its
+  tiles the heat is magnified with the map; its radius on screen changes by
+  up to a factor of 1.4 between two zoom levels.
 * **Terrain:** off by default. 3D Tiles are placed by ellipsoid height and
   do not follow it. Where layers of very different tile sizes meet, hairline
   gaps can show the background color. Terrain, hillshade and contours each
   keep their own copy of the elevation tiles.
-* **3D Tiles:** no metadata (properties of features cannot be read or
-  styled). Of Draco-compressed point clouds the k-d tree encoding is read
+* **3D Tiles features:** properties can be read (batch tables,
+  `EXT_structural_metadata` property tables), not styled: a single feature
+  cannot be colored or hidden. Not read: the batch table hierarchy, feature
+  ids in textures, property textures and attributes, the older
+  `EXT_feature_metadata`, feature ids in meshopt-compressed buffers, and
+  the features of instanced models and point clouds. A model that was cut
+  open by a layer above it, or re-projected (tiles wider than 5 km), is hit
+  but tells no feature. The ids of Draco-compressed models are read with
+  the decoder inside flutter_scene, which is not its public API
+  (`tiles3d/draco_mesh_ids.dart`). No hit testing on the globe (below zoom
+  6.5). IFC files have to be converted to 3D Tiles first.
+* **3D Tiles:** Of Draco-compressed point clouds the k-d tree encoding is read
   (what tilers write), not the sequential encoding. Every point is a square
   of four vertices, so clouds of many millions of points in view take much
   memory. A model that refers to other files (external `.gltf` buffers) is
@@ -1200,8 +1498,10 @@ shortest complete example, and the store tests in
   lowered in steps of about a quarter of a meter along the outline, and by
   up to 3 m more than needed where coarse and fine tiles differ. Their
   shading is not redone. Vector buildings and terrain are left as they are.
-* **Google's 3D Tiles** are the ground only for the camera: vector and
-  raster layers, labels and terrain do not lie on them. Far from the equator
+* **Google's 3D Tiles:** of a vector layer only the labels stand on the
+  model (`labelsOnly`); fills, lines, raster layers and terrain do not lie
+  on it. A label takes the height of the model at its anchor, so a street
+  name under trees stands on the tree tops. Far from the equator
   and zoomed far out, the model shows the stretch of the map projection
   until the globe takes over. Session renewal has not been observed in a
   long run.
