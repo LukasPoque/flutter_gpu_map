@@ -18,9 +18,13 @@ Contents:
 
 ## 1. The project
 
-`flutter_gpu_map` is a Flutter package: one widget, `GpuMap`, that draws an
-interactive map with the [flutter_scene](https://github.com/bdero/flutter_scene)
-3D engine on top of Flutter GPU. Everything on the map is real 3D geometry in
+`flutter_gpu_map` is a Flutter package in pure Dart: one widget, `GpuMap`,
+that draws an interactive map with the
+[flutter_scene](https://github.com/bdero/flutter_scene) 3D engine on top of
+Flutter GPU. It wraps no native map SDK (the parsers, the tile meshing, the
+3D Tiles and Draco decoders and the cache are all Dart), so the same code
+runs on Android, iOS, the web, macOS, Linux and Windows. The only plugin it
+depends on is `path_provider`, for the default folder of the cache. Everything on the map is real 3D geometry in
 one scene, which is why a flat street map, extruded buildings, terrain and
 streamed 3D models can share one camera and one depth buffer.
 

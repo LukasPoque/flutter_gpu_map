@@ -1,9 +1,13 @@
 # flutter_gpu_map
 
-`flutter_gpu_map` is a map widget for Flutter. It draws all map content on
-the GPU with the [flutter_scene](https://github.com/bdero/flutter_scene) 3D
-engine. One widget shows vector maps, image maps, 3D buildings, terrain, and
-3D Tiles in one scene.
+`flutter_gpu_map` is a map widget for Flutter in pure Dart. It does not wrap
+a native map SDK. Thus one code base operates on Android, iOS, web, macOS,
+Linux, and Windows.
+
+The widget draws all map content on the GPU with the
+[flutter_scene](https://github.com/bdero/flutter_scene) 3D engine. One widget
+shows vector maps, image maps, 3D buildings, terrain, and 3D Tiles in one
+scene.
 
 ```dart
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';

@@ -1,8 +1,8 @@
 name: flutter_gpu_map
 description: >-
-  A GPU-rendered map widget for Flutter built on flutter_scene. Renders
-  OpenStreetMap vector tiles in 2D and 2.5D (extruded buildings) and streams
-  OGC 3D Tiles, on every platform Flutter runs on.
+  A map widget for Flutter in pure Dart, drawn on the GPU with flutter_scene:
+  vector and image maps, 3D buildings, terrain, a globe and OGC 3D Tiles, on
+  every platform Flutter runs on. No native map SDK.
 version: 0.1.0
 topics:
   - map
