@@ -139,6 +139,45 @@ class LineStyle extends StyleLayer {
   final List<double>? dash;
 }
 
+/// Draws a circle on every point (and on every corner of a line or a
+/// polygon), with a radius in logical pixels. The circles lie on the
+/// ground.
+class CircleStyle extends StyleLayer {
+  /// Creates a circle layer.
+  const CircleStyle({
+    required super.id,
+    required super.sourceLayer,
+    super.filter,
+    super.minZoom,
+    super.maxZoom,
+    this.radius = const ZoomDouble(5),
+    this.color = const ZoomColor(Color(0xFF000000)),
+    this.opacity = const ZoomDouble(1),
+    this.strokeWidth = const ZoomDouble(0),
+    this.strokeColor = const ZoomColor(Color(0xFF000000)),
+    this.strokeOpacity = const ZoomDouble(1),
+  });
+
+  /// The radius in logical pixels, without the stroke.
+  final ZoomDouble radius;
+
+  /// The fill color.
+  final ZoomColor color;
+
+  /// The opacity of the fill, 0 to 1.
+  final ZoomDouble opacity;
+
+  /// The width of the outline around the circle in logical pixels. 0 draws
+  /// none.
+  final ZoomDouble strokeWidth;
+
+  /// The color of the outline.
+  final ZoomColor strokeColor;
+
+  /// The opacity of the outline, 0 to 1.
+  final ZoomDouble strokeOpacity;
+}
+
 /// Extrudes polygons into 3D blocks, for buildings.
 class ExtrusionStyle extends StyleLayer {
   /// Creates an extrusion layer.

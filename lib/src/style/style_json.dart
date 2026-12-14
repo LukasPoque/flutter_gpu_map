@@ -141,7 +141,13 @@ class _Unsupported implements Exception {
   String toString() => what;
 }
 
-const _vectorLayerTypes = {'fill', 'line', 'fill-extrusion', 'symbol'};
+const _vectorLayerTypes = {
+  'fill',
+  'line',
+  'circle',
+  'fill-extrusion',
+  'symbol',
+};
 
 /// A way features differ that a paint or layout value depends on: the value
 /// of one property, the geometry type, or a condition.
@@ -416,6 +422,14 @@ class _StyleReader {
       'line-join',
       'line-dasharray',
     ],
+    'circle': [
+      'circle-radius',
+      'circle-color',
+      'circle-opacity',
+      'circle-stroke-width',
+      'circle-stroke-color',
+      'circle-stroke-opacity',
+    ],
     'fill-extrusion': ['fill-extrusion-color', 'fill-extrusion-opacity'],
     'symbol': [
       'text-size',
@@ -463,6 +477,20 @@ class _StyleReader {
           color: color('fill-color', black),
           opacity: number('fill-opacity', 1),
           pattern: _imageName(values['fill-pattern']),
+        );
+      case 'circle':
+        return CircleStyle(
+          id: id,
+          sourceLayer: sourceLayer,
+          filter: filter,
+          minZoom: minZoom,
+          maxZoom: maxZoom,
+          radius: number('circle-radius', 5),
+          color: color('circle-color', black),
+          opacity: number('circle-opacity', 1),
+          strokeWidth: number('circle-stroke-width', 0),
+          strokeColor: color('circle-stroke-color', black),
+          strokeOpacity: number('circle-stroke-opacity', 1),
         );
       case 'line':
         final dash = _numbers(values['line-dasharray']);

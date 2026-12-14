@@ -217,6 +217,8 @@ class _TileBuilder {
         _buildFill(layer, source);
       case LineStyle():
         _buildLine(layer, source);
+      case CircleStyle():
+        _buildCircle(layer, source);
       case ExtrusionStyle():
         if (job.buildExtrusions) _buildExtrusion(layer, source);
       case SymbolStyle():
@@ -482,6 +484,62 @@ class _TileBuilder {
           gap: dash != null && dash.length > 1 ? dash[1] : 0,
         );
         _groundStroke(first);
+      }
+    }
+  }
+
+  void _buildCircle(CircleStyle layer, MvtLayer source) {
+    final fill = layer.color.at(zoom);
+    final fillAlpha = fill.a * layer.opacity.at(zoom).clamp(0.0, 1.0);
+    final stroke = layer.strokeColor.at(zoom);
+    final strokeAlpha = stroke.a * layer.strokeOpacity.at(zoom).clamp(0.0, 1.0);
+    // Diameters, at this zoom and the next.
+    final d0 = 2 * layer.radius.at(zoom);
+    final d1 = 2 * layer.radius.at(zoom + 1);
+    final s0 = 2 * layer.strokeWidth.at(zoom);
+    final s1 = 2 * layer.strokeWidth.at(zoom + 1);
+    final hasFill = fillAlpha > 0 && (d0 > 0 || d1 > 0);
+    final hasStroke = strokeAlpha > 0 && (s0 > 0 || s1 > 0);
+    if (!hasFill && !hasStroke) return;
+    final filter = layer.filter;
+    final extent = source.extent;
+    for (final feature in source.features) {
+      if (filter != null && !filter.matches(feature)) continue;
+      for (final path in feature.decodeGeometry()) {
+        for (var i = 0; i + 1 < path.length; i += 2) {
+          // Every tile draws the circles of its own points; those of the
+          // neighbors end at the edge.
+          final px = path[i], py = path[i + 1];
+          if (px < 0 || py < 0 || px >= extent || py >= extent) continue;
+          final scene = _toScene(Int32List.fromList([px, py]), extent);
+          final first = positions.length ~/ 3;
+          if (hasStroke) {
+            // The outline is a larger circle under the fill.
+            lines.addCircle(
+              scene[0],
+              scene[1],
+              width0: d0 + s0,
+              width1: d1 + s1,
+              r: _srgbToLinear(stroke.r),
+              g: _srgbToLinear(stroke.g),
+              b: _srgbToLinear(stroke.b),
+              a: strokeAlpha,
+            );
+          }
+          if (hasFill) {
+            lines.addCircle(
+              scene[0],
+              scene[1],
+              width0: d0,
+              width1: d1,
+              r: _srgbToLinear(fill.r),
+              g: _srgbToLinear(fill.g),
+              b: _srgbToLinear(fill.b),
+              a: fillAlpha,
+            );
+          }
+          _groundStroke(first);
+        }
       }
     }
   }

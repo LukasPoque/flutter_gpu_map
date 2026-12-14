@@ -80,6 +80,42 @@ class LineMesher {
     indices.addTriangle(center, prev, last);
   }
 
+  /// Appends a filled circle around the point `x, z`: a dot whose
+  /// diameter is a stroke width, [width0] logical pixels at the tile's style
+  /// zoom and [width1] at the next one. The color is linear RGBA.
+  void addCircle(
+    double x,
+    double z, {
+    required double width0,
+    required double width1,
+    required double r,
+    required double g,
+    required double b,
+    required double a,
+  }) {
+    _w0 = width0;
+    _w1 = width1;
+    _r = r;
+    _g = g;
+    _b = b;
+    _a = a;
+    _dash = 0;
+    _gap = 0;
+    // Round enough for its size: a corner every 30 degrees for a dot, every
+    // 15 for a larger circle.
+    final steps = math.max(width0, width1) > 16 ? 24 : 12;
+    final center = _vertex(x, z, 0, 0, 0, 0);
+    final first = _vertex(x, z, 1, 0, 1, 0);
+    var previous = first;
+    for (var s = 1; s < steps; s++) {
+      final angle = 2 * math.pi * s / steps;
+      final v = _vertex(x, z, math.cos(angle), math.sin(angle), 1, 0);
+      indices.addTriangle(center, previous, v);
+      previous = v;
+    }
+    indices.addTriangle(center, previous, first);
+  }
+
   /// Appends the stroke of one polyline.
   ///
   /// [points] holds interleaved `x, z` scene coordinates. [closed] joins the
