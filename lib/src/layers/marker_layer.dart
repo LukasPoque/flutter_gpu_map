@@ -11,6 +11,8 @@ import '../style/map_style.dart';
 import '../style/sprite_sheet.dart';
 import '../style/style_layer.dart';
 import '../style/zoom_value.dart';
+import '../camera/map_controller.dart';
+import 'map_hit.dart';
 import 'vector_tile_layer.dart';
 
 /// How a marker of a [MarkerLayer] looks.
@@ -201,7 +203,10 @@ class MarkerLayer extends VectorTileLayer {
     this.labelHaloColor = const ui.Color(0xFFFFFFFF),
     this.labelSize = 12,
     this.fontFamily,
+    this.onMarkerTap,
+    this.onClusterTap,
     super.maxCachedTiles,
+    super.onTap,
   });
 
   /// The markers.
@@ -228,6 +233,46 @@ class MarkerLayer extends VectorTileLayer {
 
   /// The font family of the texts; null uses the font of the platform.
   final String? fontFamily;
+
+  /// Called when the user taps a marker.
+  final void Function(MapPin marker)? onMarkerTap;
+
+  /// Called when the user taps a cluster, with its place and
+  /// `MapFeatureHit.pointCount`. Left out, the map zooms in on the cluster
+  /// until it falls apart.
+  final void Function(MapFeatureHit cluster)? onClusterTap;
+
+  @override
+  bool get handlesTaps =>
+      onTap != null ||
+      onMarkerTap != null ||
+      onClusterTap != null ||
+      cluster != null;
+
+  @override
+  void handleTap(MapHit hit, MapController controller) {
+    if (hit is! MapFeatureHit) return;
+    onTap?.call(hit);
+    final clusterId = hit.clusterId;
+    if (clusterId != null) {
+      final onClusterTap = this.onClusterTap;
+      if (onClusterTap != null) {
+        onClusterTap(hit);
+      } else {
+        controller.animateTo(
+          center: hit.position,
+          zoom: data.clusterExpansionZoom(clusterId),
+        );
+      }
+      return;
+    }
+    final feature = hit.feature;
+    final marker = feature == null ? null : markerOf(feature);
+    if (marker != null) onMarkerTap?.call(marker);
+  }
+
+  @override
+  MapData get mapData => data;
 
   static final _shapes = _MarkerCache();
 

@@ -10,6 +10,7 @@ import '../style/map_style.dart';
 import '../style/sprite_sheet.dart';
 import '../style/style_layer.dart';
 import '../style/zoom_value.dart';
+import 'map_hit.dart';
 import 'vector_tile_layer.dart';
 
 /// The styles made for [MapData]s, so that a layer built again with equal
@@ -77,6 +78,7 @@ class DataLayer extends VectorTileLayer {
     this.images,
     super.showLabels,
     super.maxCachedTiles,
+    super.onTap,
   });
 
   /// What to draw.
@@ -93,6 +95,9 @@ class DataLayer extends VectorTileLayer {
   /// (`SpriteSheet.fromImages`, `SpriteSheet.paint`); comes before [sprite].
   /// Keep the sheet: another one draws the layer again.
   final SpriteSheet? images;
+
+  @override
+  MapData get mapData => data;
 
   @override
   MapStyle get effectiveStyle => _styleFor(data, styles, sprite, images);
@@ -269,7 +274,11 @@ int _lookOf(List<List<Object?>> looks, List<Object?> look) {
 /// a [DataLayer].
 class PolylineLayer extends VectorTileLayer {
   /// Creates a layer of [polylines], drawn in their order.
-  const PolylineLayer({required this.polylines, super.maxCachedTiles});
+  const PolylineLayer({
+    required this.polylines,
+    super.maxCachedTiles,
+    super.onTap,
+  });
 
   /// The lines.
   final List<MapPolyline> polylines;
@@ -322,6 +331,15 @@ class PolylineLayer extends VectorTileLayer {
   MapData get data => _built.$1;
 
   @override
+  MapData get mapData => data;
+
+  /// The line that [hit] is on, for [onTap].
+  MapPolyline? polylineOf(MapFeatureHit hit) => switch (hit.feature?.id) {
+    final int i when i >= 0 && i < polylines.length => polylines[i],
+    _ => null,
+  };
+
+  @override
   MapStyle get effectiveStyle => _built.$2;
 }
 
@@ -339,7 +357,11 @@ class PolylineLayer extends VectorTileLayer {
 /// For many areas styled by their properties use a [DataLayer].
 class PolygonLayer extends VectorTileLayer {
   /// Creates a layer of [polygons], drawn in their order.
-  const PolygonLayer({required this.polygons, super.maxCachedTiles});
+  const PolygonLayer({
+    required this.polygons,
+    super.maxCachedTiles,
+    super.onTap,
+  });
 
   /// The areas.
   final List<MapPolygon> polygons;
@@ -390,6 +412,15 @@ class PolygonLayer extends VectorTileLayer {
   /// The areas as map data: the feature of each has its place in
   /// [polygons] as its id.
   MapData get data => _built.$1;
+
+  @override
+  MapData get mapData => data;
+
+  /// The area that [hit] is in, for [onTap].
+  MapPolygon? polygonOf(MapFeatureHit hit) => switch (hit.feature?.id) {
+    final int i when i >= 0 && i < polygons.length => polygons[i],
+    _ => null,
+  };
 
   @override
   MapStyle get effectiveStyle => _built.$2;

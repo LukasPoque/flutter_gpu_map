@@ -1,0 +1,300 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import '../mvt/vector_tile.dart';
+import '../style/map_style.dart';
+import '../style/style_layer.dart';
+
+/// A feature of a tile that was found under a point.
+class FoundFeature {
+  /// Creates a find.
+  FoundFeature(this.layer, this.feature, {this.height = 0, this.along});
+
+  /// The style layer that draws the feature there.
+  final StyleLayer layer;
+
+  /// The feature.
+  final MvtFeature feature;
+
+  /// For a building: how high above the ground it was hit, in meters.
+  final double height;
+
+  /// For a building: how far along the line of sight it was hit, as
+  /// [SightAt] counts it. Null for what lies on the ground.
+  final double? along;
+}
+
+/// Where the line of sight is at [meters] above the ground: the place as
+/// fractions of the tile (0 to 1 from its west and north edges) and how
+/// far along the line that is. Null where it never gets there.
+typedef SightAt = ({double x, double y, double t})? Function(double meters);
+
+/// The text a symbol layer shows for [feature], or null when it has none.
+String? labelTextOf(SymbolStyle layer, MvtFeature feature) {
+  for (final key in layer.textProperties) {
+    final value = feature[key];
+    if (value == null) continue;
+    final text = value.toString().trim();
+    if (text.isEmpty) continue;
+    return layer.uppercase ? text.toUpperCase() : text;
+  }
+  return null;
+}
+
+double? _number(Object? value) => switch (value) {
+  final num number => number.toDouble(),
+  final String text => double.tryParse(text),
+  _ => null,
+};
+
+bool _inRing(Int32List ring, double x, double y) {
+  var inside = false;
+  final n = ring.length;
+  var px = ring[n - 2].toDouble(), py = ring[n - 1].toDouble();
+  for (var i = 0; i < n; i += 2) {
+    final cx = ring[i].toDouble(), cy = ring[i + 1].toDouble();
+    if ((cy > y) != (py > y) && x < (px - cx) * (y - cy) / (py - cy) + cx) {
+      inside = !inside;
+    }
+    px = cx;
+    py = cy;
+  }
+  return inside;
+}
+
+/// Whether ([x], [y]) is in the polygon [rings]: in its outline and in none
+/// of its holes.
+bool _inPolygon(List<Int32List> rings, double x, double y) {
+  if (rings.isEmpty || rings.first.length < 6 || !_inRing(rings.first, x, y)) {
+    return false;
+  }
+  for (var i = 1; i < rings.length; i++) {
+    if (rings[i].length >= 6 && _inRing(rings[i], x, y)) return false;
+  }
+  return true;
+}
+
+/// The squared distance from ([x], [y]) to the line [path]; with [closed]
+/// also to the piece from its last point back to its first.
+double _distanceSquared(Int32List path, double x, double y, bool closed) {
+  var best = double.infinity;
+  final n = path.length;
+  if (n == 2) {
+    final dx = path[0] - x, dy = path[1] - y;
+    return dx * dx + dy * dy;
+  }
+  for (var i = 0; i + 3 < n || (closed && i + 1 < n); i += 2) {
+    final j = (i + 2) % n;
+    final ax = path[i].toDouble(), ay = path[i + 1].toDouble();
+    final bx = path[j] - ax, by = path[j + 1] - ay;
+    final length = bx * bx + by * by;
+    final t = length == 0
+        ? 0.0
+        : (((x - ax) * bx + (y - ay) * by) / length).clamp(0.0, 1.0);
+    final dx = ax + bx * t - x, dy = ay + by * t - y;
+    final d = dx * dx + dy * dy;
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+/// How far along the way from ([x0], [y0]) to ([x1], [y1]) the polygon
+/// [rings] begins (0 at the start, 1 at the end), or null when the way
+/// never is in it.
+double? _entry(
+  List<Int32List> rings,
+  double x0,
+  double y0,
+  double x1,
+  double y1,
+) {
+  if (_inPolygon(rings, x0, y0)) return 0;
+  // The first edge the way crosses leads in (it starts outside).
+  double? first;
+  final dx = x1 - x0, dy = y1 - y0;
+  for (final ring in rings) {
+    final n = ring.length;
+    if (n < 6) continue;
+    var px = ring[n - 2].toDouble(), py = ring[n - 1].toDouble();
+    for (var i = 0; i < n; i += 2) {
+      final cx = ring[i].toDouble(), cy = ring[i + 1].toDouble();
+      final ex = cx - px, ey = cy - py;
+      final cross = dx * ey - dy * ex;
+      if (cross != 0) {
+        final s = ((px - x0) * ey - (py - y0) * ex) / cross;
+        final u = ((px - x0) * dy - (py - y0) * dx) / cross;
+        if (s >= 0 && s <= 1 && u >= 0 && u <= 1) {
+          if (first == null || s < first) first = s;
+        }
+      }
+      px = cx;
+      py = cy;
+    }
+  }
+  return first;
+}
+
+/// Finds what [style] draws of [tile] under a point: the building the line
+/// of sight meets first, or else the topmost feature on the ground there.
+/// Labels are not looked at; they are found on the screen.
+///
+/// The point is ([x], [y]) on the ground, as fractions of the tile. [zoom]
+/// is the camera's, for widths that change with it. [pixel] is the size of
+/// a logical pixel at the middle of the map, as a fraction of the tile:
+/// the unit lines and circles are drawn in. [reach] widens everything by
+/// that much, for the size of a finger. [sightAt] says where the line of
+/// sight is at a height, for buildings; without it a building is found by
+/// its footprint.
+FoundFeature? findFeatureAt(
+  MvtTile tile,
+  MapStyle style, {
+  required double x,
+  required double y,
+  required double zoom,
+  required double pixel,
+  double reach = 0,
+  SightAt? sightAt,
+}) {
+  final styleZoom = zoom.floor();
+
+  // Buildings stand in front of what is on the ground.
+  FoundFeature? building;
+  for (final layer in style.layers) {
+    if (layer is! ExtrusionStyle || !layer.isVisibleAt(styleZoom)) continue;
+    if (layer.opacity.at(zoom) <= 0) continue;
+    final source = tile.layers[layer.sourceLayer];
+    if (source == null) continue;
+    final extent = source.extent.toDouble();
+    for (final feature in source.features) {
+      if (feature.type != GeometryType.polygon) continue;
+      if (layer.filter?.matches(feature) == false) continue;
+      var height = layer.defaultHeight;
+      final heightKey = layer.heightProperty;
+      if (heightKey != null) height = _number(feature[heightKey]) ?? height;
+      final baseKey = layer.baseProperty;
+      final bottom = baseKey == null ? 0.0 : _number(feature[baseKey]) ?? 0;
+      if (height <= bottom) continue;
+      final top = sightAt?.call(height), foot = sightAt?.call(bottom);
+      for (final polygon in classifyRings(feature.decodeGeometry())) {
+        double? along;
+        var hitHeight = height;
+        if (top == null || foot == null) {
+          if (!_inPolygon(polygon, x * extent, y * extent)) continue;
+          along = double.maxFinite;
+        } else {
+          final s = _entry(
+            polygon,
+            top.x * extent,
+            top.y * extent,
+            foot.x * extent,
+            foot.y * extent,
+          );
+          if (s == null) continue;
+          along = top.t + (foot.t - top.t) * s;
+          hitHeight = height + (bottom - height) * s;
+        }
+        if (building == null || along < building.along!) {
+          building = FoundFeature(
+            layer,
+            feature,
+            height: hitHeight,
+            along: along,
+          );
+        }
+      }
+    }
+  }
+  if (building != null) return building;
+
+  for (final layer in style.layers.reversed) {
+    if (!layer.isVisibleAt(styleZoom)) continue;
+    final source = tile.layers[layer.sourceLayer];
+    if (source == null) continue;
+    final extent = source.extent.toDouble();
+    final px = x * extent, py = y * extent;
+    final filter = layer.filter;
+    switch (layer) {
+      case FillStyle():
+        if (layer.color.at(zoom).a * layer.opacity.at(zoom) <= 0) continue;
+        for (final feature in source.features.reversed) {
+          if (feature.type != GeometryType.polygon) continue;
+          if (filter != null && !filter.matches(feature)) continue;
+          for (final polygon in classifyRings(feature.decodeGeometry())) {
+            if (_inPolygon(polygon, px, py)) {
+              return FoundFeature(layer, feature);
+            }
+          }
+        }
+      case LineStyle():
+        if (layer.color.at(zoom).a * layer.opacity.at(zoom) <= 0) continue;
+        var width = layer.width.at(zoom);
+        final gap = layer.gapWidth;
+        if (gap != null) width = gap.at(zoom) + 2 * width;
+        final within = (math.max(width, 1) / 2 * pixel + reach) * extent;
+        for (final feature in source.features.reversed) {
+          final closed = feature.type == GeometryType.polygon;
+          if (!closed && feature.type != GeometryType.lineString) continue;
+          if (filter != null && !filter.matches(feature)) continue;
+          for (final path in feature.decodeGeometry()) {
+            if (path.length >= 4 &&
+                _distanceSquared(path, px, py, closed) <= within * within) {
+              return FoundFeature(layer, feature);
+            }
+          }
+        }
+      case CircleStyle():
+        final radius =
+            layer.radius.at(zoom) +
+            (layer.strokeOpacity.at(zoom) > 0 ? layer.strokeWidth.at(zoom) : 0);
+        final within = (radius * pixel + reach) * extent;
+        for (final feature in source.features.reversed) {
+          if (filter != null && !filter.matches(feature)) continue;
+          for (final path in feature.decodeGeometry()) {
+            for (var i = 0; i + 1 < path.length; i += 2) {
+              final dx = path[i] - px, dy = path[i + 1] - py;
+              if (dx * dx + dy * dy <= within * within) {
+                return FoundFeature(layer, feature);
+              }
+            }
+          }
+        }
+      case ExtrusionStyle() || SymbolStyle():
+        break;
+    }
+  }
+  return null;
+}
+
+/// Finds the feature of [tile] that the symbol layer [layer] shows a label
+/// for at ([x], [y]), given as fractions of the tile, with the text [text]
+/// (empty for an icon alone).
+MvtFeature? findLabelFeature(
+  MvtTile tile,
+  SymbolStyle layer, {
+  required String text,
+  required double x,
+  required double y,
+}) {
+  final source = tile.layers[layer.sourceLayer];
+  if (source == null) return null;
+  final px = x * source.extent, py = y * source.extent;
+  MvtFeature? byText;
+  for (final feature in source.features) {
+    if (layer.filter?.matches(feature) == false) continue;
+    final itsText = labelTextOf(layer, feature) ?? '';
+    if (itsText != text) continue;
+    if (feature.type != GeometryType.point) {
+      // The label of a line or an area: by its text.
+      if (text.isNotEmpty) byText ??= feature;
+      continue;
+    }
+    for (final path in feature.decodeGeometry()) {
+      for (var i = 0; i + 1 < path.length; i += 2) {
+        if ((path[i] - px).abs() <= 1 && (path[i + 1] - py).abs() <= 1) {
+          return feature;
+        }
+      }
+    }
+  }
+  return byText;
+}

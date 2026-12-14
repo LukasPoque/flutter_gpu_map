@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
 
+import '../camera/map_controller.dart';
 import '../geo/lat_lng.dart';
 import '../tiles3d/tiles3d_renderer.dart';
 import 'map_hit.dart';
@@ -270,6 +271,14 @@ class Tiles3DLayer extends MapLayer {
 
   /// Whether the features of the models are kept; see [features].
   bool get keepsFeatures => features ?? onTap != null;
+
+  @override
+  bool get handlesTaps => onTap != null;
+
+  @override
+  void handleTap(MapHit hit, MapController controller) {
+    if (hit is Tiles3DHit) onTap?.call(hit);
+  }
 
   /// The HTTP client for requests. The layer does not close a client it was
   /// given.

@@ -1,8 +1,11 @@
 import 'package:http/http.dart' as http;
 
+import '../camera/map_controller.dart';
+import '../data/map_data.dart';
 import '../render/vector_tile_renderer.dart';
 import '../style/map_style.dart';
 import '../style/map_styles.dart';
+import 'map_hit.dart';
 import 'map_layer.dart';
 
 /// A map drawn from vector tiles: land, water, roads, buildings and labels,
@@ -29,6 +32,7 @@ class VectorTileLayer extends MapLayer {
     this.showLabels = true,
     this.labelsOnly = false,
     this.maxCachedTiles = 256,
+    this.onTap,
   });
 
   /// What to draw and where the tiles come from. Defaults to
@@ -66,6 +70,23 @@ class VectorTileLayer extends MapLayer {
 
   /// How many downloaded tiles to keep in memory.
   final int maxCachedTiles;
+
+  /// Called when the user taps something this layer draws: a road, a
+  /// building, a place name, with the feature of the map that it is and
+  /// its properties. The topmost thing under the finger gets the tap;
+  /// `GpuMap.onTap` is called as well.
+  final void Function(MapFeatureHit hit)? onTap;
+
+  /// For a layer that draws data of the app's own: that data.
+  MapData? get mapData => null;
+
+  @override
+  bool get handlesTaps => onTap != null;
+
+  @override
+  void handleTap(MapHit hit, MapController controller) {
+    if (hit is MapFeatureHit) onTap?.call(hit);
+  }
 
   /// The style in effect.
   MapStyle get effectiveStyle => style ?? MapStyles.openFreeMap();

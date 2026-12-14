@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:ui' show Color;
+import 'dart:ui' show Color, Offset;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_scene/gpu.dart' as gpu;
@@ -9,13 +9,16 @@ import 'package:vector_math/vector_math.dart';
 import '../camera/map_viewport.dart';
 import '../geo/tile_id.dart';
 import '../geo/web_mercator.dart';
+import '../geometry/feature_query.dart';
 import '../geometry/tile_builder.dart';
 import '../geometry/tile_mesh.dart';
 import '../labels/label_atlas.dart';
 import '../labels/label_placer.dart';
 import '../labels/label_set.dart';
+import '../layers/map_hit.dart';
 import '../layers/map_layer.dart';
 import '../layers/vector_tile_layer.dart';
+import '../mvt/vector_tile.dart';
 import '../style/map_style.dart';
 import '../style/sprite_sheet.dart';
 import '../style/style_layer.dart';
@@ -952,10 +955,200 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     _readyByTile.clear();
   }
 
+  // The tiles that were read to answer hit tests: the last few, each with
+  // the bytes it was read from.
+  final _read = <TileId, (Uint8List, MvtTile)>{};
+
+  MvtTile? _tileOf(TileId id) {
+    final bytes = _raw[id]?.bytes;
+    if (bytes == null) return null;
+    final known = _read.remove(id);
+    final tile = known != null && identical(known.$1, bytes)
+        ? known.$2
+        : MvtTile.decode(bytes);
+    _read[id] = (bytes, tile);
+    if (_read.length > 8) _read.remove(_read.keys.first);
+    return tile;
+  }
+
+  MapFeatureHit _hit(
+    MapViewport viewport,
+    StyleLayer styleLayer,
+    MvtFeature feature, {
+    required double x,
+    required double y,
+    required double z,
+    bool overlay = false,
+  }) {
+    final position = viewport.sceneToLatLng(x, z);
+    final metersPerUnit = WebMercator.metersPerUnit(position.latitude);
+    final properties = feature.properties;
+    return MapFeatureHit(
+      layer: layer,
+      position: position,
+      altitude: y * metersPerUnit,
+      distance: viewport.distanceTo(x, y, z) * metersPerUnit,
+      overlay: overlay,
+      styleLayer: styleLayer,
+      geometryType: feature.type,
+      properties: properties,
+      id: feature.id,
+      feature: layer.mapData?.featureOf(properties),
+    );
+  }
+
+  /// The label or marker under [point], if one shows there.
+  MapFeatureHit? _labelHit(MapViewport viewport, Offset point) {
+    for (final entry in _slots.entries) {
+      final labels = entry.value.labels;
+      if (labels == null) continue;
+      final (wrap, mesh, _) = entry.key;
+      final n = 1 << mesh.id.z;
+      final originX =
+          ((mesh.id.x + 0.5) / n + wrap - viewport.centerX) *
+          WebMercator.worldSize;
+      final originZ =
+          -((mesh.id.y + 0.5) / n - viewport.centerY) * WebMercator.worldSize;
+      // The last one drawn is on top.
+      for (var i = labels.sprites.length - 1; i >= 0; i--) {
+        if (labels.shown[i] == 0) continue;
+        final sprite = labels.sprites[i];
+        final boxes = LabelPlacer.measure(
+          sprite,
+          originX,
+          originZ,
+          viewport,
+        )?.boxes;
+        if (boxes == null) continue;
+        var inside = false;
+        for (var b = 0; b + 3 < boxes.length && !inside; b += 4) {
+          inside =
+              point.dx >= boxes[b] - 2 &&
+              point.dy >= boxes[b + 1] - 2 &&
+              point.dx <= boxes[b + 2] + 2 &&
+              point.dy <= boxes[b + 3] + 2;
+        }
+        if (!inside) continue;
+        final index = sprite.styleIndex;
+        if (index < 0 || index >= _style.layers.length) continue;
+        final styleLayer = _style.layers[index];
+        final tile = _tileOf(mesh.id);
+        if (styleLayer is! SymbolStyle || tile == null) continue;
+        final feature = findLabelFeature(
+          tile,
+          styleLayer,
+          text: sprite.text,
+          x: sprite.x / mesh.tileSize + 0.5,
+          y: 0.5 - sprite.z / mesh.tileSize,
+        );
+        if (feature == null) continue;
+        return _hit(
+          viewport,
+          styleLayer,
+          feature,
+          x: originX + sprite.x,
+          y: sprite.y,
+          z: originZ + sprite.z,
+          overlay: true,
+        );
+      }
+    }
+    return null;
+  }
+
+  @override
+  MapHit? hitTest(MapViewport viewport, Offset point) {
+    if (!isAttached) return null;
+    if (_hasLabels) {
+      final label = _labelHit(viewport, point);
+      if (label != null) return label;
+    }
+    if (layer.labelsOnly) return null;
+    final ground = viewport.screenToScene(point);
+    if (ground == null) return null;
+    // On the flat map of the world, in the copy of it that is on screen.
+    final mx = viewport.centerX + ground.x / WebMercator.worldSize;
+    final my = viewport.centerY - ground.z / WebMercator.worldSize;
+    final zoom = viewport.camera.zoom;
+    for (final (wrap, mesh, target) in _slots.keys) {
+      final n = 1 << target.z;
+      final tx = (mx - wrap) * n - target.x, ty = my * n - target.y;
+      if (tx < 0 || tx >= 1 || ty < 0 || ty >= 1) continue;
+      final tile = _tileOf(mesh.id);
+      if (tile == null) return null;
+      // In the tile the mesh was built from, which may stand in for the
+      // tile that is wanted here.
+      final m = 1 << mesh.id.z;
+      double fx(double sceneX) =>
+          (viewport.centerX + sceneX / WebMercator.worldSize - wrap) * m -
+          mesh.id.x;
+      double fy(double sceneZ) =>
+          (viewport.centerY - sceneZ / WebMercator.worldSize) * m - mesh.id.y;
+      final pixel = viewport.unitsPerPixel / mesh.tileSize;
+      // A finger is some pixels wide where it touches; further away a
+      // pixel covers more ground.
+      final depth = viewport.depthOf(ground.x, ground.y, ground.z);
+      final reach = 5 * pixel * (depth / viewport.distance).clamp(0.2, 20.0);
+      final unitsPerMeter =
+          1 /
+          WebMercator.metersPerUnit(
+            viewport.sceneToLatLng(ground.x, ground.z).latitude,
+          );
+      final ray = viewport.rayThrough(point);
+      // Buildings only stand on the flat map, and are only seen from the
+      // side by a camera that looks down at a slant.
+      final sightAt = !viewport.globe.isFlat || ray.dy > -1e-6
+          ? null
+          : (double meters) {
+              final t = (ground.y + meters * unitsPerMeter - ray.y) / ray.dy;
+              return t <= 0
+                  ? null
+                  : (
+                      x: fx(ray.x + ray.dx * t),
+                      y: fy(ray.z + ray.dz * t),
+                      t: t,
+                    );
+            };
+      final found = findFeatureAt(
+        tile,
+        _style,
+        x: fx(ground.x),
+        y: fy(ground.z),
+        zoom: zoom,
+        pixel: pixel,
+        reach: reach,
+        sightAt: sightAt,
+      );
+      if (found == null) return null;
+      final along = found.along;
+      if (along != null && along != double.maxFinite) {
+        // Where the line of sight meets the building.
+        return _hit(
+          viewport,
+          found.layer,
+          found.feature,
+          x: ray.x + ray.dx * along,
+          y: ray.y + ray.dy * along,
+          z: ray.z + ray.dz * along,
+        );
+      }
+      return _hit(
+        viewport,
+        found.layer,
+        found.feature,
+        x: ground.x,
+        y: ground.y + found.height * unitsPerMeter,
+        z: ground.z,
+      );
+    }
+    return null;
+  }
+
   @override
   void dispose() {
     _dropAllMeshes();
     _raw.clear();
+    _read.clear();
     _fetcher.close();
     super.dispose();
   }

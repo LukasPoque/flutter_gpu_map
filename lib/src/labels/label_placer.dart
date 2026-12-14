@@ -148,7 +148,24 @@ class LabelPlacer {
     double height,
   ) {
     final s = tile.labels.sprites[index];
-    final x = tile.originX + s.x, y = s.y, z = tile.originZ + s.z;
+    final measured = measure(s, tile.originX, tile.originZ, viewport);
+    return measured == null
+        ? null
+        : _Item(tile.labels, index, s, measured.boxes, measured.center);
+  }
+
+  /// Where the label [s] of a tile whose center is at ([originX],
+  /// [originZ]) in the scene is on screen: the rectangles it covers (left,
+  /// top, right, bottom, one after the other) and its anchor. Null when it
+  /// is not in view, hidden behind the ground, or too short to read.
+  static ({List<double> boxes, Offset center})? measure(
+    LabelSprite s,
+    double originX,
+    double originZ,
+    MapViewport viewport,
+  ) {
+    final width = viewport.size.width, height = viewport.size.height;
+    final x = originX + s.x, y = s.y, z = originZ + s.z;
     final depth = viewport.depthOf(x, y, z);
     if (depth <= 0 || depth > viewport.fadeDistance) return null;
     final screen = viewport.sceneToScreen(x, y, z);
@@ -168,7 +185,7 @@ class LabelPlacer {
       final bottom = screen.dy + (s.height - s.anchorY) * k + pad;
       if (right < 0 || bottom < 0 || left > width || top > height) return null;
       if (hidden()) return null;
-      return _Item(tile.labels, index, s, [left, top, right, bottom], screen);
+      return (boxes: [left, top, right, bottom], center: screen);
     }
 
     // A label along a line: drop it when the line is shorter than the text.
@@ -202,6 +219,6 @@ class LabelPlacer {
       boxes[i * 4 + 2] = cx + side / 2;
       boxes[i * 4 + 3] = cy + side / 2;
     }
-    return _Item(tile.labels, index, s, boxes, screen);
+    return (boxes: boxes, center: screen);
   }
 }

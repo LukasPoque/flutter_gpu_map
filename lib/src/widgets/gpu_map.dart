@@ -18,7 +18,6 @@ import '../geo/lat_lng.dart';
 import '../geo/web_mercator.dart';
 import '../layers/map_hit.dart';
 import '../layers/map_layer.dart';
-import '../layers/tiles3d_layer.dart';
 import '../render/fmat_template.dart';
 import '../render/globe_parameters.dart';
 import '../layers/vector_tile_layer.dart';
@@ -757,20 +756,26 @@ class _GpuMapState extends State<GpuMap>
   MapHit? _hitTest(Offset point) {
     final viewport = _controller.viewport;
     if (viewport == null) return null;
-    MapHit? nearest;
+    MapHit? first;
+    // From the bottom layer up: what is drawn over everything comes
+    // before the rest, then what is nearest, then the layer on top.
     for (final renderer in _renderers) {
       final hit = renderer.hitTest(viewport, point);
-      if (hit != null && (nearest == null || hit.distance < nearest.distance)) {
-        nearest = hit;
+      if (hit == null) continue;
+      if (first == null ||
+          (hit.overlay != first.overlay
+              ? hit.overlay
+              : hit.distance <= first.distance * (1 + 1e-9) + 1e-6)) {
+        first = hit;
       }
     }
-    return nearest;
+    return first;
   }
 
   /// A tap at [point]: tells the layer whose model was hit, then the map.
   void _tapped(Offset point) {
     final hit = _hitTest(point);
-    if (hit is Tiles3DHit) hit.layer.onTap?.call(hit);
+    hit?.layer.handleTap(hit, _controller);
     // On a model the tap is where the model is, not the ground behind it.
     widget.onTap?.call(hit?.position ?? _locate(point));
   }
@@ -779,9 +784,7 @@ class _GpuMapState extends State<GpuMap>
   Widget build(BuildContext context) {
     _pixelRatio = MediaQuery.devicePixelRatioOf(context);
     final onTap = widget.onTap;
-    final layersTakeTaps = widget.layers.any(
-      (layer) => layer is Tiles3DLayer && layer.onTap != null,
-    );
+    final layersTakeTaps = widget.layers.any((layer) => layer.handlesTaps);
     final onLongPress = widget.onLongPress;
     final attributions = <String>{
       for (final renderer in _renderers) ?renderer.attribution,

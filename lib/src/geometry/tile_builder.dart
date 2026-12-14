@@ -11,6 +11,7 @@ import '../style/style_layer.dart';
 import '../terrain/terrain_grid.dart';
 import 'buffers.dart';
 import 'earcut.dart';
+import 'feature_query.dart';
 import 'line_mesher.dart';
 import 'terrain_drape.dart';
 import 'tile_mesh.dart';
@@ -721,16 +722,8 @@ class _TileBuilder {
     }
   }
 
-  String? _labelText(SymbolStyle layer, MvtFeature feature) {
-    for (final key in layer.textProperties) {
-      final value = feature[key];
-      if (value == null) continue;
-      final text = value.toString().trim();
-      if (text.isEmpty) continue;
-      return layer.uppercase ? text.toUpperCase() : text;
-    }
-    return null;
-  }
+  String? _labelText(SymbolStyle layer, MvtFeature feature) =>
+      labelTextOf(layer, feature);
 
   void _buildSymbols(
     SymbolStyle layer,

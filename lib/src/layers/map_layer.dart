@@ -21,6 +21,13 @@ abstract class MapLayer {
   /// Const constructor for subclasses.
   const MapLayer();
 
+  /// Whether the layer wants to know about taps on what it draws.
+  bool get handlesTaps => false;
+
+  /// Called by the map when a tap hit this layer first: tells whoever
+  /// asked the layer for taps. [controller] is the map's.
+  void handleTap(MapHit hit, MapController controller) {}
+
   /// Creates the object that draws this layer. Called once when the layer
   /// first appears in a map; later rebuilds update that renderer through
   /// [MapLayerRenderer.didUpdateLayer].

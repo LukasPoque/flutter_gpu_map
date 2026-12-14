@@ -217,6 +217,14 @@ class _MapPageState extends State<MapPage> {
           label: i % 50 == 0 ? 'Place $i' : null,
           data: i,
         ),
+      // One that is easy to find: on the Brandenburg Gate.
+      if (count > 0)
+        const MapPin(
+          position: _brandenburgGate,
+          icon: MarkerIcon.pin(color: Color(0xFF6A1B9A), size: 44),
+          label: 'Gate',
+          data: 'gate',
+        ),
     ];
   }
 
@@ -383,14 +391,20 @@ class _MapPageState extends State<MapPage> {
     _cluster = query['cluster'] != '0';
     if (query['document'] case final document?) _loadDocument(document);
     // &probe=1 asks, once the map has loaded, what lies under the middle of
-    // the screen, as a tap there would: for trying picking without a finger.
-    if (query['probe'] == '1') {
+    // the screen, as a tap there would: for trying picking without a
+    // finger. &probe=x,y asks about that point of the map instead.
+    if (query['probe'] case final probe?) {
       Future<void>.delayed(const Duration(seconds: 14), () {
         final size = _controller.size;
         if (!mounted || size == null) return;
-        final hit = _controller.hitTest(size.center(Offset.zero));
+        final at = probe.split(',').map(double.tryParse).toList();
+        final point = at.length == 2 && at[0] != null && at[1] != null
+            ? Offset(at[0]!, at[1]!)
+            : size.center(Offset.zero);
+        final hit = _controller.hitTest(point);
         debugPrint('Probe: $hit');
         if (hit is Tiles3DHit) _onModelTap(hit);
+        if (hit is MapFeatureHit) hit.layer.handleTap(hit, _controller);
       });
     }
     _openCache(downloadView: query['download'] == '1');
@@ -612,6 +626,24 @@ class _MapPageState extends State<MapPage> {
     }
   }
 
+  /// A tap on something of the vector map or of the app's own data: says
+  /// what it is.
+  void _onFeatureTap(MapFeatureHit hit) {
+    debugPrint('Hit: $hit');
+    final layer = hit.layer;
+    final what = switch (layer) {
+      PolylineLayer() =>
+        'Line ${layer.polylines.indexOf(layer.polylineOf(hit)!)}',
+      PolygonLayer() => 'Area ${layer.polygons.indexOf(layer.polygonOf(hit)!)}',
+      _ when hit.isCluster => 'Cluster of ${hit.pointCount}',
+      _ =>
+        '${hit.styleLayer.id}'
+            '${hit.properties['name'] == null ? '' : ' · ${hit.properties['name']}'}'
+            '${hit.properties['class'] == null ? '' : ' · ${hit.properties['class']}'}',
+    };
+    setState(() => _cacheStatus = what);
+  }
+
   /// A tap on a model: says where it was hit and what the model knows
   /// about the feature there.
   void _onModelTap(Tiles3DHit hit) {
@@ -708,6 +740,7 @@ class _MapPageState extends State<MapPage> {
       if (_demo != Demo.flat) VectorTileLayer(style: _buildingsOnly),
     ] else
       VectorTileLayer(
+        onTap: _onFeatureTap,
         style:
             _jsonStyle ??
             (_circles ? _withCircles : null) ??
@@ -731,8 +764,9 @@ class _MapPageState extends State<MapPage> {
         heatOpacity: ZoomDouble(0.8),
       ),
     if (_shapes && !_photorealistic) ...[
-      const PolygonLayer(
-        polygons: [
+      PolygonLayer(
+        onTap: _onFeatureTap,
+        polygons: const [
           MapPolygon(
             points: [
               LatLng(52.5146, 13.3560),
@@ -753,8 +787,9 @@ class _MapPageState extends State<MapPage> {
           ),
         ],
       ),
-      const PolylineLayer(
-        polylines: [
+      PolylineLayer(
+        onTap: _onFeatureTap,
+        polylines: const [
           MapPolyline(
             points: _route,
             color: Color(0xFF1565C0),
@@ -772,6 +807,7 @@ class _MapPageState extends State<MapPage> {
       ),
       DataLayer(
         data: _places,
+        onTap: _onFeatureTap,
         styles: [
           const CircleStyle(
             id: 'places',
@@ -797,6 +833,10 @@ class _MapPageState extends State<MapPage> {
         markers: _markers,
         cluster: _cluster ? const MapClustering() : null,
         fontFamily: _font,
+        onMarkerTap: (marker) {
+          debugPrint('Marker: ${marker.data}');
+          setState(() => _cacheStatus = 'Marker ${marker.data}');
+        },
       ),
     if (_hillshade && !_photorealistic) const HillshadeLayer(),
     if (_contours && !_photorealistic) ContourLayer(labelFontFamily: _font),

@@ -31,7 +31,11 @@ class LabelSprite {
     this.path,
     this.pathAnchor = 0,
     this.overlap = false,
+    this.styleIndex = -1,
   });
+
+  /// The index of the label's `SymbolStyle` in the layers of its style.
+  final int styleIndex;
 
   /// Whether the label shows also where it covers others, or is covered.
   final bool overlap;
@@ -403,6 +407,7 @@ Future<LabelAtlas?> buildLabelAtlas(
           path: strips == null ? null : c.path,
           pathAnchor: c.pathAnchor,
           overlap: layer.allowOverlap,
+          styleIndex: c.styleIndex,
         ),
       );
     }
