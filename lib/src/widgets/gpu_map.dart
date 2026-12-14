@@ -151,13 +151,22 @@ class GpuMap extends StatefulWidget {
 }
 
 class _GpuMapScope extends InheritedWidget {
-  const _GpuMapScope({required this.controller, required super.child});
+  const _GpuMapScope({
+    required this.controller,
+    required this.size,
+    required super.child,
+  });
 
   final MapController controller;
 
+  /// The size the map was laid out with. The controller does not notify
+  /// when it learns the size (that happens while the map builds), so
+  /// widgets that place themselves on the map are rebuilt through this.
+  final Size size;
+
   @override
   bool updateShouldNotify(_GpuMapScope oldWidget) =>
-      oldWidget.controller != controller;
+      oldWidget.controller != controller || oldWidget.size != size;
 }
 
 class _GpuMapState extends State<GpuMap>
@@ -606,6 +615,7 @@ class _GpuMapState extends State<GpuMap>
         }
         return _GpuMapScope(
           controller: _controller,
+          size: size,
           child: ClipRect(
             child: Stack(
               fit: StackFit.expand,

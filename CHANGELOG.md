@@ -1,5 +1,10 @@
 ## Unreleased
 
+* Fixed: a `MapMarker`, or any child that places itself with the
+  controller, did not show before the camera first moved when the map got
+  its size after the first frame, as it does on Android. Children are now
+  rebuilt when the size of the map changes.
+
 * The map is a globe when zoomed out (`MapProjection.globe`, the default):
   round below zoom 5, flat from 6.5, changing smoothly in between. Vector
   and image tiles, labels, markers, gestures, hit-testing, tile choice and

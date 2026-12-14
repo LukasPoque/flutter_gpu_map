@@ -67,6 +67,42 @@ void main() {
     }
   });
 
+  testWidgets('a marker shows once a map that started without a size has one', (
+    tester,
+  ) async {
+    // Android lays out the first frame before the view has a size.
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = Size.zero;
+    addTearDown(tester.view.reset);
+    const key = Key('marker');
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: GpuMap(
+          initialCamera: const MapCamera(
+            center: LatLng(52.52, 13.405),
+            zoom: 14,
+          ),
+          layers: [
+            VectorTileLayer(httpClient: offline, style: MapStyles.osm()),
+          ],
+          children: const [
+            MapMarker(
+              position: LatLng(52.52, 13.405),
+              child: SizedBox(key: key, width: 20, height: 20),
+            ),
+          ],
+        ),
+      ),
+    );
+    expect(find.byKey(key), findsNothing);
+
+    // The view gets its size; nothing else changes, the camera least of all.
+    tester.view.physicalSize = const Size(800, 600);
+    await tester.pump();
+    expect(tester.getCenter(find.byKey(key)), const Offset(400, 300));
+  });
+
   testWidgets('camera animations run and gestures move the map', (
     tester,
   ) async {
