@@ -86,6 +86,20 @@ This code shows a full interactive map. The map data comes from
 - A tap on a 3D model gives the position and the properties of the feature
   at that position.
 
+### Your data
+
+| Lines and areas | Markers and clusters | Tap on a feature |
+| --- | --- | --- |
+| ![A route line and an area with a hole on the map](doc/images/own_data.jpg) | ![Clusters that show the number of markers](doc/images/markers.jpg) | ![A marker that the user tapped, with its name at the bottom of the map](doc/images/tap.jpg) |
+
+- The widget draws your GeoJSON data, lines, and areas. Lines keep their
+  width at each zoom level.
+- A marker layer draws thousands of markers. It can collect adjacent
+  markers into clusters.
+- A tap gives the feature at that position: a road, a building, a label, a
+  marker, or one of your shapes.
+- You can keep the camera in an area and select the permitted gestures.
+
 ### Cache and offline use
 
 - A cache keeps all map data that the widget downloads.
@@ -255,7 +269,54 @@ Tiles3DLayer(
 
 `MapController.hitTest` gives the same data for each point of the screen.
 
+### Lines, areas, and GeoJSON
+
+```dart
+GpuMap(
+  layers: [
+    const VectorTileLayer(),
+    PolygonLayer(polygons: [MapPolygon(points: zone)]),
+    PolylineLayer(
+      polylines: [MapPolyline(points: route, color: Colors.blue, width: 5)],
+    ),
+  ],
+)
+```
+
+Draw GeoJSON data with the style layers of a vector map. Keep the `MapData`
+object, for example in a field:
+
+```dart
+final data = MapData.geoJson(text);
+
+DataLayer(
+  data: data,
+  styles: const [
+    FillStyle(id: 'areas', color: ZoomColor(Color(0x552E7D32))),
+    LineStyle(id: 'lines', color: ZoomColor(Color(0xFF2E7D32)), width: ZoomDouble(3)),
+    SymbolStyle(id: 'names', textProperties: ['name']),
+  ],
+)
+```
+
 ### Markers
+
+Use `MarkerLayer` for many markers. The GPU draws them.
+
+```dart
+MarkerLayer(
+  markers: [
+    for (final shop in shops)
+      MapPin(position: shop.position, label: shop.name, data: shop),
+  ],
+  cluster: const MapClustering(),
+  onMarkerTap: (marker) => print(marker.data),
+)
+```
+
+A tap on a cluster zooms in until the cluster divides.
+
+Use `MapMarker` for a small number of markers that are widgets:
 
 ```dart
 const GpuMap(
@@ -267,6 +328,38 @@ const GpuMap(
   ],
 )
 ```
+
+### Taps
+
+```dart
+VectorTileLayer(
+  onTap: (hit) {
+    print(hit.styleLayer.id);     // For example 'poi' or 'building-3d'
+    print(hit.properties['name']);
+  },
+)
+```
+
+`PolylineLayer`, `PolygonLayer`, and `DataLayer` have the same `onTap`
+parameter. `MapController.hitTest` gives the same data for each point of the
+screen.
+
+### Camera limits and events
+
+```dart
+GpuMap(
+  cameraBounds: const LatLngBounds(
+    southwest: LatLng(52.34, 13.09),
+    northeast: LatLng(52.68, 13.76),
+  ),
+  minZoom: 9,
+  interactions: const MapInteractions(rotate: false, tilt: false),
+  onCameraIdle: (camera) => loadDataFor(controller.visibleBounds),
+)
+```
+
+`onCameraIdle` operates when the camera stops after a gesture or an
+animation.
 
 ### Cache and offline use
 

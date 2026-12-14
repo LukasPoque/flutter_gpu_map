@@ -43,6 +43,9 @@ What it draws:
 | Circles, heatmap | Points as circles, and the density of points as a heatmap |
 | Hit testing | What a tap hits on a 3D model: the place, the feature and its properties (BIM elements, buildings) |
 | Cache, offline | A cache for everything the map downloads, and region downloads for offline use |
+| Own data | GeoJSON, lines and areas of the app, drawn like a vector map; markers on the GPU with clusters |
+| Taps | What a tap hits on a vector map, on own data and on markers, with the feature's properties |
+| Camera limits | An area the camera stays in, gestures that can be turned off one by one, an event when the camera rests |
 | Custom layers | Your own flutter_scene nodes on the map |
 
 State: version 0.1.0, not published to pub.dev. macOS is the build that has
@@ -60,7 +63,7 @@ not been run.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 394 tests, no GPU and no network needed |
+| Tests | `test/`, 461 tests, no GPU and no network needed |
 | Example app | `example/` |
 
 ```sh
@@ -135,6 +138,10 @@ Where things are, by task:
 | Heatmap | `lib/src/geometry/heatmap.dart`, `lib/src/layers/heatmap_layer.dart` |
 | Style documents as map layers | `readDocument` in `lib/src/style/style_json.dart` |
 | Features of 3D models, hit testing | `lib/src/tiles3d/tile_features.dart`, `hitTest` in `tiles3d_renderer.dart` |
+| Own data: features, GeoJSON, tiles in memory | `lib/src/data/`, `lib/src/mvt/vector_tile_writer.dart`, `lib/src/layers/data_layer.dart` |
+| Markers and clusters | `lib/src/layers/marker_layer.dart`, `lib/src/data/clustering.dart` |
+| What a tap hits on a vector layer | `lib/src/geometry/feature_query.dart`, `hitTest` in `vector_tile_renderer.dart` |
+| Gesture switches, camera bounds, idle event | `map_gestures.dart`, `map_controller.dart`, `_checkIdle` in `gpu_map.dart` |
 | Vector tile → triangles | `lib/src/geometry/tile_builder.dart`, `line_mesher.dart` |
 | Vector tile lifecycle on the GPU | `lib/src/render/vector_tile_renderer.dart` |
 | Raster and hillshade tiles | `lib/src/render/raster_tile_renderer.dart`, `image_tile_layer.dart` |
@@ -210,14 +217,17 @@ tilted, gestures, the attribution line, and a globe when zoomed out.
 | `cache` | null | A `MapCache` for every download of the map. |
 | `projection` | `MapProjection.globe` | `mercator` keeps the map flat at every zoom. |
 | `interactive` | true | Gestures on or off. |
+| `interactions` | `MapInteractions.all` | Which gestures move the camera: `drag`, `pinchZoom`, `scrollZoom`, `doubleTapZoom`, `rotate`, `tilt`. |
+| `cameraBounds` | null | A `LatLngBounds` the center of the camera is kept in, by gestures and from code. |
 | `minZoom`, `maxZoom` | 0, 22 | Limits of the camera zoom. |
 | `maxPitch` | 80, or 60 without a sky | Steepest tilt in degrees. From about 72° the horizon is in view. |
 | `sky` | `MapSky()` | The sky above the horizon; null for none. See 4.12. |
 | `backgroundColor` | from the first layer | Color behind the map. |
 | `spaceColor` | `0xFF0B1220` | Color around the globe. |
 | `showAttribution` | true | The credit line in the bottom right corner. |
-| `onTap`, `onLongPress` | | Report the place (`LatLng?`, null above the horizon). |
+| `onTap`, `onLongPress` | | Report the place (`LatLng?`, null above the horizon). Layers have an `onTap` of their own that reports what was hit (4.15, 4.18). |
 | `onCameraChanged` | | Called on every camera move. |
+| `onCameraIdle` | | Called when the camera has come to rest: the gesture, its momentum or the animation is over. The moment to load data for `controller.visibleBounds`. |
 | `children` | `[]` | Widgets over the map, in a `Stack`: `MapMarker`s, buttons. |
 
 `GpuMap.controllerOf(context)` gives the controller to any widget below the
@@ -261,6 +271,12 @@ Gestures:
 | Two-finger vertical drag | Tilt |
 | Right-button drag, or Ctrl + drag | Rotate and tilt |
 | Double tap | Zoom in |
+
+`GpuMap.interactions` turns single gestures off:
+`const MapInteractions(rotate: false, tilt: false)` for a map that stays
+north up and flat. Without `doubleTapZoom` a single tap is reported at
+once instead of after the wait for a second tap. `controller.isMoving`
+says whether a gesture, momentum or an animation is under way.
 
 ### 4.4 Globe
 
@@ -945,6 +961,138 @@ and hit like any other tileset.
 Custom layers take part by overriding `MapLayerRenderer.hitTest`, which
 returns a `MapHit` (layer, position, altitude, distance).
 
+### 4.16 Data of your own: GeoJSON, lines, areas
+
+`MapData` holds features of the app: points, lines and polygons with
+properties. The map cuts them into vector tiles in memory and draws them
+with the pipeline of the vector map, so lines keep their width in pixels,
+everything lies on the terrain, bends with the globe and can carry labels.
+
+```dart
+final data = MapData.geoJson(text);              // text or decoded JSON
+final same = MapData([
+  MapFeature.point(position, properties: {'name': 'Gate'}),
+  MapFeature.line(route, id: 'route-7'),
+  MapFeature.polygon(outline, holes: [courtyard], properties: {'kind': 'park'}),
+]);
+
+GpuMap(
+  layers: [
+    const VectorTileLayer(),
+    DataLayer(
+      data: data,                                 // keep it: the same data is cut once
+      styles: const [
+        FillStyle(id: 'parks', filter: Filter.eq('kind', 'park'), color: ZoomColor(Color(0x552E7D32))),
+        LineStyle(id: 'lines', filter: Filter.geometry(GeometryType.lineString), color: ZoomColor(Color(0xFF1565C0)), width: ZoomDouble(4)),
+        CircleStyle(id: 'points', filter: Filter.geometry(GeometryType.point)),
+        SymbolStyle(id: 'names', textProperties: ['name']),
+      ],
+      onTap: (hit) => print(hit.feature?.id),
+    ),
+  ],
+)
+```
+
+The style layers are those of a vector map (4.5) and need no
+`sourceLayer`. Style layers, zoom values and filters compare by value, so
+a `DataLayer` that is built again with equal styles keeps its tiles;
+`data` is compared by identity. `data.bounds` is the area of the features
+(for `controller.fitBounds`), `data.source` is the data as a
+`VectorTileSource` (for a `HeatmapLayer` of own points, or a `MapStyle`).
+`images` takes a `SpriteSheet` made in the app (`SpriteSheet.fromImages`,
+`SpriteSheet.paint`) for icons and patterns.
+
+For a few shapes, each with its own look, there is a short form:
+
+```dart
+PolylineLayer(
+  polylines: [
+    MapPolyline(points: route, color: Colors.blue, width: 5, borderWidth: 1.5),
+    MapPolyline(points: detour, color: Colors.grey, dash: [2, 1.5]),
+  ],
+  onTap: (hit) => print(layer.polylineOf(hit)),
+)
+PolygonLayer(
+  polygons: [
+    MapPolygon(points: zone, holes: [lake], color: Color(0x5543A047), borderWidth: 2),
+  ],
+)
+```
+
+These compare their shapes by value (points included), so building them
+inline is fine; a changed list is cut into tiles again, and what was on
+screen stays until the new tiles are there.
+
+### 4.17 Markers and clusters
+
+`MapMarker` (4.10) is a widget: right for a few markers with gestures or
+animations of their own. `MarkerLayer` draws markers on the GPU, as many
+as there are:
+
+```dart
+MarkerLayer(
+  markers: [
+    for (final shop in shops)
+      MapPin(
+        position: shop.position,
+        icon: const MarkerIcon.pin(color: Color(0xFFD32F2F)),   // or .dot, .image
+        label: shop.name,
+        data: shop,
+      ),
+  ],
+  cluster: const MapClustering(radius: 50, maxZoom: 14, minPoints: 2),
+  onMarkerTap: (marker) => open(marker.data as Shop),
+  onClusterTap: (cluster) => print(cluster.pointCount),      // default: zoom in
+)
+```
+
+Every marker shows, also where markers cover each other; markers further
+south are drawn in front. With `cluster`, markers within `radius` pixels of
+each other are shown as one bubble with their count, up to `maxZoom`; a
+tap on a bubble zooms in to where it falls apart, unless `onClusterTap`
+takes it.
+
+Clusters are a feature of `MapData` (`MapData(features, cluster: ...)`),
+so a `DataLayer` can have them with a style of its own: a cluster is a
+point with the properties `cluster` (true), `point_count`,
+`point_count_abbreviated` and `cluster_id`. `data.clusterExpansionZoom(id)`
+and `data.clusterFeaturesOf(id)` tell more about one. A `SymbolStyle`
+shows all its labels with `allowOverlap`, and stands an icon on its lower
+edge with `iconAnchor: SymbolAnchor.bottom`.
+
+### 4.18 What a tap hits on the map
+
+Vector layers report what was tapped, like 3D Tiles layers do (4.15):
+
+```dart
+VectorTileLayer(
+  onTap: (MapFeatureHit hit) {
+    hit.styleLayer.id;       // 'poi', 'building-3d', 'highway-primary', ...
+    hit.styleLayer.sourceLayer;
+    hit.geometryType;        // point, lineString, polygon
+    hit.properties;          // {'name': 'Reichstag', 'class': 'town_hall', ...}
+    hit.position;            // LatLng; on a building: where it was hit
+    hit.altitude;            // meters; on a building: how high
+    hit.feature;             // for own data: the MapFeature as it was given
+    hit.isCluster; hit.pointCount; hit.clusterId;
+  },
+)
+
+final hit = controller.hitTest(point);   // MapFeatureHit, Tiles3DHit or null
+```
+
+What is found, in this order: the label, icon or marker that shows at the
+point; the building that the line of sight meets first (so a tap on a wall
+is that building, not the street behind it); the topmost fill, line or
+circle on the ground there, lines and circles with the reach of a finger.
+Between layers, what is drawn over everything (labels, markers) comes
+first, then what is nearest to the camera, then the later layer.
+`GpuMap.onTap` is called as before, with the place on a building when one
+was hit.
+
+A custom layer takes part through `MapLayer.handlesTaps` /
+`MapLayer.handleTap` and `MapLayerRenderer.hitTest`.
+
 ## 5. How it works
 
 ### 5.1 Coordinates
@@ -1199,7 +1347,75 @@ them, against the meshes of the imported node tree. Before an id is used
 the count of meshes and of the hit mesh's corners is compared; a mesh that
 was re-projected or cut open no longer matches and tells no feature.
 
-### 5.14 Materials
+### 5.14 Own data as tiles
+
+`MapData` projects its features once (`ProjectedFeature`: Mercator from 0
+to 1) and is a `VectorTileSource.memory`: a source whose tiles come from a
+function instead of a server (`TileSource.provider`; `TileFetcher` calls
+it where it would download). For each tile that is asked for,
+`sliceFeatures` (`data/data_tiles.dart`) cuts the features to the tile and
+a buffer of 128 units around it (lines with Liang-Barsky, rings with
+Sutherland-Hodgman), snaps them to the tile's grid of 4096, puts outlines
+and holes the way the format wants them, and `encodeVectorTile`
+(`mvt/vector_tile_writer.dart`) writes Mapbox Vector Tile bytes with one
+unnamed layer. Every feature carries its place in the data as the property
+`$index`, which is how a hit finds the `MapFeature` again. From there on
+nothing knows that the tile was not downloaded: meshing in the isolate,
+terrain draping, the globe, labels, stand-ins while zooming.
+
+A `DataLayer` is a `VectorTileLayer` whose style is made from its data and
+its style layers and kept (per data, by value of the style layers), since
+the renderer tells styles apart by identity. `PolylineLayer`,
+`PolygonLayer` and `MarkerLayer` make their features and style layers from
+their shapes, one style layer per distinct look with a filter on a `look`
+property, and keep the result for the last few lists of shapes.
+
+Only the layers of a style go to the build isolate (`MapStyle.layersOnly`,
+applied by `TileBuildJob`): a sprite sheet is a `ui.Image` and cannot be
+sent, and a source in memory would drag the whole data along.
+
+### 5.15 Clusters and markers
+
+`ClusterIndex` (`data/clustering.dart`) clusters the points of a `MapData`
+the way Mapbox's supercluster does: from the deepest zoom up, every point
+or cluster that is not taken yet takes all others within the radius (a
+grid finds them), and becomes a cluster at their weighted center when they
+are enough. Each zoom keeps its list of nodes; a cluster keeps its
+children, from which the expansion zoom and the leaves follow. Tiles of
+zoom z are cut from the nodes of zoom z, beyond the last cluster zoom from
+the points themselves.
+
+Markers are labels. `MarkerLayer` paints its distinct icons and three
+sizes of cluster bubbles into a sprite sheet (`SpriteSheet.paint`,
+synchronously) and makes symbol layers with `allowOverlap`. The label
+pipeline (5.5) does the rest, with three changes that markers needed:
+labels of one tile that look the same share one cell of the atlas (a tile
+may hold thousands of pins and one picture of a pin); a layer with
+`allowOverlap` is shown without asking the placer, and its tiles may have
+up to 8192 labels; `iconAnchor` puts the anchor on the lower edge of the
+icon.
+
+### 5.16 What a tap hits on a vector layer
+
+`VectorTileRenderer.hitTest` first looks at the labels on screen: for
+every label that shows, `LabelPlacer.measure` gives the rectangles it
+covers (the same arithmetic that places labels), and the last one drawn
+that contains the point wins. The label's feature is found in the tile by
+the label's style layer and its anchor (`findLabelFeature`), or by its
+text for labels of lines and areas.
+
+Otherwise the ground point under the tap (`screenToScene`, on terrain and
+globe alike) selects the tile that is drawn there, the tile's bytes are
+decoded again (the last eight decoded tiles are kept), and
+`findFeatureAt` (`geometry/feature_query.dart`, pure and tested without a
+GPU) goes through the style: buildings first, by cutting the footprint
+with the piece of the line of sight between roof height and base height
+(first crossing wins, nearest building wins); then the style layers from
+the top down, fills by point in polygon, lines by distance against half
+their width, circles against their radius, the latter two widened by five
+pixels at the depth of the point.
+
+### 5.17 Materials
 
 A `.fmat` file (`assets/materials/`) is a material description with GLSL
 vertex and fragment blocks. `hook/build.dart` calls flutter_scene's
@@ -1259,7 +1475,9 @@ clouds (with an encoder in the test), the cache and downloads (with fake
 HTTP clients), sky colors, fonts, circles, heatmaps (with a small vector
 tile writer in the test), style documents, the features and property
 tables of 3D models (with glTF and b3dm files built in the test), and the
-widget's fallback without Flutter GPU.
+widget's fallback without Flutter GPU, own data (GeoJSON, tile writer,
+slicing, the layers made from shapes), clusters and markers, the feature
+query, taps, gesture switches, camera bounds and the idle event.
 
 Practice:
 
@@ -1289,7 +1507,12 @@ elsewhere pass the same string as `--dart-define=MAP_QUERY=...`.
 | `circles`, `heat` | `1`: dots on, or a heatmap of, the points of interest |
 | `document` | `demo`, or the URL of a style to read as a whole |
 | `labels` | `0`: no names on Google's 3D Tiles |
-| `probe` | `1`: prints what lies under the middle of the screen (hit test) |
+| `shapes` | `1`: a route, an area with a hole and named places of the app's own |
+| `markers` | A number: that many markers on the GPU over Berlin; `cluster=0` shows them all |
+| `bounds` | `1`: keeps the camera over Berlin |
+| `gestures` | `flat`: no turning and tilting |
+| `events` | `1`: prints when the camera comes to rest |
+| `probe` | `1`: prints what lies under the middle of the screen (hit test); `probe=x,y` asks about that point |
 | `lat`, `lng`, `zoom`, `pitch`, `bearing` | The camera |
 | `base` | `vector`, `cyclingVector`, `osm`, `topo`, `cycle`, `humanitarian` |
 | `trails` | `hiking`, `cycling`, `mtb`, `riding`, `skating`, `slopes` |
@@ -1449,6 +1672,12 @@ materials together, then run `test/globe_test.dart` and look at zoom 2,
 zoom 5.8 and a tilted view at zoom 4, with a vector map, an image map and
 Google's tiles.
 
+**Add a kind of shape layer.** Follow `PolylineLayer` in
+`layers/data_layer.dart`: turn the shapes into `MapFeature`s with a `look`
+property, make one style layer per look, and return both through the
+`_Shapes` cache so that equal lists are not cut again. Give the shape class
+`==` and `hashCode` by value.
+
 **Add a cache store.** Implement `MapCacheStore`
 (`cache/map_cache_store.dart`); `MemoryCacheStore` in the same file is the
 shortest complete example, and the store tests in
@@ -1514,9 +1743,27 @@ shortest complete example, and the store tests in
   relief, point clouds and lit 3D models are not bent; none of them shows at
   the zooms where the map is round. Some labels at the limb of the globe
   reach over space. No atmosphere or stars, only `spaceColor`.
+* **Own data:** cut into tiles on the UI thread, one tile at a time: fine
+  for some hundred thousand points, not for millions. A change of the data
+  cuts everything again. Shapes that cross the antimeridian are not
+  wrapped. `PolylineLayer` and `PolygonLayer` compare all their points on
+  every rebuild. Per-shape looks become one style layer each; shapes of one
+  look are drawn together, not in list order across looks.
+* **Markers:** upright pictures without rotation; they do not make room
+  for the labels of other layers (each layer places its own labels). The
+  clusters of a `MapData` are computed when its first tile is asked for.
+* **Taps on vector layers:** a label of a line or an area is matched to its
+  feature by its text, so of two streets of one name in a tile the first
+  is reported. Buildings are flat-roofed prisms on a flat ground; on
+  terrain with steep slopes a tap near a building's foot can miss it. No
+  buildings are hit while the map is a globe. Circles are tested where
+  they lie on the ground.
+* **Camera bounds** keep the center inside, not the edges of the view; use
+  `minZoom` against zooming out of the area.
 * **Cache:** files on every platform but the web, where the built-in cache
   is in memory and gone with the page. A region download reads the layers
   the package knows; for custom layers pass their URLs.
-* **Not verified by hand:** scroll-wheel zoom and live drag on the globe
-  (the math is unit-tested), the web build at runtime since the first
-  version.
+* **Not verified by hand:** scroll-wheel zoom, double tap, pinch, twist and
+  two-finger tilt (scripts cannot send them; the controller and the
+  gesture switches are tested in widget tests), live drag on the globe,
+  the web build at runtime since the first version.

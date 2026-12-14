@@ -1,5 +1,34 @@
 ## Unreleased
 
+* Data of the app's own: `MapData` (from GeoJSON with `MapData.geoJson`, or
+  from `MapFeature`s) is cut into vector tiles in memory and drawn by
+  `DataLayer` with the style layers of a vector map. `PolylineLayer` and
+  `PolygonLayer` are the short form for a few lines and areas with their
+  own colors. `VectorTileSource.memory` takes any function that makes
+  tiles.
+* `MarkerLayer`: markers drawn on the GPU (`MapPin` with a `MarkerIcon`:
+  pin, dot or a picture, and a text), with `MapClustering` to gather
+  markers that come close together. `MapData` clusters points for any
+  layer. `SymbolStyle.allowOverlap` and `iconAnchor`, `MapStyle.images` /
+  `DataLayer.images` with `SpriteSheet.fromImages` and `SpriteSheet.paint`
+  for pictures made in the app.
+* Taps on vector layers: `VectorTileLayer.onTap` (also on `DataLayer`,
+  `PolylineLayer`, `PolygonLayer`) and `MapController.hitTest` report the
+  label, marker, building, road or area under a point as a
+  `MapFeatureHit` with its properties. `MarkerLayer.onMarkerTap` and
+  `onClusterTap`; a tapped cluster zooms in by default. Layers handle taps
+  through `MapLayer.handlesTaps` / `handleTap`.
+* Camera: `GpuMap.cameraBounds` keeps the center in an area,
+  `GpuMap.interactions` (`MapInteractions`) turns gestures off one by one,
+  `GpuMap.onCameraIdle` reports when the camera has come to rest, and
+  `MapController.isMoving` says whether it is moving.
+* Style layers, `ZoomDouble`, `ZoomColor` and `Filter` compare by value,
+  and style layers need no `sourceLayer` (for layers over own data).
+* Fixed: from a map at rest, one step of the scroll wheel or a double tap
+  did not zoom.
+* **Changed:** `GpuMap.onTap` reports the place on a building when the tap
+  hit one, rather than the ground behind it.
+
 * A sky above the horizon (`GpuMap.sky`, `MapSky`): by default one that
   goes with the map, a day sky over a light map and a night sky over a dark
   one, optionally with a sun (`MapSun`). The map fades into the haze of the

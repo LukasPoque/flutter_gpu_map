@@ -43,10 +43,18 @@ More start parameters:
 | `heat=1` | A heatmap of the points of interest (`HeatmapLayer`). |
 | `document=demo` | A style document read as a whole: image tiles, hillshade, heatmap, circles, labels, terrain and sky. `document=<url>` reads a style from the network. |
 | `labels=0` | Google's 3D Tiles without the names of the vector map on them. |
-| `probe=1` | Prints what lies under the middle of the screen, as a tap there would. |
+| `shapes=1` | Data of the app's own: a route (`PolylineLayer`), an area with a hole (`PolygonLayer`) and named places from GeoJSON (`DataLayer`). |
+| `markers=5000` | That many markers on the GPU over Berlin (`MarkerLayer`), in clusters; `cluster=0` shows every one. |
+| `bounds=1` | The camera stays over Berlin (`cameraBounds`). |
+| `gestures=flat` | No turning and tilting (`MapInteractions`). |
+| `events=1` | Prints when the camera comes to rest (`onCameraIdle`). |
+| `probe=1` | Prints what lies under the middle of the screen, as a tap there would; `probe=x,y` asks about that point. |
 
-In the 3D Tiles mode a tap on a model shows where it was hit and, when the
-model tells its features apart, the properties of the feature.
+A tap shows what was hit: on the vector map the style layer and the name
+of the road, building or place; on the app's own data the line, area or
+marker; in the 3D Tiles mode where a model was hit and, when the model
+tells its features apart, the properties of the feature. A tap on a
+cluster zooms in.
 
 ## Keys
 
