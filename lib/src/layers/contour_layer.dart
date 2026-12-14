@@ -34,6 +34,7 @@ class ContourLayer extends MapLayer {
     this.labelSize = 11,
     this.labelColor = const Color(0xFF6E4318),
     this.labelHaloColor = const Color(0xFFFBF8F1),
+    this.labelFontFamily,
     this.httpClient,
   }) : assert(interval == null || interval > 0),
        assert(opacity >= 0 && opacity <= 1);
@@ -85,6 +86,10 @@ class ContourLayer extends MapLayer {
   /// under a number, as on a printed map, so it should be close to the
   /// color of the map.
   final Color labelHaloColor;
+
+  /// The font family of the heights, a font of your app or of the system.
+  /// Null uses the font of the platform.
+  final String? labelFontFamily;
 
   /// The HTTP client for tile requests. The layer does not close a client it
   /// was given.

@@ -194,6 +194,8 @@ class SymbolStyle extends StyleLayer {
     this.haloWidth = 1.5,
     this.fontWeight = 400,
     this.italic = false,
+    this.fontFamily,
+    this.fontFamilyFallback,
     this.uppercase = false,
     this.letterSpacing = 0,
     this.maxWidthEms = 9,
@@ -254,6 +256,15 @@ class SymbolStyle extends StyleLayer {
 
   /// Whether the text is italic.
   final bool italic;
+
+  /// The font family of this layer's text, as the app declares it in its
+  /// `pubspec.yaml` (or a font of the system). Null uses the font of the
+  /// style ([MapStyle.fontFamily]), or else that of the platform.
+  final String? fontFamily;
+
+  /// The font families tried, in order, for characters that [fontFamily]
+  /// does not have. Null uses those of the style.
+  final List<String>? fontFamilyFallback;
 
   /// Whether the text is converted to upper case.
   final bool uppercase;

@@ -26,11 +26,13 @@ abstract final class MapStyles {
   ///
   /// [language] is an ISO 639-1 code (`'en'`, `'de'`, `'ja'`, ...) to prefer
   /// for labels; null shows local names. [buildings3d] extrudes buildings
-  /// from zoom 14; set it to false for a flat map.
+  /// from zoom 14; set it to false for a flat map. [fontFamily] is the font
+  /// of the labels, a font family of your app; null uses the platform's.
   static MapStyle openFreeMap({
     MapTheme theme = MapTheme.light,
     String? language,
     bool buildings3d = true,
+    String? fontFamily,
   }) => openMapTiles(
     source: const VectorTileSource.tileJson(
       'https://tiles.openfreemap.org/planet',
@@ -39,6 +41,7 @@ abstract final class MapStyles {
     theme: theme,
     language: language,
     buildings3d: buildings3d,
+    fontFamily: fontFamily,
     name: 'openfreemap',
   );
 
@@ -57,82 +60,92 @@ abstract final class MapStyles {
     String? language,
     bool buildings3d = false,
     Color cycleColor = const Color(0xFF1F6FD6),
-  }) => _memoized(('cycling', source, language, buildings3d, cycleColor), () {
-    final base = _openMapTiles(
-      source ??
-          const VectorTileSource.tileJson(
-            'https://tiles.openfreemap.org/planet',
-            attribution: 'OpenFreeMap © OpenMapTiles Data from OpenStreetMap',
-          ),
-      // Roads for cars in quiet greys, so that the cycle ways lead the eye.
-      MapTheme.light.copyWith(
-        motorway: const Color(0xFFE4E1DC),
-        motorwayCasing: const Color(0xFFC4C0B9),
-        major: const Color(0xFFF1EFEA),
-        majorCasing: const Color(0xFFCFCBC4),
-        path: const Color(0xFFBFB5AB),
-      ),
-      language,
-      buildings3d,
-      'cycling',
-    );
-    const isLine = Filter.geometry(GeometryType.lineString);
-    // Built for bicycles: a cycle way, or a path signed for them.
-    const dedicated = Filter.all([
-      isLine,
-      Filter.isIn('class', ['path', 'track']),
-      Filter.any([
-        Filter.eq('subclass', 'cycleway'),
-        Filter.eq('bicycle', 'designated'),
-      ]),
-    ]);
-    // Open to bicycles, but not built for them.
-    const allowed = Filter.all([
-      isLine,
-      Filter.isIn('class', ['path', 'track']),
-      Filter.notEq('subclass', 'cycleway'),
-      Filter.isIn('bicycle', ['yes', 'permissive']),
-    ]);
-    const width = ZoomDouble.stops([(11, 0.9), (14, 2.4), (18, 7)], base: 1.3);
-    final cycleLayers = <StyleLayer>[
-      const LineStyle(
-        id: 'cycle-allowed',
-        sourceLayer: 'transportation',
-        filter: allowed,
-        minZoom: 12,
-        color: ZoomColor(Color(0xFF5B93E0)),
-        width: ZoomDouble.stops([(12, 0.8), (14, 1.6), (18, 4)], base: 1.3),
-        dash: [3, 2],
-      ),
-      const LineStyle(
-        id: 'cycle-way-casing',
-        sourceLayer: 'transportation',
-        filter: dedicated,
-        minZoom: 11,
-        color: ZoomColor(Color(0xCCFFFFFF)),
-        width: ZoomDouble(1),
-        gapWidth: width,
-        cap: LineCap.round,
-        join: LineJoin.round,
-      ),
-      LineStyle(
-        id: 'cycle-way',
-        sourceLayer: 'transportation',
-        filter: dedicated,
-        minZoom: 11,
-        color: ZoomColor(cycleColor),
-        width: width,
-        cap: LineCap.round,
-        join: LineJoin.round,
-      ),
-    ];
-    // Above the roads, below the buildings and the labels.
-    final layers = [...base.layers];
-    var at = layers.indexWhere((l) => l is ExtrusionStyle || l is SymbolStyle);
-    if (at < 0) at = layers.length;
-    layers.insertAll(at, cycleLayers);
-    return base.copyWith(layers: layers);
-  });
+    String? fontFamily,
+  }) => _memoized(
+    ('cycling', source, language, buildings3d, cycleColor, fontFamily),
+    () {
+      final base = _openMapTiles(
+        source ??
+            const VectorTileSource.tileJson(
+              'https://tiles.openfreemap.org/planet',
+              attribution: 'OpenFreeMap © OpenMapTiles Data from OpenStreetMap',
+            ),
+        // Roads for cars in quiet greys, so that the cycle ways lead the eye.
+        MapTheme.light.copyWith(
+          motorway: const Color(0xFFE4E1DC),
+          motorwayCasing: const Color(0xFFC4C0B9),
+          major: const Color(0xFFF1EFEA),
+          majorCasing: const Color(0xFFCFCBC4),
+          path: const Color(0xFFBFB5AB),
+        ),
+        language,
+        buildings3d,
+        'cycling',
+      );
+      const isLine = Filter.geometry(GeometryType.lineString);
+      // Built for bicycles: a cycle way, or a path signed for them.
+      const dedicated = Filter.all([
+        isLine,
+        Filter.isIn('class', ['path', 'track']),
+        Filter.any([
+          Filter.eq('subclass', 'cycleway'),
+          Filter.eq('bicycle', 'designated'),
+        ]),
+      ]);
+      // Open to bicycles, but not built for them.
+      const allowed = Filter.all([
+        isLine,
+        Filter.isIn('class', ['path', 'track']),
+        Filter.notEq('subclass', 'cycleway'),
+        Filter.isIn('bicycle', ['yes', 'permissive']),
+      ]);
+      const width = ZoomDouble.stops([
+        (11, 0.9),
+        (14, 2.4),
+        (18, 7),
+      ], base: 1.3);
+      final cycleLayers = <StyleLayer>[
+        const LineStyle(
+          id: 'cycle-allowed',
+          sourceLayer: 'transportation',
+          filter: allowed,
+          minZoom: 12,
+          color: ZoomColor(Color(0xFF5B93E0)),
+          width: ZoomDouble.stops([(12, 0.8), (14, 1.6), (18, 4)], base: 1.3),
+          dash: [3, 2],
+        ),
+        const LineStyle(
+          id: 'cycle-way-casing',
+          sourceLayer: 'transportation',
+          filter: dedicated,
+          minZoom: 11,
+          color: ZoomColor(Color(0xCCFFFFFF)),
+          width: ZoomDouble(1),
+          gapWidth: width,
+          cap: LineCap.round,
+          join: LineJoin.round,
+        ),
+        LineStyle(
+          id: 'cycle-way',
+          sourceLayer: 'transportation',
+          filter: dedicated,
+          minZoom: 11,
+          color: ZoomColor(cycleColor),
+          width: width,
+          cap: LineCap.round,
+          join: LineJoin.round,
+        ),
+      ];
+      // Above the roads, below the buildings and the labels.
+      final layers = [...base.layers];
+      var at = layers.indexWhere(
+        (l) => l is ExtrusionStyle || l is SymbolStyle,
+      );
+      if (at < 0) at = layers.length;
+      layers.insertAll(at, cycleLayers);
+      return base.copyWith(layers: layers, fontFamily: fontFamily);
+    },
+  );
 
   /// OpenStreetMap data from the OpenStreetMap Foundation's vector tile
   /// server, in the Shortbread schema.
@@ -145,6 +158,7 @@ abstract final class MapStyles {
     MapTheme theme = MapTheme.light,
     String? language,
     bool buildings3d = false,
+    String? fontFamily,
   }) => shortbread(
     source: const VectorTileSource.xyz(
       'https://vector.openstreetmap.org/shortbread_v1/{z}/{x}/{y}.mvt',
@@ -154,6 +168,7 @@ abstract final class MapStyles {
     theme: theme,
     language: language,
     buildings3d: buildings3d,
+    fontFamily: fontFamily,
     name: 'osm',
   );
 
@@ -165,15 +180,18 @@ abstract final class MapStyles {
     MapTheme theme = MapTheme.light,
     String? language,
     bool buildings3d = true,
+    String? fontFamily,
     String name = 'openmaptiles',
-  }) => _memoized((
-    'openmaptiles',
-    source,
-    theme,
-    language,
-    buildings3d,
-    name,
-  ), () => _openMapTiles(source, theme, language, buildings3d, name));
+  }) => _memoized(
+    ('openmaptiles', source, theme, language, buildings3d, fontFamily, name),
+    () => _openMapTiles(
+      source,
+      theme,
+      language,
+      buildings3d,
+      name,
+    ).copyWith(fontFamily: fontFamily),
+  );
 
   // Styles are compared by identity when a map rebuilds, so calling a style
   // function again with the same arguments must return the same object:
@@ -680,15 +698,18 @@ abstract final class MapStyles {
     MapTheme theme = MapTheme.light,
     String? language,
     bool buildings3d = false,
+    String? fontFamily,
     String name = 'shortbread',
-  }) => _memoized((
-    'shortbread',
-    source,
-    theme,
-    language,
-    buildings3d,
-    name,
-  ), () => _shortbread(source, theme, language, buildings3d, name));
+  }) => _memoized(
+    ('shortbread', source, theme, language, buildings3d, fontFamily, name),
+    () => _shortbread(
+      source,
+      theme,
+      language,
+      buildings3d,
+      name,
+    ).copyWith(fontFamily: fontFamily),
+  );
 
   static MapStyle _shortbread(
     VectorTileSource source,

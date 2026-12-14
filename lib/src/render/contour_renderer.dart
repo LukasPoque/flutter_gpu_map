@@ -157,7 +157,8 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
         oldLayer.labels != layer.labels ||
         oldLayer.labelSize != layer.labelSize ||
         oldLayer.labelColor != layer.labelColor ||
-        oldLayer.labelHaloColor != layer.labelHaloColor) {
+        oldLayer.labelHaloColor != layer.labelHaloColor ||
+        oldLayer.labelFontFamily != layer.labelFontFamily) {
       _restyle();
     }
     host.requestFrame();
@@ -440,6 +441,7 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
         size: ZoomDouble(layer.labelSize),
         color: ZoomColor(layer.labelColor),
         haloColor: layer.labelHaloColor,
+        fontFamily: layer.labelFontFamily,
         // Wide enough to interrupt the line under the number.
         haloWidth: 2.4,
         fontWeight: 500,

@@ -42,12 +42,22 @@ abstract final class MapStyleJson {
   /// A document with several vector sources is read for [sourceId], or for
   /// the source most of its layers use. [language] prefers `name:<language>`
   /// for labels. [headers] are sent with every tile request.
+  ///
+  /// [fonts] lets labels use the fonts the style names. It maps font names
+  /// of the style to font families of your app, as declared in its
+  /// `pubspec.yaml`: either a full name (`'Noto Sans Bold'`) or a family
+  /// (`'Noto Sans'`, for all its weights). A font that is not in the map is
+  /// looked for under the family name the style gives it, so with an empty
+  /// map a style's `Noto Sans Regular` uses a font family `Noto Sans` of
+  /// the app or the system. Left out, labels use the font of the platform.
+  /// Weight and slant are always taken from the style's font names.
   static MapStyle parse(
     Map<String, Object?> json, {
     Uri? baseUri,
     String? sourceId,
     String? language,
     Map<String, String> headers = const {},
+    Map<String, String>? fonts,
     void Function(String warning)? onWarning,
   }) => _StyleReader(
     json,
@@ -55,6 +65,7 @@ abstract final class MapStyleJson {
     sourceId: sourceId,
     language: language,
     headers: headers,
+    fonts: fonts,
     onWarning: onWarning,
   ).read();
 
@@ -68,6 +79,7 @@ abstract final class MapStyleJson {
     Map<String, String> headers = const {},
     String? sourceId,
     String? language,
+    Map<String, String>? fonts,
     void Function(String warning)? onWarning,
   }) async {
     final client = httpClient ?? http.Client();
@@ -87,12 +99,36 @@ abstract final class MapStyleJson {
         sourceId: sourceId,
         language: language,
         headers: headers,
+        fonts: fonts,
         onWarning: onWarning,
       );
     } finally {
       if (httpClient == null) client.close();
     }
   }
+}
+
+/// The font family in a font name of a style, which names one face of it:
+/// `Noto Sans` for `Noto Sans Bold Italic`, `Roboto` for `Roboto Regular`.
+String styleFontFamily(String name) {
+  const faces = {
+    'thin', 'hairline', 'light', 'regular', 'normal', 'book', 'roman', //
+    'medium', 'bold', 'black', 'heavy', 'italic', 'oblique',
+    'extralight', 'ultralight', 'semilight', 'demilight', 'semibold',
+    'demibold', 'extrabold', 'ultrabold', 'extrablack', 'ultrablack',
+  };
+  // Before a word of a face, as in "Extra Bold".
+  const modifiers = {'extra', 'ultra', 'semi', 'demi'};
+  final words = name.trim().split(RegExp(r'\s+'));
+  var end = words.length;
+  while (end > 1) {
+    final word = words[end - 1].toLowerCase().replaceAll('-', '');
+    final isFace = faces.contains(word);
+    final isModifier = end < words.length && modifiers.contains(word);
+    if (!isFace && !isModifier) break;
+    end--;
+  }
+  return words.take(end).join(' ');
 }
 
 /// Thrown inside the reader for a construct it cannot translate.
@@ -136,10 +172,20 @@ class _StyleReader {
     this.sourceId,
     this.language,
     this.headers = const {},
+    Map<String, String>? fonts,
     this.onWarning,
-  });
+  }) : fonts = fonts == null
+           ? null
+           : {
+               for (final entry in fonts.entries)
+                 entry.key.toLowerCase(): entry.value,
+             };
 
   final Map<String, Object?> json;
+
+  /// Font names of the style, in lower case, to font families of the app;
+  /// null when labels use the font of the platform.
+  final Map<String, String>? fonts;
   final Uri? baseUri;
   final String? sourceId;
   final String? language;
@@ -521,9 +567,17 @@ class _StyleReader {
     final facesScreen = properties.isEmpty
         ? _choice(values['icon-rotation-alignment']) == 'viewport'
         : _choice(values['text-rotation-alignment']) == 'viewport';
-    final fonts = [
+    final fontStack = [
       for (final font in _list(values['text-font']) ?? const <Object?>[])
-        '$font'.toLowerCase(),
+        '$font',
+    ];
+    final families = _families(fontStack);
+    final fonts = [
+      for (final font in fontStack) ...[
+        font.toLowerCase(),
+        // "Extra Bold" is "ExtraBold".
+        font.toLowerCase().replaceAll(' ', ''),
+      ],
     ].join(' ');
     final weight = fonts.contains('black') || fonts.contains('heavy')
         ? 900
@@ -557,6 +611,8 @@ class _StyleReader {
       haloWidth: _zoomDouble(values['text-halo-width'])?.at(12) ?? 0,
       fontWeight: weight,
       italic: fonts.contains('italic') || fonts.contains('oblique'),
+      fontFamily: families.isEmpty ? null : families.first,
+      fontFamilyFallback: families.length < 2 ? null : families.sublist(1),
       uppercase: _choice(values['text-transform']) == 'uppercase',
       letterSpacing: _zoomDouble(values['text-letter-spacing'])?.at(12) ?? 0,
       maxWidthEms: _zoomDouble(values['text-max-width'])?.at(12) ?? 10,
@@ -882,6 +938,23 @@ class _StyleReader {
   }
 
   // ------------------------------------------------------------------ values
+
+  /// The font families of the app for a font stack of the style; empty
+  /// when labels use the font of the platform.
+  List<String> _families(List<String> stack) {
+    final fonts = this.fonts;
+    if (fonts == null) return const [];
+    final families = <String>[];
+    for (final name in stack) {
+      final family = styleFontFamily(name);
+      final mapped =
+          fonts[name.trim().toLowerCase()] ??
+          fonts[family.toLowerCase()] ??
+          family;
+      if (mapped.isNotEmpty && !families.contains(mapped)) families.add(mapped);
+    }
+    return families;
+  }
 
   static List<Object?>? _list(Object? value) {
     if (value is List && value.length == 2 && value.first == 'literal') {

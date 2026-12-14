@@ -195,6 +195,9 @@ Future<LabelAtlas?> buildLabelAtlas(
                     .FontWeight
                     .values[((layer.fontWeight ~/ 100) - 1).clamp(0, 8)],
                 fontStyle: layer.italic ? ui.FontStyle.italic : null,
+                fontFamily: layer.fontFamily ?? style.fontFamily,
+                fontFamilyFallback:
+                    layer.fontFamilyFallback ?? style.fontFamilyFallback,
                 letterSpacing: layer.letterSpacing * size,
                 shadows: halo <= 0
                     ? null

@@ -33,6 +33,8 @@ class MapStyle {
     this.background = const Color(0xFFF2EFE9),
     this.name = 'custom',
     this.sprite,
+    this.fontFamily,
+    this.fontFamilyFallback = const [],
   });
 
   /// A short name, used in debug output.
@@ -52,6 +54,15 @@ class MapStyle {
   /// style uses none.
   final String? sprite;
 
+  /// The font family of the labels, as the app declares it in its
+  /// `pubspec.yaml` (or a font of the system). Null uses the font of the
+  /// platform. A [SymbolStyle] with a font of its own takes that instead.
+  final String? fontFamily;
+
+  /// The font families tried, in order, for characters that [fontFamily]
+  /// does not have.
+  final List<String> fontFamilyFallback;
+
   /// A copy of this style with some fields replaced.
   MapStyle copyWith({
     String? name,
@@ -59,11 +70,15 @@ class MapStyle {
     Color? background,
     List<StyleLayer>? layers,
     String? sprite,
+    String? fontFamily,
+    List<String>? fontFamilyFallback,
   }) => MapStyle(
     name: name ?? this.name,
     source: source ?? this.source,
     background: background ?? this.background,
     layers: layers ?? this.layers,
     sprite: sprite ?? this.sprite,
+    fontFamily: fontFamily ?? this.fontFamily,
+    fontFamilyFallback: fontFamilyFallback ?? this.fontFamilyFallback,
   );
 }
