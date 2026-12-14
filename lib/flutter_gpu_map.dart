@@ -26,6 +26,7 @@ export 'src/geo/web_mercator.dart';
 export 'src/layers/contour_layer.dart';
 export 'src/layers/heatmap_layer.dart';
 export 'src/layers/hillshade_layer.dart' show HillshadeLayer;
+export 'src/layers/map_hit.dart';
 export 'src/layers/map_layer.dart';
 export 'src/layers/raster_tile_layer.dart';
 export 'src/layers/tiles3d_layer.dart';

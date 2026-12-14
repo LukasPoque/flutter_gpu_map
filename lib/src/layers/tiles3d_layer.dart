@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 
 import '../geo/lat_lng.dart';
 import '../tiles3d/tiles3d_renderer.dart';
+import 'map_hit.dart';
 import 'map_layer.dart';
 
 /// What a [Tiles3DLayer] knows about its tileset once the root is read.
@@ -103,6 +104,8 @@ class Tiles3DLayer extends MapLayer {
     this.scale = 1,
     this.attribution,
     this.onLoaded,
+    this.onTap,
+    this.features,
     this.httpClient,
   }) : ionAssetId = null,
        ionAccessToken = null,
@@ -131,6 +134,8 @@ class Tiles3DLayer extends MapLayer {
     this.scale = 1,
     this.attribution,
     this.onLoaded,
+    this.onTap,
+    this.features,
     this.httpClient,
   }) : url = '',
        ionAssetId = assetId,
@@ -159,6 +164,8 @@ class Tiles3DLayer extends MapLayer {
     this.pointSize = 3,
     this.attribution,
     this.onLoaded,
+    this.onTap,
+    this.features,
     this.httpClient,
   }) : url = 'https://tile.googleapis.com/v1/3dtiles/root.json?key=$apiKey',
        ionAssetId = null,
@@ -247,10 +254,69 @@ class Tiles3DLayer extends MapLayer {
   /// Called when the tileset's root has been read.
   final void Function(Tileset3DInfo info)? onLoaded;
 
+  /// Called when the user taps a model of this layer, with the place on the
+  /// model that was hit, the feature of the model there (a building of a
+  /// city model, an element of a BIM model) and its properties. The nearest
+  /// model under the finger gets the tap, whichever layer it is in.
+  ///
+  /// `GpuMap.onTap` is called as well, as for every tap.
+  final void Function(Tiles3DHit hit)? onTap;
+
+  /// Whether to keep what tells the features of the models apart and their
+  /// properties, so that a hit ([onTap], `MapController.hitTest`) can name
+  /// the feature. Costs memory and, for compressed models, time while a
+  /// tile loads. Left out, it is on for a layer with [onTap].
+  final bool? features;
+
+  /// Whether the features of the models are kept; see [features].
+  bool get keepsFeatures => features ?? onTap != null;
+
   /// The HTTP client for requests. The layer does not close a client it was
   /// given.
   final http.Client? httpClient;
 
   @override
   MapLayerRenderer createRenderer() => Tiles3DRenderer(this);
+}
+
+/// A hit on a model of a [Tiles3DLayer].
+class Tiles3DHit extends MapHit {
+  /// Creates a hit.
+  const Tiles3DHit({
+    required Tiles3DLayer super.layer,
+    required super.position,
+    required super.altitude,
+    required super.distance,
+    required this.content,
+    this.featureId,
+    this.featureClass,
+    this.properties = const {},
+  });
+
+  @override
+  Tiles3DLayer get layer => super.layer as Tiles3DLayer;
+
+  /// The address of the tile content that was hit, without its query
+  /// (which may hold keys).
+  final Uri content;
+
+  /// The number of the feature that was hit among the features of its
+  /// tile: the batch id of a batched model, the feature id of a glTF with
+  /// `EXT_mesh_features`. Null when the model tells no features apart, or
+  /// the layer does not keep them ([Tiles3DLayer.features]).
+  final int? featureId;
+
+  /// The class of the feature in the tileset's schema, when it has one.
+  final String? featureClass;
+
+  /// The properties of the feature by name, from the batch table of a
+  /// batched model or the `EXT_structural_metadata` of a glTF: numbers,
+  /// strings, booleans, or lists of them. Empty when there are none.
+  final Map<String, Object?> properties;
+
+  @override
+  String toString() =>
+      'Tiles3DHit(${position.latitude.toStringAsFixed(6)}, '
+      '${position.longitude.toStringAsFixed(6)}, '
+      '${altitude.toStringAsFixed(1)} m, feature $featureId, $properties)';
 }

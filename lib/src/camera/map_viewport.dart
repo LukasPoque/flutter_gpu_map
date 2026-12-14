@@ -273,6 +273,30 @@ class MapViewport {
     return (x: eyeX + dx * t, y: y, z: eyeZ + dz * t);
   }
 
+  /// The ray from the eye through screen point [point], in scene space:
+  /// where it starts and the direction it goes, of no particular length.
+  /// It is the line of sight on the flat map only (see [globe]).
+  ({double x, double y, double z, double dx, double dy, double dz}) rayThrough(
+    Offset point,
+  ) {
+    final xc = (point.dx - size.width / 2) / _distancePixels;
+    final yc = -(point.dy - size.height / 2) / _distancePixels;
+    return (
+      x: eyeX,
+      y: eyeY,
+      z: eyeZ,
+      dx: viewX + rightX * xc + upX * yc,
+      dy: viewY + upY * yc,
+      dz: viewZ + rightZ * xc + upZ * yc,
+    );
+  }
+
+  /// The place of the scene position ([x], [z]) on the map.
+  LatLng sceneToLatLng(double x, double z) => WebMercator.unproject(
+    centerX + x / WebMercator.worldSize,
+    centerY - z / WebMercator.worldSize,
+  );
+
   /// The flat scene position under screen point [point] on a map that is
   /// (partly) a globe; ([dx], [dy], [dz]) is the ray through the point.
   ({double x, double y, double z})? _globeHit(

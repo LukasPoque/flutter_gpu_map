@@ -1,4 +1,4 @@
-import 'dart:ui' show Color;
+import 'dart:ui' show Color, Offset;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_scene/scene.dart';
@@ -8,6 +8,7 @@ import '../camera/map_controller.dart';
 import '../camera/map_viewport.dart';
 import '../terrain/map_terrain.dart';
 import '../tiles3d/cutout.dart';
+import 'map_hit.dart';
 
 /// Something drawn on a `GpuMap`: a description of what to show, the way
 /// a widget describes a piece of UI.
@@ -165,6 +166,12 @@ abstract class MapLayerRenderer<T extends MapLayer> {
   /// view. Terrain given to the map itself comes first, then the topmost
   /// layer that has a surface.
   MapGroundSurface? get surface => null;
+
+  /// What of this layer lies under screen point [point], seen through
+  /// [viewport]: the nearest thing the line of sight meets, or null when it
+  /// meets nothing the layer can tell about. The answer of
+  /// `MapController.hitTest`; layers of 3D models implement it.
+  MapHit? hitTest(MapViewport viewport, Offset point) => null;
 
   /// The color the map should show behind everything, if this layer has an
   /// opinion (a vector style's land color, for example).

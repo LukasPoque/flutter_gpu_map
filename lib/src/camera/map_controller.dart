@@ -7,6 +7,7 @@ import 'package:flutter/painting.dart' show EdgeInsets;
 
 import '../geo/lat_lng.dart';
 import '../geo/web_mercator.dart';
+import '../layers/map_hit.dart';
 import 'map_camera.dart';
 import 'map_globe.dart';
 import 'map_viewport.dart';
@@ -481,6 +482,16 @@ class MapController extends ChangeNotifier {
   /// Called by the map when its terrain appears, changes or goes away.
   @internal
   set terrain(ViewportTerrain? value) => _terrain = value;
+
+  /// Set by the map: asks its layers what lies under a point of the screen.
+  @internal
+  MapHit? Function(Offset point)? hitTester;
+
+  /// What lies under screen point [point]: the nearest thing a layer of the
+  /// map can tell about, such as the model of a 3D Tiles layer with the
+  /// feature that was hit and its properties (a `Tiles3DHit`). Null when
+  /// there is nothing there but the ground; see [screenToLatLng] for that.
+  MapHit? hitTest(Offset point) => hitTester?.call(point);
 
   /// Called by the map with the shape it draws.
   @internal

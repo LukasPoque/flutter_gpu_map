@@ -4,11 +4,20 @@ import 'dart:typed_data';
 
 import 'draco_points.dart';
 import 'ecef.dart';
+import 'tile_features.dart';
 
 /// A glTF binary found in a 3D Tiles content file.
 class TileModel {
   /// Creates a model.
-  TileModel(this.glb, {this.rtcCenter, this.gltfOffset, this.copyright});
+  TileModel(
+    this.glb, {
+    this.rtcCenter,
+    this.gltfOffset,
+    this.copyright,
+    this.batchJson,
+    this.batchBinary,
+    this.batchLength = 0,
+  });
 
   /// The GLB bytes.
   final Uint8List glb;
@@ -25,6 +34,43 @@ class TileModel {
 
   /// The `asset.copyright` of the model: whose data it shows.
   final String? copyright;
+
+  /// The batch table of a batched model (`.b3dm`): its JSON as it is in
+  /// the file, the binary values it points into, and the number of
+  /// features. Null for other models and for a batched model without one.
+  final Uint8List? batchJson;
+
+  /// See [batchJson].
+  final Uint8List? batchBinary;
+
+  /// See [batchJson].
+  final int batchLength;
+
+  /// The properties of the features of a batched model, or null when it
+  /// brings none.
+  TilePropertyTable? get batchTable {
+    final json = batchJson;
+    if (json == null || batchLength <= 0) return null;
+    try {
+      final decoded = jsonDecode(utf8.decode(json));
+      if (decoded is! Map<String, Object?>) return null;
+      return readBatchTable(decoded, batchBinary ?? Uint8List(0), batchLength);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// This model with the batch table of the file it came in.
+  TileModel withBatch(Uint8List? json, Uint8List? binary, int length) =>
+      TileModel(
+        glb,
+        rtcCenter: rtcCenter,
+        gltfOffset: gltfOffset,
+        copyright: copyright,
+        batchJson: json,
+        batchBinary: binary,
+        batchLength: length,
+      );
 }
 
 /// One model drawn many times (an `.i3dm` file): trees, street lamps.
@@ -453,6 +499,7 @@ void _decode(Uint8List bytes, TileContents out) {
       final batchJson = data.getUint32(20, Endian.little);
       final batchBinary = data.getUint32(24, Endian.little);
       List<double>? rtc;
+      var batchLength = 0;
       if (featureJson > 0) {
         try {
           final table = jsonDecode(
@@ -462,14 +509,25 @@ void _decode(Uint8List bytes, TileContents out) {
           if (center is List && center.length == 3) {
             rtc = [for (final v in center) (v as num).toDouble()];
           }
+          batchLength = (table['BATCH_LENGTH'] as num?)?.toInt() ?? 0;
         } on FormatException {
           // A malformed feature table: carry on without it.
         }
       }
-      final start = 28 + featureJson + featureBinary + batchJson + batchBinary;
+      final tables = 28 + featureJson + featureBinary;
+      final start = tables + batchJson + batchBinary;
       if (start >= bytes.length) return;
       // A copy, so the model owns bytes that start at offset zero.
-      out.models.add(prepareGlb(bytes.sublist(start), rtcCenter: rtc));
+      final model = prepareGlb(bytes.sublist(start), rtcCenter: rtc);
+      out.models.add(
+        batchJson > 0 && batchLength > 0
+            ? model.withBatch(
+                bytes.sublist(tables, tables + batchJson),
+                bytes.sublist(tables + batchJson, start),
+                batchLength,
+              )
+            : model,
+      );
     case 'cmpt':
       if (bytes.length < 16) return;
       final count = data.getUint32(12, Endian.little);

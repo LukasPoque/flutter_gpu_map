@@ -15,7 +15,9 @@ import '../camera/map_globe.dart';
 import '../camera/map_viewport.dart';
 import '../geo/lat_lng.dart';
 import '../geo/web_mercator.dart';
+import '../layers/map_hit.dart';
 import '../layers/map_layer.dart';
+import '../layers/tiles3d_layer.dart';
 import '../render/fmat_template.dart';
 import '../render/globe_parameters.dart';
 import '../layers/vector_tile_layer.dart';
@@ -255,7 +257,9 @@ class _GpuMapState extends State<GpuMap>
     if (widget.controller == null) _ownController = MapController();
     final initial = widget.initialCamera;
     if (initial != null) _controller.jumpTo(initial);
-    _controller.addListener(_onCameraChanged);
+    _controller
+      ..addListener(_onCameraChanged)
+      ..hitTester = _hitTest;
     _syncTerrain();
     _syncLayers();
   }
@@ -298,8 +302,12 @@ class _GpuMapState extends State<GpuMap>
         _ownController?.dispose();
         _ownController = null;
       }
-      previous.terrain = null;
-      _controller.addListener(_onCameraChanged);
+      previous
+        ..terrain = null
+        ..hitTester = null;
+      _controller
+        ..addListener(_onCameraChanged)
+        ..hitTester = _hitTest;
     }
     if (oldWidget.sky != widget.sky) requestFrame();
     if (!identical(oldWidget.cache, widget.cache)) {
@@ -705,10 +713,36 @@ class _GpuMapState extends State<GpuMap>
 
   LatLng? _locate(Offset point) => _controller.screenToLatLng(point);
 
+  /// What of the layers lies under [point]: the nearest thing one of them
+  /// can tell about.
+  MapHit? _hitTest(Offset point) {
+    final viewport = _controller.viewport;
+    if (viewport == null) return null;
+    MapHit? nearest;
+    for (final renderer in _renderers) {
+      final hit = renderer.hitTest(viewport, point);
+      if (hit != null && (nearest == null || hit.distance < nearest.distance)) {
+        nearest = hit;
+      }
+    }
+    return nearest;
+  }
+
+  /// A tap at [point]: tells the layer whose model was hit, then the map.
+  void _tapped(Offset point) {
+    final hit = _hitTest(point);
+    if (hit is Tiles3DHit) hit.layer.onTap?.call(hit);
+    // On a model the tap is where the model is, not the ground behind it.
+    widget.onTap?.call(hit?.position ?? _locate(point));
+  }
+
   @override
   Widget build(BuildContext context) {
     _pixelRatio = MediaQuery.devicePixelRatioOf(context);
     final onTap = widget.onTap;
+    final layersTakeTaps = widget.layers.any(
+      (layer) => layer is Tiles3DLayer && layer.onTap != null,
+    );
     final onLongPress = widget.onLongPress;
     final attributions = <String>{
       for (final renderer in _renderers) ?renderer.attribution,
@@ -748,7 +782,7 @@ class _GpuMapState extends State<GpuMap>
                 MapGestures(
                   controller: _controller,
                   enabled: widget.interactive,
-                  onTap: onTap == null ? null : (p) => onTap(_locate(p)),
+                  onTap: onTap == null && !layersTakeTaps ? null : _tapped,
                   onLongPress: onLongPress == null
                       ? null
                       : (p) => onLongPress(_locate(p)),
@@ -781,7 +815,9 @@ class _GpuMapState extends State<GpuMap>
 
   @override
   void dispose() {
-    _controller.removeListener(_onCameraChanged);
+    _controller
+      ..removeListener(_onCameraChanged)
+      ..hitTester = null;
     _renderers.forEach(_remove);
     _renderers.clear();
     _controller.terrain = null;

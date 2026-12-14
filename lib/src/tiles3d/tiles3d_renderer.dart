@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' show Offset;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_scene/scene.dart';
@@ -11,6 +12,7 @@ import '../camera/map_camera.dart';
 import '../camera/map_viewport.dart';
 import '../geo/lat_lng.dart';
 import '../geo/web_mercator.dart';
+import '../layers/map_hit.dart';
 import '../layers/map_layer.dart';
 import '../layers/tiles3d_layer.dart';
 import '../render/fmat_template.dart';
@@ -22,6 +24,7 @@ import 'implicit_tiling.dart';
 import 'surface.dart';
 import 'tile_selection.dart';
 import 'tile_content.dart';
+import 'tile_features.dart';
 import 'tileset.dart';
 
 /// A request that the server refused.
@@ -34,6 +37,11 @@ class TileRequestException extends http.ClientException {
   /// The HTTP status of the answer.
   final int statusCode;
 }
+
+/// Reads the features of [model]; a function of its own to run off the UI
+/// thread.
+TileFeatures? _readFeatures(TileModel model) =>
+    readTileFeatures(model.glb, batch: model.batchTable);
 
 /// [uri] without its query, which may hold an API key or a session.
 Uri _shown(Uri uri) => uri.hasQuery ? uri.replace(query: '') : uri;
@@ -256,6 +264,8 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
         oldLayer.heading != layer.heading ||
         oldLayer.scale != layer.scale ||
         oldLayer.isGround != layer.isGround ||
+        // The features are read while a tile loads.
+        (layer.keepsFeatures && !oldLayer.keepsFeatures) ||
         !mapEquals(oldLayer.headers, layer.headers)) {
       _reset();
       _loadRoot();
@@ -1147,15 +1157,30 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
         final contents = decodeTile(bytes);
         for (final content in contents.models) {
           final model = await Node.fromGlbBytes(content.glb, onWarning: (_) {});
-          holder.add(
-            _place(
-              model,
-              tile,
-              toLocal,
-              content.rtcCenter,
-              gltfOffset: content.gltfOffset,
-            ),
+          final placed = _place(
+            model,
+            tile,
+            toLocal,
+            content.rtcCenter,
+            gltfOffset: content.gltfOffset,
           );
+          holder.add(placed);
+          _contentOf[placed] = uri;
+          if (layer.keepsFeatures) {
+            try {
+              final features = kIsWeb
+                  ? _readFeatures(content)
+                  : await compute(_readFeatures, content);
+              if (!isAttached || epoch != _epoch) return;
+              if (features != null) _featuresOf[placed] = features;
+            } on Object catch (error) {
+              // The model is shown all the same, as one feature.
+              debugPrint(
+                'flutter_gpu_map: could not read the features of '
+                '${_shown(uri)}: ${_describe(error)}',
+              );
+            }
+          }
           for (final name in (content.copyright ?? '').split(';')) {
             if (name.trim().isNotEmpty) copyrights.add(name.trim());
           }
@@ -1194,6 +1219,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       }
       holder.visible = false;
       node.add(holder);
+      _tileOf[holder] = tile;
       tile
         ..node = holder
         ..state = Tile3DState.ready
@@ -1357,6 +1383,114 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       _bentMaterials.remove(tile);
       _heights.remove(tile);
     }
+  }
+
+  // What a hit needs to know about the nodes of the models: which tile a
+  // holder is of, which file a model came in, and its features.
+  static final _tileOf = Expando<Tile3D>('tile');
+  static final _contentOf = Expando<Uri>('content');
+  static final _featuresOf = Expando<TileFeatures>('features');
+
+  @override
+  MapHit? hitTest(MapViewport viewport, Offset point) {
+    // On the globe the models are drawn bent, away from where the scene
+    // has them.
+    if (!isAttached || !viewport.globe.isFlat) return null;
+    final ray = viewport.rayThrough(point);
+    final hit = raycastNode(
+      node,
+      Ray.originDirection(
+        Vector3(ray.x, ray.y, ray.z),
+        Vector3(ray.dx, ray.dy, ray.dz),
+      ),
+      // Points are corners without an area until the shader spreads them.
+      where: (node) => node.name != 'points',
+    );
+    if (hit == null) return null;
+
+    // The model the hit is in: the child of its tile's holder.
+    Node? model = hit.node;
+    while (model != null && !identical(model.parent?.parent, node)) {
+      model = model.parent;
+    }
+    final holder = model?.parent;
+    final tile = holder == null ? null : _tileOf[holder];
+    final content = model == null ? null : _contentOf[model];
+
+    int? featureId;
+    String? featureClass;
+    var properties = const <String, Object?>{};
+    final features = model == null ? null : _featuresOf[model];
+    if (features != null) {
+      final found = _featureAt(features, model!, hit);
+      if (found != null) {
+        featureId = found.id;
+        final table = found.table;
+        if (table != null && table < features.tables.length) {
+          featureClass = features.tables[table].className;
+          properties = features.tables[table].row(found.id);
+        }
+      }
+    }
+
+    final at = hit.worldPoint;
+    final position = viewport.sceneToLatLng(at.x, at.z);
+    final metersPerUnit = WebMercator.metersPerUnit(position.latitude);
+    return Tiles3DHit(
+      layer: layer,
+      position: position,
+      altitude: at.y * metersPerUnit,
+      distance: hit.distance * metersPerUnit,
+      content: _shown(
+        content ?? tile?.contentUris.firstOrNull ?? Uri.parse(layer.url),
+      ),
+      featureId: featureId,
+      featureClass: featureClass,
+      properties: properties,
+    );
+  }
+
+  /// The feature of [model] that [hit] is on, by the [features] read from
+  /// its file: null when the hit mesh tells none apart, or is no longer
+  /// the mesh of the file (re-projected onto the map, or cut open).
+  ({int id, int? table})? _featureAt(
+    TileFeatures features,
+    Node model,
+    SceneRaycastHit hit,
+  ) {
+    // The hit mesh's number among the meshes of the model, counted the way
+    // the file lists them.
+    var ordinal = -1, count = 0;
+    void visit(Node node) {
+      final mesh = node.mesh;
+      if (mesh != null) {
+        if (identical(node, hit.node)) ordinal = count + hit.primitiveIndex;
+        count += mesh.primitives.length;
+      }
+      node.children.forEach(visit);
+    }
+
+    visit(model);
+    if (ordinal < 0 || count != features.primitives.length) return null;
+    final ids = features.primitives[ordinal];
+    final geometry = hit.node.mesh!.primitives[hit.primitiveIndex].geometry;
+    if (ids == null || !geometry.isReadable) return null;
+    final data = geometry.extractMeshData();
+    if (data.vertexCount != features.vertexCounts[ordinal]) return null;
+    // The corner of the triangle nearest to the hit.
+    final weights = hit.barycentrics;
+    final nearest = weights.x >= weights.y && weights.x >= weights.z
+        ? 0
+        : weights.y >= weights.z
+        ? 1
+        : 2;
+    final at = hit.triangleIndex * 3 + nearest;
+    final indices = data.indices;
+    final corner = indices == null ? at : indices[at];
+    if (corner < 0 || corner >= ids.ids.length) return null;
+    final id = ids.ids[corner];
+    if (id < 0 || id == ids.nullId) return null;
+    return (id: id, table: ids.table);
   }
 
   @override
