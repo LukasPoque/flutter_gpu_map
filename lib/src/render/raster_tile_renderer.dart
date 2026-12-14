@@ -137,8 +137,10 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
     if (!identical(oldLayer.httpClient, layer.httpClient)) {
       _fetcher.close();
       _fetcher = TileFetcher(client: layer.httpClient ?? host.httpClient);
+      _raw.clear();
     }
     if (oldLayer.tileSource != layer.tileSource) {
+      _raw.clear();
       _generation++;
       _dropAll();
       _source = null;
@@ -375,10 +377,22 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
     final generation = _generation;
     final fetcher = _fetcher;
     try {
-      final bytes = await fetcher.fetch(source, tile.id, highDpi: _highDpi);
+      final withNeighbors = layer.neighborhood > 0;
+      final List<Uint8List?>? around;
+      Uint8List? bytes;
+      if (withNeighbors) {
+        around = await _around(source, tile.id, fetcher);
+        // What is around a tile reaches into it even when it is empty.
+        bytes = around[4] ?? Uint8List(0);
+      } else {
+        around = null;
+        bytes = await fetcher.fetch(source, tile.id, highDpi: _highDpi);
+      }
       if (bytes != null && isAttached && generation == _generation) {
         try {
-          final picture = await layer.pictureOf(bytes, tile.id);
+          final picture = around == null
+              ? await layer.pictureOf(bytes, tile.id)
+              : await layer.pictureWith(bytes, tile.id, around);
           if (generation == _generation) tile.texture = picture;
         } on Object {
           // Not an image we can read. The same bytes would fail again, so
@@ -400,6 +414,54 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
       _activeLoads--;
       if (isAttached) host.requestFrame();
     }
+  }
+
+  // The downloads of a layer whose pictures are made from the tiles around
+  // each tile too: every tile is wanted up to nine times.
+  final _raw = <TileId, Future<Uint8List?>>{};
+  static const int _maxRaw = 96;
+
+  Future<Uint8List?> _rawTile(
+    ResolvedTileSource source,
+    TileId id,
+    TileFetcher fetcher,
+  ) {
+    final known = _raw.remove(id);
+    final download = known ?? fetcher.fetch(source, id, highDpi: _highDpi);
+    // The most recently used last.
+    _raw[id] = download;
+    if (known == null) {
+      // A failed download is tried again the next time.
+      download.then<void>((_) {}, onError: (Object _) => _raw.remove(id));
+      if (_raw.length > _maxRaw) _raw.remove(_raw.keys.first);
+    }
+    return download;
+  }
+
+  /// The nine tiles around and including [id], row by row from the
+  /// north-west. The download of [id] itself must succeed; a neighbor that
+  /// cannot be had counts as empty.
+  Future<List<Uint8List?>> _around(
+    ResolvedTileSource source,
+    TileId id,
+    TileFetcher fetcher,
+  ) {
+    final n = 1 << id.z;
+    return Future.wait([
+      for (var dy = -1; dy <= 1; dy++)
+        for (var dx = -1; dx <= 1; dx++)
+          if (id.y + dy < 0 || id.y + dy >= n)
+            Future<Uint8List?>.value()
+          else if (dx == 0 && dy == 0)
+            _rawTile(source, id, fetcher)
+          else
+            _rawTile(
+              source,
+              // East of the last column is the first one.
+              TileId(id.z, (id.x + dx) % n, id.y + dy),
+              fetcher,
+            ).then<Uint8List?>((bytes) => bytes, onError: (Object _) => null),
+    ]);
   }
 
   _Slot _acquire(FmatTemplate template) {

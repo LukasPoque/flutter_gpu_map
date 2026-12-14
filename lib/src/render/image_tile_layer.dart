@@ -44,6 +44,22 @@ abstract class ImageTileLayer extends MapLayer {
         ),
       );
 
+  /// How many tiles around a tile its picture is made from: 0 for a
+  /// picture of the tile alone, 1 when what is in the eight tiles around it
+  /// reaches into it. With 1, [pictureWith] gets those tiles too, and a
+  /// tile without data of its own still gets a picture.
+  int get neighborhood => 0;
+
+  /// Like [pictureOf], for a layer with a [neighborhood]: [around] holds
+  /// the downloaded bytes of the nine tiles around and including [id], row
+  /// by row from the north-west (`around[4]` is [bytes]), with null where
+  /// there is no tile.
+  Future<Texture2D?> pictureWith(
+    Uint8List bytes,
+    TileId id,
+    List<Uint8List?> around,
+  ) => pictureOf(bytes, id);
+
   @override
   MapLayerRenderer createRenderer() => RasterTileRenderer(this);
 }

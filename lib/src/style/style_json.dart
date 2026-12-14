@@ -3,8 +3,17 @@ import 'dart:ui' show Color;
 
 import 'package:http/http.dart' as http;
 
+import '../camera/map_camera.dart';
+import '../geo/lat_lng.dart';
+import '../layers/heatmap_layer.dart';
+import '../layers/hillshade_layer.dart';
+import '../layers/map_layer.dart';
+import '../layers/raster_tile_layer.dart';
+import '../layers/vector_tile_layer.dart';
 import '../mvt/vector_tile.dart';
+import '../terrain/map_terrain.dart';
 import '../tiles/tile_source.dart';
+import '../widgets/map_sky.dart';
 import 'css_color.dart';
 import 'filter.dart';
 import 'map_style.dart';
@@ -24,16 +33,19 @@ import 'zoom_value.dart';
 /// GpuMap(layers: [VectorTileLayer(style: style)])
 /// ```
 ///
-/// What is read: the background, `fill`, `line`, `fill-extrusion` and
-/// `symbol` (text) layers of one vector source, their filters (both the old
-/// and the expression syntax), and paint values that are constants, zoom
-/// functions, or `interpolate` / `step` expressions over the zoom. A value
-/// that depends on the feature through `match` or `case` is honored by
-/// drawing the layer once per case.
+/// What is read: the background, `fill`, `line`, `circle`,
+/// `fill-extrusion` and `symbol` layers of one vector source, their filters
+/// (both the old and the expression syntax), and paint values that are
+/// constants, zoom functions, or `interpolate` / `step` expressions over
+/// the zoom. A value that depends on the feature through `match` or `case`
+/// is honored by drawing the layer once per case.
 ///
-/// What is not: icons and patterns (sprites), raster, hillshade, circle and
-/// heatmap layers, and expressions that compute with feature properties.
-/// Those are skipped or replaced by their default, and reported to
+/// [loadDocument] reads a style as a whole instead: every vector source,
+/// `raster` and `hillshade` layers, and the terrain, sky and camera the
+/// style names.
+///
+/// What is not read: expressions that compute with feature properties.
+/// Those are replaced by their default, and reported to
 /// `onWarning`.
 abstract final class MapStyleJson {
   /// Converts the decoded style document [json].
@@ -69,6 +81,79 @@ abstract final class MapStyleJson {
     onWarning: onWarning,
   ).read();
 
+  /// Converts the decoded style document [json] as a whole: into the map
+  /// layers of all its sources, in drawing order, with the terrain, sky and
+  /// camera it names. See [MapStyleDocument]; the arguments are those of
+  /// [parse].
+  static MapStyleDocument parseDocument(
+    Map<String, Object?> json, {
+    Uri? baseUri,
+    String? language,
+    Map<String, String> headers = const {},
+    Map<String, String>? fonts,
+    void Function(String warning)? onWarning,
+  }) => _StyleReader(
+    json,
+    baseUri: baseUri,
+    language: language,
+    headers: headers,
+    fonts: fonts,
+    onWarning: onWarning,
+  ).readDocument();
+
+  /// Downloads the style document at [url] and converts it as a whole; see
+  /// [parseDocument].
+  ///
+  /// ```dart
+  /// final document = await MapStyleJson.loadDocument(url);
+  /// // Keep the document: its layers are compared by identity.
+  /// GpuMap(
+  ///   layers: document.layers,
+  ///   terrain: document.terrain,
+  ///   backgroundColor: document.background,
+  /// )
+  /// ```
+  ///
+  /// Throws a [FormatException] when the response is not a style document,
+  /// and an [http.ClientException] when it cannot be downloaded.
+  static Future<MapStyleDocument> loadDocument(
+    String url, {
+    http.Client? httpClient,
+    Map<String, String> headers = const {},
+    String? language,
+    Map<String, String>? fonts,
+    void Function(String warning)? onWarning,
+  }) async => parseDocument(
+    await _download(url, httpClient, headers),
+    baseUri: Uri.parse(url),
+    language: language,
+    headers: headers,
+    fonts: fonts,
+    onWarning: onWarning,
+  );
+
+  static Future<Map<String, Object?>> _download(
+    String url,
+    http.Client? httpClient,
+    Map<String, String> headers,
+  ) async {
+    final client = httpClient ?? http.Client();
+    try {
+      final uri = Uri.parse(url);
+      final response = await client.get(uri, headers: headers);
+      if (response.statusCode != 200) {
+        throw http.ClientException('HTTP ${response.statusCode}', uri);
+      }
+      final Object? json = jsonDecode(utf8.decode(response.bodyBytes));
+      if (json is! Map<String, Object?> || json['layers'] is! List) {
+        throw FormatException('Not a style document: $url');
+      }
+      return json;
+    } finally {
+      if (httpClient == null) client.close();
+    }
+  }
+
   /// Downloads the style document at [url] and converts it; see [parse].
   ///
   /// Throws a [FormatException] when the response is not a style document,
@@ -81,31 +166,71 @@ abstract final class MapStyleJson {
     String? language,
     Map<String, String>? fonts,
     void Function(String warning)? onWarning,
-  }) async {
-    final client = httpClient ?? http.Client();
-    try {
-      final uri = Uri.parse(url);
-      final response = await client.get(uri, headers: headers);
-      if (response.statusCode != 200) {
-        throw http.ClientException('HTTP ${response.statusCode}', uri);
-      }
-      final Object? json = jsonDecode(utf8.decode(response.bodyBytes));
-      if (json is! Map<String, Object?> || json['layers'] is! List) {
-        throw FormatException('Not a style document: $url');
-      }
-      return parse(
-        json,
-        baseUri: uri,
-        sourceId: sourceId,
-        language: language,
-        headers: headers,
-        fonts: fonts,
-        onWarning: onWarning,
-      );
-    } finally {
-      if (httpClient == null) client.close();
-    }
-  }
+  }) async => parse(
+    await _download(url, httpClient, headers),
+    baseUri: Uri.parse(url),
+    sourceId: sourceId,
+    language: language,
+    headers: headers,
+    fonts: fonts,
+    onWarning: onWarning,
+  );
+}
+
+/// A style document read as a whole by [MapStyleJson.loadDocument]: the
+/// map layers of all its sources, and what it says about the map around
+/// them.
+///
+/// Where [MapStyleJson.load] gives the [MapStyle] of one vector source,
+/// this also has the `raster` and `hillshade` layers of the style and the
+/// layers of further vector sources, each as a map layer of its own, in
+/// the order the style draws them:
+///
+/// ```dart
+/// GpuMap(
+///   layers: document.layers,
+///   terrain: document.terrain,
+///   sky: document.sky ?? const MapSky(),
+///   backgroundColor: document.background,
+///   initialCamera: document.camera,
+/// )
+/// ```
+///
+/// Layers of one vector source that the style draws in one go become one
+/// `VectorTileLayer`. Where the style puts a layer of another source in
+/// between, they become two, and the labels of the two do not make room
+/// for each other.
+class MapStyleDocument {
+  /// Creates the description of a style document.
+  const MapStyleDocument({
+    required this.name,
+    required this.layers,
+    required this.background,
+    this.terrain,
+    this.sky,
+    this.camera,
+  });
+
+  /// The name the style gives itself.
+  final String name;
+
+  /// The layers of the style, bottom layer first: for `GpuMap.layers`.
+  final List<MapLayer> layers;
+
+  /// The background color of the style: for `GpuMap.backgroundColor`.
+  final Color background;
+
+  /// The terrain of the style, or null when it has none: for
+  /// `GpuMap.terrain`.
+  final MapTerrain? terrain;
+
+  /// The sky of the style, or null when it describes none: for
+  /// `GpuMap.sky`.
+  final MapSky? sky;
+
+  /// Where the style wants the map to look at first, or null when it does
+  /// not say: for `GpuMap.initialCamera`.
+  final MapCamera? camera;
 }
 
 /// The font family in a font name of a style, which names one face of it:
@@ -147,6 +272,14 @@ const _vectorLayerTypes = {
   'circle',
   'fill-extrusion',
   'symbol',
+};
+
+/// The kinds of layers [MapStyleJson.parseDocument] draws.
+const _documentLayerTypes = {
+  ..._vectorLayerTypes,
+  'raster',
+  'hillshade',
+  'heatmap',
 };
 
 /// A way features differ that a paint or layout value depends on: the value
@@ -236,18 +369,399 @@ class _StyleReader {
         _warn('Layer "$id" is not drawn: $error.');
       }
     }
+    return MapStyle(
+      name: '${json['name'] ?? 'style'}',
+      source: source.source,
+      background: background,
+      layers: out,
+      sprite: _sprite(),
+    );
+  }
+
+  /// Reads the document as a whole: see [MapStyleDocument].
+  MapStyleDocument readDocument() {
+    final sources = _map(json['sources']);
+    final sprite = _sprite();
+    final name = '${json['name'] ?? 'style'}';
+    var background = const Color(0xFFF2EFE9);
+    // The background comes first, whatever the style draws before it would
+    // be hidden.
+    for (final layer in json['layers'] as List? ?? const []) {
+      if (layer is! Map<String, Object?> || layer['type'] != 'background') {
+        continue;
+      }
+      if (_map(layer['layout'])['visibility'] == 'none') continue;
+      final color = _zoomColor(_map(layer['paint'])['background-color']);
+      if (color != null) background = color.at(12);
+      break;
+    }
+
+    final out = <MapLayer>[];
+    // The vector layers gathered since the last layer of another kind.
+    String? runSource;
+    var run = <StyleLayer>[];
+    final sourcesDrawn = <String>{};
+    void flush() {
+      final id = runSource;
+      if (id != null && run.isNotEmpty) {
+        if (!sourcesDrawn.add(id)) {
+          _warn(
+            'The layers of source "$id" are drawn in several goes; their '
+            'labels do not make room for each other.',
+          );
+        }
+        out.add(
+          VectorTileLayer(
+            style: MapStyle(
+              name: sourcesDrawn.length == 1 ? name : '$name ($id)',
+              source: _vectorSource(id, _map(sources[id])),
+              background: background,
+              layers: run,
+              sprite: sprite,
+            ),
+          ),
+        );
+      }
+      runSource = null;
+      run = [];
+    }
+
+    for (final layer in json['layers'] as List? ?? const []) {
+      if (layer is! Map<String, Object?>) continue;
+      final type = layer['type'];
+      final id = '${layer['id'] ?? type}';
+      if (type == 'background') continue;
+      if (_map(layer['layout'])['visibility'] == 'none') continue;
+      if (!_documentLayerTypes.contains(type)) {
+        _warn('Layers of type "$type" are not drawn (layer "$id").');
+        continue;
+      }
+      final sourceId = layer['source'];
+      final source = _map(sources[sourceId]);
+      try {
+        if (sourceId is! String || source.isEmpty) {
+          throw _Unsupported('it has no source');
+        }
+        if (_vectorLayerTypes.contains(type)) {
+          if (source['type'] != 'vector') {
+            throw _Unsupported('its source "$sourceId" has no vector tiles');
+          }
+          final layers = _layer(layer, id);
+          if (layers.isEmpty) continue;
+          if (runSource != sourceId) flush();
+          runSource = sourceId;
+          run.addAll(layers);
+        } else if (type == 'raster') {
+          final raster = _rasterLayer(layer, sourceId, source);
+          flush();
+          out.add(raster);
+        } else if (type == 'hillshade') {
+          final hillshade = _hillshadeLayer(layer, sourceId, source);
+          flush();
+          out.add(hillshade);
+        } else if (type == 'heatmap') {
+          final heatmap = _heatmapLayer(layer, sourceId, source);
+          flush();
+          out.add(heatmap);
+        }
+      } on _Unsupported catch (error) {
+        _warn('Layer "$id" is not drawn: $error.');
+      } on FormatException catch (error) {
+        _warn('Layer "$id" is not drawn: ${error.message}');
+      }
+    }
+    flush();
+
+    return MapStyleDocument(
+      name: name,
+      layers: List.unmodifiable(out),
+      background: background,
+      terrain: _terrain(sources),
+      sky: _sky(),
+      camera: _camera(),
+    );
+  }
+
+  String? _sprite() {
     final sprite = switch (json['sprite']) {
       final String url => url,
       // Several sheets: the first one is used.
       [{'url': final String url}, ...] => url,
       _ => null,
     };
-    return MapStyle(
-      name: '${json['name'] ?? 'style'}',
-      source: source.source,
-      background: background,
-      layers: out,
-      sprite: sprite == null ? null : _resolve(sprite),
+    return sprite == null ? null : _resolve(sprite);
+  }
+
+  /// The tile URL template of [source], or null when it names a TileJSON
+  /// document instead (its `url`).
+  String? _template(String id, Map<String, Object?> source) {
+    final tiles = source['tiles'];
+    if (tiles is! List || tiles.isEmpty) {
+      if (source['url'] is String) return null;
+      throw FormatException('Source "$id" has neither "url" nor "tiles".');
+    }
+    var template = _resolve('${tiles.first}');
+    for (final unknown in const ['{quadkey}', '{bbox-epsg-3857}']) {
+      if (template.contains(unknown)) {
+        throw _Unsupported('its tile addresses use $unknown');
+      }
+    }
+    // Rows counted from the south.
+    if (source['scheme'] == 'tms') {
+      template = template.replaceAll('{y}', '{-y}');
+    }
+    return template;
+  }
+
+  RasterTileLayer _rasterLayer(
+    Map<String, Object?> layer,
+    String id,
+    Map<String, Object?> source,
+  ) {
+    if (source['type'] != 'raster') {
+      throw _Unsupported('its source "$id" has no image tiles');
+    }
+    final tileSize = (source['tileSize'] as num?)?.toInt() ?? 512;
+    final attribution = source['attribution'] as String?;
+    final template = _template(id, source);
+    final tiles = template == null
+        ? RasterTileSource.tileJson(
+            _resolve(source['url'] as String),
+            tileSize: tileSize,
+            attribution: attribution,
+            headers: headers,
+          )
+        : RasterTileSource.xyz(
+            template,
+            minZoom: (source['minzoom'] as num?)?.toInt() ?? 0,
+            maxZoom: (source['maxzoom'] as num?)?.toInt() ?? 22,
+            tileSize: tileSize,
+            attribution: attribution,
+            headers: headers,
+          );
+    final opacity = _zoomDouble(_map(layer['paint'])['raster-opacity']);
+    return RasterTileLayer(
+      source: tiles,
+      opacity: (opacity?.at(12) ?? 1).clamp(0.0, 1.0),
+    );
+  }
+
+  ElevationSource _elevationSource(String id, Map<String, Object?> source) {
+    if (source['type'] != 'raster-dem') {
+      throw _Unsupported('its source "$id" has no elevation tiles');
+    }
+    final encoding = switch (source['encoding']) {
+      null || 'mapbox' => ElevationEncoding.mapbox,
+      'terrarium' => ElevationEncoding.terrarium,
+      final other => throw _Unsupported('its heights are stored as "$other"'),
+    };
+    final attribution = source['attribution'] as String?;
+    final template = _template(id, source);
+    return template == null
+        ? ElevationSource.tileJson(
+            _resolve(source['url'] as String),
+            encoding: encoding,
+            attribution: attribution,
+            headers: headers,
+          )
+        : ElevationSource.xyz(
+            template,
+            encoding: encoding,
+            minZoom: (source['minzoom'] as num?)?.toInt() ?? 0,
+            maxZoom: (source['maxzoom'] as num?)?.toInt() ?? 12,
+            attribution: attribution,
+            headers: headers,
+          );
+  }
+
+  HillshadeLayer _hillshadeLayer(
+    Map<String, Object?> layer,
+    String id,
+    Map<String, Object?> source,
+  ) {
+    final paint = _map(layer['paint']);
+    // The style's strength of 0 to 1 (0.5 unless given) is the alpha of our
+    // shadows and lights; 0.5 gives the look of HillshadeLayer's defaults.
+    final strength =
+        (_zoomDouble(paint['hillshade-exaggeration'])?.at(12) ?? 0.5).clamp(
+          0.0,
+          1.0,
+        );
+    final shadow =
+        _zoomColor(paint['hillshade-shadow-color'])?.at(12) ??
+        const Color(0xFF000000);
+    final highlight =
+        _zoomColor(paint['hillshade-highlight-color'])?.at(12) ??
+        const Color(0xFFFFFFFF);
+    final direction = _zoomDouble(paint['hillshade-illumination-direction']);
+    return HillshadeLayer(
+      source: _elevationSource(id, source),
+      shadowColor: shadow.withValues(
+        alpha: (shadow.a * strength * 1.1).clamp(0.0, 1.0),
+      ),
+      highlightColor: highlight.withValues(
+        alpha: (highlight.a * strength * 0.7).clamp(0.0, 1.0),
+      ),
+      lightDirection: direction?.at(12) ?? 335,
+    );
+  }
+
+  HeatmapLayer _heatmapLayer(
+    Map<String, Object?> layer,
+    String id,
+    Map<String, Object?> source,
+  ) {
+    if (source['type'] != 'vector') {
+      throw _Unsupported('its source "$id" has no vector tiles');
+    }
+    final sourceLayer = layer['source-layer'];
+    if (sourceLayer is! String) throw _Unsupported('it has no source-layer');
+    final rawFilter = layer['filter'];
+    final paint = _map(layer['paint']);
+    final weight = _heatWeight(paint['heatmap-weight']);
+    return HeatmapLayer(
+      source: _vectorSource(id, source),
+      sourceLayer: sourceLayer,
+      filter: rawFilter == null ? null : _filter(rawFilter),
+      radius: _zoomDouble(paint['heatmap-radius']) ?? const ZoomDouble(30),
+      intensity: _zoomDouble(paint['heatmap-intensity']) ?? const ZoomDouble(1),
+      weight: weight.weight,
+      weightProperty: weight.property,
+      weightStops: weight.stops,
+      colors: _heatColors(paint['heatmap-color']),
+      heatOpacity: _zoomDouble(paint['heatmap-opacity']) ?? const ZoomDouble(1),
+      minZoom: (layer['minzoom'] as num?)?.toDouble() ?? 0,
+      maxZoom: (layer['maxzoom'] as num?)?.toDouble() ?? 24,
+    );
+  }
+
+  /// How a heatmap weighs its points: a number, a property of the feature,
+  /// or a property mapped to weights along straight lines.
+  ({double weight, String? property, List<(double, double)>? stops})
+  _heatWeight(Object? value) {
+    String? propertyOf(Object? input) => switch (input) {
+      ['get', final String name] => name,
+      ['to-number', ['get', final String name], ...] => name,
+      ['number', ['get', final String name], ...] => name,
+      _ => null,
+    };
+    List<(double, double)>? pairs(List<Object?> flat) {
+      final stops = <(double, double)>[];
+      for (var i = 0; i + 1 < flat.length; i += 2) {
+        final v = flat[i], w = flat[i + 1];
+        if (v is! num || w is! num) return null;
+        stops.add((v.toDouble(), w.toDouble()));
+      }
+      return stops.isEmpty ? null : stops;
+    }
+
+    switch (value) {
+      case null:
+        return (weight: 1, property: null, stops: null);
+      case final num number:
+        return (weight: number.toDouble(), property: null, stops: null);
+      case ['interpolate', ['linear'], final input, ...final rest]:
+        final property = propertyOf(input);
+        final stops = pairs(rest);
+        if (property != null && stops != null) {
+          return (weight: 1, property: property, stops: stops);
+        }
+      case {'property': final String property, 'stops': final List stops}:
+        final flat = <Object?>[
+          for (final stop in stops)
+            if (stop is List && stop.length == 2) ...stop,
+        ];
+        final read = pairs(flat);
+        if (read != null) return (weight: 1, property: property, stops: read);
+      case {'property': final String property}:
+        return (weight: 1, property: property, stops: null);
+      default:
+        final property = propertyOf(value);
+        if (property != null) {
+          return (weight: 1, property: property, stops: null);
+        }
+    }
+    _warn('A heatmap weight is not understood; every point counts the same.');
+    return (weight: 1, property: null, stops: null);
+  }
+
+  /// The colors of a heatmap by heat, from its `heatmap-color`.
+  List<(double, Color)> _heatColors(Object? value) {
+    if (value == null) return HeatmapLayer.defaultColors;
+    List<(double, Color)>? read() {
+      switch (value) {
+        case ['interpolate', [_, ...], ['heatmap-density'], ...final rest]:
+          final stops = <(double, Color)>[];
+          for (var i = 0; i + 1 < rest.length; i += 2) {
+            final t = rest[i];
+            final color = _color(rest[i + 1]);
+            if (t is! num || color == null) return null;
+            stops.add((t.toDouble(), color));
+          }
+          return stops.isEmpty ? null : stops;
+        case ['step', ['heatmap-density'], final first, ...final rest]:
+          // Steps: each color holds up to the next heat.
+          var color = _color(first);
+          if (color == null) return null;
+          final stops = <(double, Color)>[(0, color)];
+          for (var i = 0; i + 1 < rest.length; i += 2) {
+            final t = rest[i];
+            final next = _color(rest[i + 1]);
+            if (t is! num || next == null) return null;
+            stops
+              ..add((t.toDouble() - 1e-4, color!))
+              ..add((t.toDouble(), next));
+            color = next;
+          }
+          return stops;
+      }
+      return null;
+    }
+
+    final stops = read();
+    if (stops == null) {
+      _warn('The colors of a heatmap are not understood; it uses the default.');
+      return HeatmapLayer.defaultColors;
+    }
+    return stops;
+  }
+
+  MapTerrain? _terrain(Map<String, Object?> sources) {
+    final terrain = _map(json['terrain']);
+    final id = terrain['source'];
+    if (id is! String) return null;
+    try {
+      return MapTerrain(
+        source: _elevationSource(id, _map(sources[id])),
+        exaggeration: (terrain['exaggeration'] as num?)?.toDouble() ?? 1,
+      );
+    } on _Unsupported catch (error) {
+      _warn('The terrain is not drawn: $error.');
+    } on FormatException catch (error) {
+      _warn('The terrain is not drawn: ${error.message}');
+    }
+    return null;
+  }
+
+  MapSky? _sky() {
+    final sky = json['sky'];
+    if (sky is! Map<String, Object?>) return null;
+    return MapSky(
+      zenithColor: _zoomColor(sky['sky-color'])?.at(12),
+      horizonColor: _zoomColor(sky['horizon-color'])?.at(12),
+    );
+  }
+
+  MapCamera? _camera() {
+    final center = json['center'];
+    if (center is! List || center.length < 2) return null;
+    final lng = center[0], lat = center[1];
+    if (lng is! num || lat is! num) return null;
+    return MapCamera(
+      center: LatLng(lat.toDouble(), lng.toDouble()),
+      zoom: (json['zoom'] as num?)?.toDouble() ?? 12,
+      bearing: (json['bearing'] as num?)?.toDouble() ?? 0,
+      pitch: (json['pitch'] as num?)?.toDouble() ?? 0,
     );
   }
 
@@ -288,29 +802,27 @@ class _StyleReader {
     if (id == null || description['type'] != 'vector') {
       throw const FormatException('The style has no vector source to draw.');
     }
+    return (id: id, source: _vectorSource(id, description));
+  }
+
+  VectorTileSource _vectorSource(String id, Map<String, Object?> description) {
     final attribution = description['attribution'] as String?;
     final url = description['url'];
     if (url is String) {
-      return (
-        id: id,
-        source: VectorTileSource.tileJson(
-          _resolve(url),
-          attribution: attribution,
-          headers: headers,
-        ),
+      return VectorTileSource.tileJson(
+        _resolve(url),
+        attribution: attribution,
+        headers: headers,
       );
     }
     final tiles = description['tiles'];
     if (tiles is List && tiles.isNotEmpty) {
-      return (
-        id: id,
-        source: VectorTileSource.xyz(
-          _resolve('${tiles.first}'),
-          minZoom: (description['minzoom'] as num?)?.toInt() ?? 0,
-          maxZoom: (description['maxzoom'] as num?)?.toInt() ?? 14,
-          attribution: attribution,
-          headers: headers,
-        ),
+      return VectorTileSource.xyz(
+        _resolve('${tiles.first}'),
+        minZoom: (description['minzoom'] as num?)?.toInt() ?? 0,
+        maxZoom: (description['maxzoom'] as num?)?.toInt() ?? 14,
+        attribution: attribution,
+        headers: headers,
       );
     }
     throw FormatException('Source "$id" has neither "url" nor "tiles".');

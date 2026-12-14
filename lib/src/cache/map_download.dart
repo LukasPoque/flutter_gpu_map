@@ -10,6 +10,7 @@ import '../geo/lat_lng.dart';
 import '../geo/tile_id.dart';
 import '../geo/web_mercator.dart';
 import '../layers/contour_layer.dart';
+import '../layers/heatmap_layer.dart';
 import '../layers/hillshade_layer.dart';
 import '../layers/map_layer.dart';
 import '../layers/raster_tile_layer.dart';
@@ -250,6 +251,10 @@ extension MapCacheDownloads on MapCache {
           downloader.addSource(layer.source, tileSize: layer.source.tileSize);
         case HillshadeLayer():
           downloader.addSource(layer.source, elevation: true);
+        case HeatmapLayer():
+          // One zoom level of tiles around each one is drawn from as well;
+          // they are the tiles of the region or its rim.
+          downloader.addSource(layer.source);
         case ContourLayer():
           downloader.addSource(layer.source, elevation: true);
         case Tiles3DLayer():
