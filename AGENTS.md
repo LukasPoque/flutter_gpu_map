@@ -39,9 +39,10 @@ What it draws:
 | Custom layers | Your own flutter_scene nodes on the map |
 
 State: version 0.1.0, not published to pub.dev. macOS is the build that has
-been exercised most. The web build has been compiled and was run for the
-first version. Android, iOS, Linux and Windows carry the setup in the example
-but have not been run.
+been exercised most. Android and iOS have been run on an emulator and a
+simulator (see section 8). The web build has been compiled and was run for
+the first version. Linux and Windows carry the setup in the example but have
+not been run.
 
 ## 2. Quick reference
 
@@ -52,7 +53,7 @@ but have not been run.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 315 tests, no GPU and no network needed |
+| Tests | `test/`, 316 tests, no GPU and no network needed |
 | Example app | `example/` |
 
 ```sh
@@ -1172,8 +1173,11 @@ shortest complete example, and the store tests in
 
 ## 8. Limitations and known rough edges
 
-* **Platforms:** Android, iOS, Linux and Windows are untested. Only macOS
-  and the web have been run.
+* **Platforms:** Linux and Windows are untested. Android was run on the
+  emulator (Android 16, arm64, Impeller on OpenGL ES) and iOS on the
+  simulator (iOS 26.5, Impeller on Metal), with the views of section 6.5:
+  all drew as on macOS. Not run: real phones, Impeller on Vulkan, and
+  pinch, twist and two-finger tilt gestures.
 * **No sky.** Above the horizon the background color shows, which is why the
   default `maxPitch` is 60°.
 * **Labels:** laid out by Flutter's text engine with the fonts of the

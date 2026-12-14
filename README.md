@@ -223,8 +223,8 @@ cache.policy = MapCachePolicy.cacheOnly;
 
 ## Limits
 
-- We tested only the macOS build and the web build. We did not test the
-  builds for Android, iOS, Linux, and Windows.
+- We tested the builds for macOS, the web, Android (emulator), and iOS
+  (simulator). We did not test the builds for Linux and Windows.
 - The map has no sky. Thus the default maximum pitch is 60 degrees.
 - Labels use the fonts of the platform, not the glyphs of a style.
 - The style reader does not read raster, circle, and heatmap layers.
