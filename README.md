@@ -255,4 +255,5 @@ the API keys.
 ## License
 
 MIT. Refer to [LICENSE](LICENSE). The package includes a Dart port of
-[earcut](https://github.com/mapbox/earcut) (ISC).
+[earcut](https://github.com/mapbox/earcut) (ISC). The point cloud decoder
+follows the decoder of [Draco](https://github.com/google/draco) (Apache-2.0).

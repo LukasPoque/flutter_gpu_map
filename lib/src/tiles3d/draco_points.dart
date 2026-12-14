@@ -1,3 +1,11 @@
+// Reads point clouds compressed with Draco.
+//
+// Follows the reference decoder of Draco (https://github.com/google/draco),
+// Copyright 2016 The Draco Authors, licensed under the Apache License,
+// Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). This file is a
+// rewrite in Dart that covers only point clouds in the k-d tree encoding.
+// See the LICENSE file of this package.
+
 import 'dart:typed_data';
 
 /// The kinds of numbers a Draco attribute holds, as the bitstream numbers

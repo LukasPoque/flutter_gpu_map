@@ -881,7 +881,9 @@ bounds are those of the flat map.
   translation out of the file (`TileModel.gltfOffset`) so that 32-bit floats
   do not lose it, applies `CESIUM_RTC`, and reads the `copyright`.
 * `draco_points.dart`: a Dart decoder for Draco point clouds (k-d tree
-  encoding). Draco *meshes* are decoded by flutter_scene's importer.
+  encoding). It follows Draco's reference decoder (Apache-2.0), which is
+  credited in `LICENSE`; code taken or ported from another project always
+  gets such a credit. Draco *meshes* are decoded by flutter_scene's importer.
 * `tile_selection.dart`: `TileSelection` walks the tree for one view and
   chooses the tiles to draw and to download, by screen space error, with
   stand-ins while finer tiles load and requests sorted coarse to fine.
