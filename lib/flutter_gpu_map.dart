@@ -20,10 +20,13 @@ export 'src/camera/map_controller.dart';
 export 'src/camera/map_globe.dart';
 export 'src/camera/map_viewport.dart'
     show MapGroundSurface, MapViewport, ViewportTerrain;
+export 'src/data/map_data.dart';
+export 'src/data/map_feature.dart';
 export 'src/geo/lat_lng.dart';
 export 'src/geo/tile_id.dart';
 export 'src/geo/web_mercator.dart';
 export 'src/layers/contour_layer.dart';
+export 'src/layers/data_layer.dart';
 export 'src/layers/heatmap_layer.dart';
 export 'src/layers/hillshade_layer.dart' show HillshadeLayer;
 export 'src/layers/map_hit.dart';

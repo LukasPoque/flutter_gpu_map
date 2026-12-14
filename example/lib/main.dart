@@ -145,6 +145,42 @@ class _MapPageState extends State<MapPage> {
   bool _circles = false;
   bool _heat = false;
 
+  /// Data of the app's own on the map (`&shapes=1`): a route, an area with
+  /// a hole, and places from GeoJSON.
+  bool _shapes = false;
+
+  static const _route = [
+    LatLng(52.51628, 13.37771),
+    LatLng(52.51610, 13.37300),
+    LatLng(52.51520, 13.36650),
+    LatLng(52.51455, 13.35010),
+    LatLng(52.51190, 13.35050),
+    LatLng(52.50960, 13.35900),
+    LatLng(52.50985, 13.37600),
+    LatLng(52.51370, 13.37700),
+    LatLng(52.51628, 13.37771),
+  ];
+
+  static final _places = MapData.geoJson({
+    'type': 'FeatureCollection',
+    'features': [
+      for (final (name, lng, lat) in const [
+        ('Start', 13.37771, 52.51628),
+        ('Victory Column', 13.35010, 52.51455),
+        ('Zoo', 13.35900, 52.50960),
+        ('Potsdamer Platz', 13.37600, 52.50985),
+      ])
+        {
+          'type': 'Feature',
+          'properties': {'name': name},
+          'geometry': {
+            'type': 'Point',
+            'coordinates': [lng, lat],
+          },
+        },
+    ],
+  });
+
   /// Place and street names on Google's 3D model (`&labels=0` for none).
   bool _labels = true;
 
@@ -294,6 +330,7 @@ class _MapPageState extends State<MapPage> {
     _circles = query['circles'] == '1';
     _heat = query['heat'] == '1';
     _labels = query['labels'] != '0';
+    _shapes = query['shapes'] == '1';
     if (query['document'] case final document?) _loadDocument(document);
     // &probe=1 asks, once the map has loaded, what lies under the middle of
     // the screen, as a tap there would: for trying picking without a finger.
@@ -643,6 +680,68 @@ class _MapPageState extends State<MapPage> {
         intensity: ZoomDouble.stops([(12, 0.12), (15, 0.05)]),
         heatOpacity: ZoomDouble(0.8),
       ),
+    if (_shapes && !_photorealistic) ...[
+      const PolygonLayer(
+        polygons: [
+          MapPolygon(
+            points: [
+              LatLng(52.5146, 13.3560),
+              LatLng(52.5146, 13.3640),
+              LatLng(52.5112, 13.3640),
+              LatLng(52.5112, 13.3560),
+            ],
+            holes: [
+              [
+                LatLng(52.5136, 13.3585),
+                LatLng(52.5136, 13.3615),
+                LatLng(52.5122, 13.3615),
+                LatLng(52.5122, 13.3585),
+              ],
+            ],
+            color: Color(0x5543A047),
+            borderColor: Color(0xFF2E7D32),
+          ),
+        ],
+      ),
+      const PolylineLayer(
+        polylines: [
+          MapPolyline(
+            points: _route,
+            color: Color(0xFF1565C0),
+            width: 5,
+            borderWidth: 1.5,
+          ),
+          MapPolyline(
+            points: [LatLng(52.51628, 13.37771), LatLng(52.5208, 13.4094)],
+            color: Color(0xFFD81B60),
+            width: 3,
+            dash: [2, 1.5],
+            cap: LineCap.butt,
+          ),
+        ],
+      ),
+      DataLayer(
+        data: _places,
+        styles: [
+          const CircleStyle(
+            id: 'places',
+            radius: ZoomDouble(6),
+            color: ZoomColor(Color(0xFFFFFFFF)),
+            strokeWidth: ZoomDouble(3),
+            strokeColor: ZoomColor(Color(0xFF1565C0)),
+          ),
+          SymbolStyle(
+            id: 'place-names',
+            textProperties: const ['name'],
+            size: const ZoomDouble(13),
+            fontWeight: 700,
+            color: const ZoomColor(Color(0xFF0D47A1)),
+            haloWidth: 2,
+            fontFamily: _font,
+          ),
+        ],
+      ),
+    ],
     if (_hillshade && !_photorealistic) const HillshadeLayer(),
     if (_contours && !_photorealistic) ContourLayer(labelFontFamily: _font),
     if (_trails case final kind? when !_photorealistic)

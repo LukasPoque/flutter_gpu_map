@@ -1,5 +1,11 @@
 import 'package:flutter/foundation.dart';
 
+import '../geo/tile_id.dart';
+
+/// Makes the bytes of a tile without a server: see
+/// [VectorTileSource.memory]. Returns null for a tile with nothing in it.
+typedef TileProvider = Future<Uint8List?> Function(TileId tile);
+
 /// Where map tiles are downloaded from.
 ///
 /// Either a [TileJSON](https://github.com/mapbox/tilejson-spec) document that
@@ -24,7 +30,12 @@ abstract class TileSource {
     this.attribution,
     this.headers = const {},
     this.subdomains = const [],
+    this.provider,
   });
+
+  /// Makes the tiles of a source that has no server; null for a source that
+  /// downloads them.
+  final TileProvider? provider;
 
   /// The TileJSON URL, or null for a source made from a URL template.
   final String? tileJsonUrl;
@@ -59,6 +70,7 @@ abstract class TileSource {
       other.minZoom == minZoom &&
       other.maxZoom == maxZoom &&
       other.attribution == attribution &&
+      other.provider == provider &&
       mapEquals(other.headers, headers) &&
       listEquals(other.subdomains, subdomains);
 
@@ -93,6 +105,16 @@ class VectorTileSource extends TileSource {
     super.headers,
     super.subdomains,
   }) : super(tileJsonUrl: null, urlTemplate: urlTemplate);
+
+  /// Tiles that [provider] makes in memory, in the Mapbox Vector Tile
+  /// format: for data of your own. `MapData` is such a source, made from
+  /// GeoJSON or from features.
+  const VectorTileSource.memory(
+    TileProvider provider, {
+    super.minZoom = 0,
+    super.maxZoom = 14,
+    super.attribution,
+  }) : super(tileJsonUrl: null, urlTemplate: null, provider: provider);
 }
 
 /// Where raster tiles (PNG, JPEG or WebP images) are downloaded from.

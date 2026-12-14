@@ -164,7 +164,11 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   String? get attribution => _source?.attribution ?? _style.source.attribution;
 
   @override
-  Color? get background => layer.labelsOnly ? null : _style.background;
+  Color? get background =>
+      layer.labelsOnly || _isOverlay ? null : _style.background;
+
+  /// Whether the style has no background of its own: data on another map.
+  bool get _isOverlay => _style.background.a == 0;
 
   /// The number of tiles drawn in the last frame.
   @visibleForTesting
@@ -240,6 +244,10 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     final style = layer.effectiveStyle;
     if (identical(style, _style)) return;
     final sourceChanged = style.source != _style.source;
+    // Data of the app's own that changed (a track that grew): what is on
+    // screen stays until the new tiles are built.
+    final keepsTiles =
+        style.source.provider != null && _style.source.provider != null;
     _style = style;
     _inspectStyle();
     // Meshes of the previous style stay as stand-ins until the new ones are
@@ -251,7 +259,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       _resolveFailures = 0;
       _resolveRetryAt = 0;
       // Old tiles show different data; do not keep them on screen.
-      _dropAllMeshes();
+      if (!keepsTiles) _dropAllMeshes();
       _resolveSource();
     }
     host
@@ -457,6 +465,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       flat.setFloat('units_per_pixel', viewport.unitsPerPixel);
       flat.setVec4('fog_color', fog.color);
       flat.setVec2('fog_range', fog.range);
+      flat.setFloat('fade_out', fog.color.w == 0 ? 1 : 0);
 
       if (mesh.extrusion != null) {
         if (mesh.rise < 1 && mesh.lastRiseFrame != _frame) {
@@ -886,8 +895,10 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     // Toward the horizon the map fades into the haze of the sky, or
     // without a sky into its own background.
     final background = linearFromColor(haze ?? _style.background);
+    // What lies on another map and has no haze to fade into fades out.
+    final fades = haze == null && _isOverlay;
     return (
-      color: Vector4(background.x, background.y, background.z, 1),
+      color: Vector4(background.x, background.y, background.z, fades ? 0 : 1),
       range: Vector2(viewport.fadeDistance, viewport.horizonDistance),
     );
   }

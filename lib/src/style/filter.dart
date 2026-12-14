@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'equality.dart';
 
 import '../mvt/vector_tile.dart';
 
@@ -61,6 +62,19 @@ sealed class Filter {
 
   /// Whether [feature] passes this filter.
   bool matches(MvtFeature feature);
+
+  /// What the filter is made of: two filters of the same kind made of equal
+  /// parts are equal.
+  List<Object?> get _parts;
+
+  @override
+  bool operator ==(Object other) =>
+      other is Filter &&
+      other.runtimeType == runtimeType &&
+      deepEquals(other._parts, _parts);
+
+  @override
+  int get hashCode => Object.hash(runtimeType, deepHash(_parts));
 }
 
 bool _looseEquals(Object? a, Object b) {
@@ -74,6 +88,9 @@ class _Equals extends Filter {
   final String key;
   final Object value;
   @override
+  List<Object?> get _parts => [key, value];
+
+  @override
   bool matches(MvtFeature feature) => _looseEquals(feature[key], value);
 }
 
@@ -82,6 +99,9 @@ class _NotEquals extends Filter {
   final String key;
   final Object value;
   @override
+  List<Object?> get _parts => [key, value];
+
+  @override
   bool matches(MvtFeature feature) => !_looseEquals(feature[key], value);
 }
 
@@ -89,6 +109,9 @@ class _In extends Filter {
   const _In(this.key, this.values);
   final String key;
   final List<Object> values;
+  @override
+  List<Object?> get _parts => [key, values];
+
   @override
   bool matches(MvtFeature feature) {
     final v = feature[key];
@@ -105,6 +128,9 @@ class _NotIn extends Filter {
   final String key;
   final List<Object> values;
   @override
+  List<Object?> get _parts => [key, values];
+
+  @override
   bool matches(MvtFeature feature) {
     final v = feature[key];
     if (v == null) return true;
@@ -119,12 +145,18 @@ class _Has extends Filter {
   const _Has(this.key);
   final String key;
   @override
+  List<Object?> get _parts => [key];
+
+  @override
   bool matches(MvtFeature feature) => feature[key] != null;
 }
 
 class _NotHas extends Filter {
   const _NotHas(this.key);
   final String key;
+  @override
+  List<Object?> get _parts => [key];
+
   @override
   bool matches(MvtFeature feature) => feature[key] == null;
 }
@@ -135,6 +167,9 @@ class _LessThan extends Filter {
   const _LessThan(this.key, this.value);
   final String key;
   final num value;
+  @override
+  List<Object?> get _parts => [key, value];
+
   @override
   bool matches(MvtFeature feature) {
     final v = _number(feature[key]);
@@ -147,6 +182,9 @@ class _LessOrEqual extends Filter {
   final String key;
   final num value;
   @override
+  List<Object?> get _parts => [key, value];
+
+  @override
   bool matches(MvtFeature feature) {
     final v = _number(feature[key]);
     return v != null && v <= value;
@@ -157,6 +195,9 @@ class _GreaterThan extends Filter {
   const _GreaterThan(this.key, this.value);
   final String key;
   final num value;
+  @override
+  List<Object?> get _parts => [key, value];
+
   @override
   bool matches(MvtFeature feature) {
     final v = _number(feature[key]);
@@ -169,6 +210,9 @@ class _GreaterOrEqual extends Filter {
   final String key;
   final num value;
   @override
+  List<Object?> get _parts => [key, value];
+
+  @override
   bool matches(MvtFeature feature) {
     final v = _number(feature[key]);
     return v != null && v >= value;
@@ -179,12 +223,18 @@ class _Geometry extends Filter {
   const _Geometry(this.type);
   final GeometryType type;
   @override
+  List<Object?> get _parts => [type];
+
+  @override
   bool matches(MvtFeature feature) => feature.type == type;
 }
 
 class _All extends Filter {
   const _All(this.filters);
   final List<Filter> filters;
+  @override
+  List<Object?> get _parts => [filters];
+
   @override
   bool matches(MvtFeature feature) {
     for (final f in filters) {
@@ -198,6 +248,9 @@ class _Any extends Filter {
   const _Any(this.filters);
   final List<Filter> filters;
   @override
+  List<Object?> get _parts => [filters];
+
+  @override
   bool matches(MvtFeature feature) {
     for (final f in filters) {
       if (f.matches(feature)) return true;
@@ -209,6 +262,9 @@ class _Any extends Filter {
 class _Not extends Filter {
   const _Not(this.filter);
   final Filter filter;
+  @override
+  List<Object?> get _parts => [filter];
+
   @override
   bool matches(MvtFeature feature) => !filter.matches(feature);
 }

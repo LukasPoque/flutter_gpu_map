@@ -18,7 +18,11 @@ class ResolvedTileSource {
     required this.headers,
     this.subdomains = const [],
     this.attribution,
+    this.provider,
   });
+
+  /// Makes the tiles of a source without a server, or null.
+  final TileProvider? provider;
 
   /// Tile URL templates with `{z}`, `{x}` and `{y}` placeholders. Requests
   /// are spread across them.
@@ -99,6 +103,17 @@ class TileFetcher {
   /// Reads the TileJSON of [source], or wraps its URL template.
   Future<ResolvedTileSource> resolve(TileSource source) async {
     final headers = _withUserAgent(source.headers);
+    final provider = source.provider;
+    if (provider != null) {
+      return ResolvedTileSource(
+        urlTemplates: const [],
+        minZoom: source.minZoom,
+        maxZoom: source.maxZoom,
+        headers: const {},
+        attribution: _plainText(source.attribution),
+        provider: provider,
+      );
+    }
     final template = source.urlTemplate;
     if (template != null) {
       return ResolvedTileSource(
@@ -148,6 +163,8 @@ class TileFetcher {
     TileId tile, {
     bool highDpi = false,
   }) async {
+    final provider = source.provider;
+    if (provider != null) return provider(tile);
     final uri = source.urlFor(tile, highDpi: highDpi);
     final response = await _client.get(uri, headers: source.headers);
     switch (response.statusCode) {

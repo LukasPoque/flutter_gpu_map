@@ -1,4 +1,5 @@
 import 'dart:ui' show Color;
+import 'equality.dart';
 
 import 'package:flutter/foundation.dart';
 
@@ -44,7 +45,7 @@ enum SymbolPlacement {
 sealed class StyleLayer {
   const StyleLayer({
     required this.id,
-    required this.sourceLayer,
+    this.sourceLayer = '',
     this.filter,
     this.minZoom = 0,
     this.maxZoom = 24,
@@ -53,7 +54,8 @@ sealed class StyleLayer {
   /// A unique name for this layer within its style.
   final String id;
 
-  /// The vector tile layer the features come from.
+  /// The vector tile layer the features come from. Not needed for layers
+  /// over your own data (`DataLayer`), which has no layers.
   final String sourceLayer;
 
   /// Restricts the layer to matching features. Null draws all of them.
@@ -68,6 +70,19 @@ sealed class StyleLayer {
   /// Whether the layer draws anything on a tile shown from integer zoom
   /// [zoom] up to the next.
   bool isVisibleAt(int zoom) => minZoom < zoom + 1 && maxZoom > zoom;
+
+  /// Everything the layer is made of: two layers of the same kind with
+  /// equal values are equal.
+  List<Object?> get _values => [id, sourceLayer, filter, minZoom, maxZoom];
+
+  @override
+  bool operator ==(Object other) =>
+      other is StyleLayer &&
+      other.runtimeType == runtimeType &&
+      deepEquals(other._values, _values);
+
+  @override
+  int get hashCode => Object.hash(runtimeType, id, sourceLayer);
 }
 
 /// Fills polygons with a flat color.
@@ -75,7 +90,7 @@ class FillStyle extends StyleLayer {
   /// Creates a polygon fill layer.
   const FillStyle({
     required super.id,
-    required super.sourceLayer,
+    super.sourceLayer,
     super.filter,
     super.minZoom,
     super.maxZoom,
@@ -94,6 +109,9 @@ class FillStyle extends StyleLayer {
   /// with (a forest or wetland texture) instead of filling them with
   /// [color]. Nothing is drawn while the image is missing.
   final String? pattern;
+
+  @override
+  List<Object?> get _values => [...super._values, color, opacity, pattern];
 }
 
 /// Strokes lines (and polygon outlines) with a width in logical pixels.
@@ -101,7 +119,7 @@ class LineStyle extends StyleLayer {
   /// Creates a line layer.
   const LineStyle({
     required super.id,
-    required super.sourceLayer,
+    super.sourceLayer,
     super.filter,
     super.minZoom,
     super.maxZoom,
@@ -137,6 +155,18 @@ class LineStyle extends StyleLayer {
   /// Dash pattern as `[dash, gap]` lengths in multiples of the line width.
   /// Null draws a solid line.
   final List<double>? dash;
+
+  @override
+  List<Object?> get _values => [
+    ...super._values,
+    color,
+    width,
+    opacity,
+    gapWidth,
+    cap,
+    join,
+    dash,
+  ];
 }
 
 /// Draws a circle on every point (and on every corner of a line or a
@@ -146,7 +176,7 @@ class CircleStyle extends StyleLayer {
   /// Creates a circle layer.
   const CircleStyle({
     required super.id,
-    required super.sourceLayer,
+    super.sourceLayer,
     super.filter,
     super.minZoom,
     super.maxZoom,
@@ -176,6 +206,17 @@ class CircleStyle extends StyleLayer {
 
   /// The opacity of the outline, 0 to 1.
   final ZoomDouble strokeOpacity;
+
+  @override
+  List<Object?> get _values => [
+    ...super._values,
+    radius,
+    color,
+    opacity,
+    strokeWidth,
+    strokeColor,
+    strokeOpacity,
+  ];
 }
 
 /// Extrudes polygons into 3D blocks, for buildings.
@@ -183,7 +224,7 @@ class ExtrusionStyle extends StyleLayer {
   /// Creates an extrusion layer.
   const ExtrusionStyle({
     required super.id,
-    required super.sourceLayer,
+    super.sourceLayer,
     super.filter,
     super.minZoom,
     super.maxZoom,
@@ -214,6 +255,17 @@ class ExtrusionStyle extends StyleLayer {
   /// A feature property holding a CSS color (`#rrggbb` or a basic color name)
   /// that overrides [color] when present.
   final String? colorProperty;
+
+  @override
+  List<Object?> get _values => [
+    ...super._values,
+    color,
+    opacity,
+    heightProperty,
+    baseProperty,
+    defaultHeight,
+    colorProperty,
+  ];
 }
 
 /// Draws text labels for points or along lines.
@@ -221,7 +273,7 @@ class SymbolStyle extends StyleLayer {
   /// Creates a label layer.
   const SymbolStyle({
     required super.id,
-    required super.sourceLayer,
+    super.sourceLayer,
     super.filter,
     super.minZoom,
     super.maxZoom,
@@ -327,4 +379,31 @@ class SymbolStyle extends StyleLayer {
 
   /// Draws a small dot at the anchor with the text beside it, for places.
   final bool dot;
+
+  @override
+  List<Object?> get _values => [
+    ...super._values,
+    textProperties,
+    iconImage,
+    iconSize,
+    iconTextFit,
+    textOverIcon,
+    upright,
+    placement,
+    size,
+    color,
+    haloColor,
+    haloWidth,
+    fontWeight,
+    italic,
+    fontFamily,
+    fontFamilyFallback,
+    uppercase,
+    letterSpacing,
+    maxWidthEms,
+    sortProperty,
+    sortDescending,
+    padding,
+    dot,
+  ];
 }

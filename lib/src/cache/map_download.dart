@@ -427,6 +427,8 @@ class _Downloader implements MapDownload {
     int tileSize = 512,
     bool elevation = false,
   }) {
+    // Made in memory: nothing to download.
+    if (source.provider != null) return;
     _add(() async {
       final resolved = await _fetcher.resolve(source);
       final zooms = _region.tileZooms(

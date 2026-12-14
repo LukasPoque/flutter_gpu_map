@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'dart:ui' show Color;
 
+import 'equality.dart';
+
 import 'package:flutter/foundation.dart';
 
 double _interpolationFactor(double zoom, double z0, double z1, double base) {
@@ -75,6 +77,16 @@ class ZoomDouble {
   @override
   String toString() =>
       _stops == null ? 'ZoomDouble($_value)' : 'ZoomDouble.stops($_stops)';
+
+  @override
+  bool operator ==(Object other) =>
+      other is ZoomDouble &&
+      other._value == _value &&
+      other.base == base &&
+      deepEquals(other._stops, _stops);
+
+  @override
+  int get hashCode => Object.hash(_value, base, deepHash(_stops));
 }
 
 /// A color that may change with the map's zoom level.
@@ -114,4 +126,13 @@ class ZoomColor {
   @override
   String toString() =>
       _stops == null ? 'ZoomColor($_value)' : 'ZoomColor.stops($_stops)';
+
+  @override
+  bool operator ==(Object other) =>
+      other is ZoomColor &&
+      other._value == _value &&
+      deepEquals(other._stops, _stops);
+
+  @override
+  int get hashCode => Object.hash(_value, deepHash(_stops));
 }
