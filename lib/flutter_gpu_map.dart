@@ -45,4 +45,5 @@ export 'src/tiles/raster_sources.dart';
 export 'src/tiles3d/cutout.dart' show MapCutout, MapCutoutFloor;
 export 'src/tiles/tile_source.dart';
 export 'src/widgets/map_marker.dart';
+export 'src/widgets/map_sky.dart' show MapSky, MapSkyBuilder, MapSun;
 export 'src/widgets/gpu_map.dart';

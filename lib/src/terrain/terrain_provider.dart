@@ -290,8 +290,9 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
   }
 
   /// Chooses the tiles of this frame, starts their downloads and draws the
-  /// bare ground in [background].
-  void frame(MapViewport viewport, ui.Color background) {
+  /// bare ground in [background], fading into [haze] toward the horizon
+  /// when the map has a sky.
+  void frame(MapViewport viewport, ui.Color background, {ui.Color? haze}) {
     _frame++;
     if (_source == null && !_resolving && _clock >= _resolveRetryAt) {
       _resolveSource();
@@ -304,6 +305,11 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
     final draws = <(int, TileId)>{};
     final color = linearFromColor(background);
     final colorParameter = Vector4(color.x, color.y, color.z, 1);
+    final fog = haze == null ? null : linearFromColor(haze);
+    final fogColor = fog == null
+        ? Vector4(1, 1, 1, 0)
+        : Vector4(fog.x, fog.y, fog.z, 1);
+    final fogRange = Vector2(viewport.fadeDistance, viewport.horizonDistance);
     for (final covered in cover) {
       final grid = _ownGrid(covered.id);
       if (grid.minHeight < low) low = grid.minHeight;
@@ -338,7 +344,10 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
         ..scale = Vector3(size, 1, size);
       setGlobe(slot.material, viewport.globe);
       slot.node.frustumCulled = viewport.globe.isFlat;
-      slot.material.parameters.setVec4('color', colorParameter);
+      slot.material.parameters
+        ..setVec4('color', colorParameter)
+        ..setVec4('fog_color', fogColor)
+        ..setVec2('fog_range', fogRange);
     }
     _minHeight = low.isFinite ? math.min(low, 0) : 0;
     _maxHeight = high.isFinite ? math.max(high, 0) : 0;

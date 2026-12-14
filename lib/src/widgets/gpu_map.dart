@@ -6,7 +6,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_scene/scene.dart';
 import 'package:http/http.dart' as http;
-import 'package:vector_math/vector_math.dart' show Vector3, Vector4;
+import 'package:vector_math/vector_math.dart' show Vector2, Vector3, Vector4;
 
 import '../cache/map_cache.dart';
 import '../camera/map_camera.dart';
@@ -24,6 +24,7 @@ import '../terrain/terrain_provider.dart';
 import '../tiles3d/cutout.dart';
 import 'map_gestures.dart';
 import 'map_marker.dart';
+import 'map_sky.dart';
 
 /// An interactive map rendered with `flutter_scene`.
 ///
@@ -61,7 +62,8 @@ class GpuMap extends StatefulWidget {
     this.interactive = true,
     this.minZoom = 0,
     this.maxZoom = 22,
-    this.maxPitch = 60,
+    this.maxPitch,
+    this.sky = const MapSky(),
     this.backgroundColor,
     this.spaceColor = const Color(0xFF0B1220),
     this.showAttribution = true,
@@ -108,7 +110,16 @@ class GpuMap extends StatefulWidget {
   final double maxZoom;
 
   /// The steepest tilt the camera can reach, in degrees from straight down.
-  final double maxPitch;
+  ///
+  /// Left out, it is 80° on a map with a [sky] and 60° on one without:
+  /// from about 72° the horizon is in view, and without a sky there is
+  /// only the background color above it.
+  final double? maxPitch;
+
+  /// The sky above the horizon of a tilted map: by default one that goes
+  /// with the map, a day sky over a light map and a night sky over a dark
+  /// one. Null draws no sky. See [MapSky].
+  final MapSky? sky;
 
   /// The color behind the map content. Defaults to the background of the
   /// first layer that has one (the land color of a vector style).
@@ -194,6 +205,13 @@ class _GpuMapState extends State<GpuMap>
     ..renderOrder = -1000000
     ..visible = false;
   PreprocessedMaterial? _globeMaterial;
+
+  // The sky. The engine's gradient sky is the built-in one, and what a sky
+  // of the app's own gives way to while the map turns into a globe.
+  GradientSkySource? _gradientSky;
+  Skybox? _gradientBox;
+  Skybox? _customBox;
+  MapSkyBuilder? _customBuilder;
 
   // How much of a globe the map was when the background was last painted.
   double _paintedGlobe = 0;
@@ -283,6 +301,7 @@ class _GpuMapState extends State<GpuMap>
       previous.terrain = null;
       _controller.addListener(_onCameraChanged);
     }
+    if (oldWidget.sky != widget.sky) requestFrame();
     if (!identical(oldWidget.cache, widget.cache)) {
       // Everything that downloads starts over with the new client.
       while (_renderers.isNotEmpty) {
@@ -512,7 +531,8 @@ class _GpuMapState extends State<GpuMap>
       terrain: surface,
       projection: widget.projection,
     );
-    terrain?.frame(viewport, _background);
+    final haze = _updateSky(_scene!, viewport);
+    terrain?.frame(viewport, _background, haze: haze);
 
     // The body of the globe, in the color of the land.
     final globe = viewport.globe;
@@ -520,24 +540,44 @@ class _GpuMapState extends State<GpuMap>
     // A layer that is the ground itself (a model of the whole Earth) is
     // its own globe; coarse as such models are from afar, their surface
     // lies kilometers off the true one and must not be hidden by this body.
+    // Under a sky of the app's own it is also the ground out to the
+    // horizon of the flat map, where the tiles end and that sky would show
+    // its lower half.
+    final ownSky = globe.isFlat && (widget.sky?.isCustom ?? false);
     final hasBody =
-        !globe.isFlat &&
+        (!globe.isFlat || ownSky) &&
         globeMaterial != null &&
         !_renderers.any((renderer) => renderer.surface != null);
     _globeNode.visible = hasBody;
     if (globeMaterial != null && hasBody) {
       final land = _background;
       setGlobe(globeMaterial, globe);
-      globeMaterial.parameters.setVec4(
-        'color',
-        Vector4(_linear(land.r), _linear(land.g), _linear(land.b), 1),
-      );
+      final fog = haze ?? land;
+      globeMaterial.parameters
+        ..setVec4(
+          'color',
+          Vector4(_linear(land.r), _linear(land.g), _linear(land.b), 1),
+        )
+        ..setVec4(
+          'fog_color',
+          Vector4(
+            _linear(fog.r),
+            _linear(fog.g),
+            _linear(fog.b),
+            ownSky ? 1 : 0,
+          ),
+        )
+        ..setVec2(
+          'fog_range',
+          Vector2(viewport.fadeDistance, viewport.horizonDistance),
+        );
       // The grid's rows are north of the equator, the scene's of the
-      // camera's center. Two pixels under the map, so that the map is
-      // always in front of it.
+      // camera's center. Two pixels under the map (and under the lowest
+      // ground of a map with terrain), so that the map is always in front
+      // of it.
       _globeNode.position = Vector3(
         0,
-        -2 * viewport.unitsPerPixel,
+        (ownSky ? surface?.minHeight ?? 0 : 0) - 2 * viewport.unitsPerPixel,
         -globe.mercatorY,
       );
     }
@@ -552,12 +592,17 @@ class _GpuMapState extends State<GpuMap>
       target: Vector3(0, viewport.centerElevation, 0),
       up: Vector3(viewport.upX, viewport.upY, viewport.upZ),
       fovNear: viewport.distance * 0.02,
-      fovFar: viewport.farDistance * 1.5,
+      // Under a sky of the app's own the ground reaches nearly to the
+      // horizon, so that little of the sky's lower half is left to see.
+      fovFar: ownSky
+          ? math.max(viewport.farDistance * 1.5, viewport.distance * 80)
+          : viewport.farDistance * 1.5,
     );
     final frame = MapFrame(
       viewport: viewport,
       deltaSeconds: deltaSeconds,
       pixelRatio: _pixelRatio,
+      haze: haze,
     );
     for (final renderer in _renderers) {
       renderer.frame(frame);
@@ -568,6 +613,77 @@ class _GpuMapState extends State<GpuMap>
     } else if (++_idleFrames > 3) {
       setState(() => _active = false);
     }
+  }
+
+  /// Shows the sky of this frame. Returns the color the map fades into
+  /// toward the horizon, or null on a map without a sky.
+  Color? _updateSky(Scene scene, MapViewport viewport) {
+    final sky = widget.sky;
+    if (sky == null) {
+      scene.skybox = null;
+      return null;
+    }
+    final land = _background;
+    final globe = viewport.globe.mix;
+    final gradient = _gradientSky ??= GradientSkySource();
+    final gradientBox = _gradientBox ??= Skybox(gradient);
+    final builder = sky.builder;
+    if (builder != null) {
+      final haze = sky.hazeColor ?? land;
+      if (globe <= 0) {
+        if (!identical(_customBuilder, builder)) {
+          _customBuilder = builder;
+          _customBox = Skybox(builder(scene));
+        }
+        scene.skybox = _customBox;
+      } else {
+        // That sky belongs to the flat map; around the globe is space.
+        final colors = SkyColors(
+          MapSky(zenithColor: haze, horizonColor: haze),
+          land: haze,
+          space: widget.spaceColor,
+          globe: globe,
+        );
+        gradient
+          ..zenithColor = colors.zenith
+          ..horizonColor = colors.horizon
+          ..groundColor = colors.ground
+          ..sunColor = Vector3.zero();
+        scene.skybox = gradientBox;
+      }
+      return haze;
+    }
+    final colors = SkyColors(
+      sky,
+      land: land,
+      space: widget.spaceColor,
+      globe: globe,
+    );
+    gradient
+      ..zenithColor = colors.zenith
+      ..horizonColor = colors.horizon
+      ..groundColor = colors.ground;
+    final sun = sky.sun;
+    if (sun == null) {
+      gradient.sunColor = Vector3.zero();
+    } else {
+      final direction = sun.direction;
+      final strength = 1.6 * sun.intensity * colors.sunScale;
+      gradient
+        ..sunDirection = Vector3(direction.x, direction.y, direction.z)
+        ..sunColor = Vector3(
+          _linear(sun.color.r) * strength,
+          _linear(sun.color.g) * strength,
+          _linear(sun.color.b) * strength,
+        );
+    }
+    scene.skybox = gradientBox;
+    return SkyColors.toColor(
+      colors.haze(
+        height: viewport.eyeY - viewport.centerElevation,
+        reach: viewport.horizonDistance,
+      ),
+    );
   }
 
   Color get _background {
@@ -610,7 +726,7 @@ class _GpuMapState extends State<GpuMap>
             size,
             minZoom: widget.minZoom,
             maxZoom: widget.maxZoom,
-            maxPitch: widget.maxPitch,
+            maxPitch: widget.maxPitch ?? (widget.sky == null ? 60 : 80),
           );
         }
         return _GpuMapScope(

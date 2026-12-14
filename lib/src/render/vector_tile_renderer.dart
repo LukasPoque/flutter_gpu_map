@@ -411,7 +411,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       _release(slot);
       return true;
     });
-    final fog = _fogParameters(viewport);
+    final fog = _fogParameters(viewport, frame.haze);
     final right = Vector3(viewport.rightX, 0, viewport.rightZ);
     final up = Vector3(viewport.upX, viewport.upY, viewport.upZ);
     final view = Vector3(viewport.viewX, viewport.viewY, viewport.viewZ);
@@ -843,8 +843,13 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     return position;
   }
 
-  ({Vector4 color, Vector2 range}) _fogParameters(MapViewport viewport) {
-    final background = linearFromColor(_style.background);
+  ({Vector4 color, Vector2 range}) _fogParameters(
+    MapViewport viewport,
+    Color? haze,
+  ) {
+    // Toward the horizon the map fades into the haze of the sky, or
+    // without a sky into its own background.
+    final background = linearFromColor(haze ?? _style.background);
     return (
       color: Vector4(background.x, background.y, background.z, 1),
       range: Vector2(viewport.fadeDistance, viewport.horizonDistance),

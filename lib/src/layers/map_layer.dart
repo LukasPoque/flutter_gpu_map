@@ -68,6 +68,7 @@ class MapFrame {
     required this.viewport,
     required this.deltaSeconds,
     required this.pixelRatio,
+    this.haze,
   });
 
   /// The camera and widget size, with coordinate conversions.
@@ -78,6 +79,11 @@ class MapFrame {
 
   /// Physical pixels per logical pixel.
   final double pixelRatio;
+
+  /// The color the map fades into toward the horizon: the haze of the
+  /// map's sky (`GpuMap.sky`). Null on a map without a sky; a layer then
+  /// fades into its own background color, or fades out.
+  final Color? haze;
 }
 
 /// Draws one [MapLayer] by maintaining nodes under [node].

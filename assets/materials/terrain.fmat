@@ -16,12 +16,17 @@ material {
     { type: vec4, name: globe, default: [0, 6378137, 0, 0] },
     // Sine and cosine of the latitude of the camera's center.
     { type: vec2, name: globe_center, default: [0, 1] },
+    // Distance fade toward the horizon: color (linear rgb, a: strength) and
+    // start/end distance from the eye.
+    { type: vec4, name: fog_color, default: [1, 1, 1, 0] },
+    { type: vec2, name: fog_range, default: [1000000000, 2000000000] },
   ],
 
   varyings: [
     // x: positive where the globe faces the camera, y: how far east or west
     // of the camera's center the flat map is here, in half turns.
     { type: vec2, name: globe_side },
+    { type: float, name: fog },
   ],
 }
 
@@ -59,6 +64,12 @@ vertex {
         GlobeBend(vertex.world_position, vertex.camera_position, side);
     globe_side = side;
     vertex.world_normal = vec3(0.0, 1.0, 0.0);
+    float distance_to_camera =
+        length(vertex.world_position - vertex.camera_position);
+    fog = clamp(
+        (distance_to_camera - material_params.fog_range.x) /
+            max(material_params.fog_range.y - material_params.fog_range.x, 0.001),
+        0.0, 1.0) * material_params.fog_color.a;
   }
 }
 
@@ -72,7 +83,8 @@ fragment {
       discard;
     }
 
-    material.base_color = vec4(material_params.color.rgb, 1.0);
+    material.base_color = vec4(
+        mix(material_params.color.rgb, material_params.fog_color.rgb, fog), 1.0);
     PrepareMaterial(material);
   }
 }
