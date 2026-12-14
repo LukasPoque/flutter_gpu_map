@@ -1,0 +1,1212 @@
+# AGENTS.md
+
+The guide to this repository for people and coding agents who work on it:
+what the project is, how the package is used, how it is built inside, and
+how to develop it. The [README](README.md) is the short version for users of
+the package; this file is the long one.
+
+Contents:
+
+1. [The project](#1-the-project)
+2. [Quick reference](#2-quick-reference)
+3. [Repository layout](#3-repository-layout)
+4. [Using the package](#4-using-the-package)
+5. [How it works](#5-how-it-works)
+6. [Developing](#6-developing)
+7. [Recipes](#7-recipes)
+8. [Limitations and known rough edges](#8-limitations-and-known-rough-edges)
+
+## 1. The project
+
+`flutter_gpu_map` is a Flutter package: one widget, `GpuMap`, that draws an
+interactive map with the [flutter_scene](https://github.com/bdero/flutter_scene)
+3D engine on top of Flutter GPU. Everything on the map is real 3D geometry in
+one scene, which is why a flat street map, extruded buildings, terrain and
+streamed 3D models can share one camera and one depth buffer.
+
+What it draws:
+
+| | |
+| --- | --- |
+| Vector maps | OpenStreetMap vector tiles (OpenMapTiles and Shortbread schemas), styled in Dart or from MapLibre style JSON, with labels, icons, road shields and fill patterns |
+| 2.5D | Buildings extruded from the vector data |
+| Image maps | XYZ / TMS / TileJSON raster tiles: OSM, OpenTopoMap, CyclOSM, trail overlays, any server |
+| Terrain | Real ground heights from elevation tiles; every layer follows the ground |
+| Hillshade, contours | Shaded relief and contour lines with their heights, traced from elevation tiles |
+| 3D Tiles | OGC 3D Tiles 1.0 and 1.1, Cesium ion assets, Google's Photorealistic 3D Tiles, point clouds; a later tileset replaces the earlier ones where it stands |
+| Globe | Zoomed out, the same map on a sphere |
+| Cache, offline | A cache for everything the map downloads, and region downloads for offline use |
+| Custom layers | Your own flutter_scene nodes on the map |
+
+State: version 0.1.0, not published to pub.dev. macOS is the build that has
+been exercised most. The web build has been compiled and was run for the
+first version. Android, iOS, Linux and Windows carry the setup in the example
+but have not been run.
+
+## 2. Quick reference
+
+| | |
+| --- | --- |
+| Flutter | 3.47 or newer (developed on 3.50.1 stable, Dart 3.14) |
+| Engine | `flutter_scene` ^0.24.6 |
+| Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
+| Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
+| Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
+| Tests | `test/`, 315 tests, no GPU and no network needed |
+| Example app | `example/` |
+
+```sh
+flutter pub get                       # root
+flutter analyze                       # root, then again in example/
+flutter test                          # root; all tests
+flutter test test/globe_test.dart     # one file
+dart format lib test example/lib
+
+cd example
+flutter pub get
+flutter run -d macos                  # or -d chrome, or another device
+flutter run -d macos --dart-define='MAP_QUERY=demo=buildings&terrain=1&lat=47.42&lng=10.98&zoom=12&pitch=60'
+flutter run -d macos --dart-define-from-file=../.env   # with API keys
+flutter build web                     # checks that the web build compiles
+```
+
+Rules that matter most (details in [Developing](#6-developing)):
+
+* `flutter analyze` and `flutter test` are clean before a change is done.
+* A bug fix starts with a test that fails because of the bug.
+* API keys live in `.env` (ignored by git). Never commit, print or log them.
+* A visible change is looked at in the running example app; tests cannot
+  see pixels.
+* A change of the public API or of what the map looks like goes into
+  `CHANGELOG.md` under `Unreleased`, the README and this file.
+
+## 3. Repository layout
+
+```
+lib/flutter_gpu_map.dart      the public API: export list only
+lib/src/
+  widgets/                    GpuMap, MapGestures, MapMarker
+  camera/                     MapCamera, MapController, MapViewport, MapGlobe
+  geo/                        LatLng, LatLngBounds, TileId, WebMercator
+  layers/                     the layer descriptions (MapLayer subclasses) and
+                              the base classes MapLayerRenderer, MapLayerHost
+  render/                     renderers of vector, raster and contour layers,
+                              material loading, isolate worker, globe parameters
+  tiles/                      tile sources, fetcher, gunzip, ready-made raster sources
+  mvt/                        protobuf reader and Mapbox Vector Tile decoder
+  style/                      MapStyle, style layers, filters, zoom values,
+                              themes, ready-made styles, MapLibre style JSON, sprites
+  geometry/                   tile mesh builder, line mesher, earcut, terrain draping
+  labels/                     label atlas, placement, GPU label sets
+  terrain/                    elevation tiles, terrain provider and mesh,
+                              hillshade, contour tracing
+  tiles3d/                    3D Tiles: tile tree, implicit tiling, content
+                              decoders, Draco point clouds, selection,
+                              renderer, footprints and cutouts, ECEF math, ion
+  cache/                      MapCache, stores, region downloads
+assets/materials/             the .fmat materials (GLSL inside)
+hook/build.dart               build hook that compiles the materials
+flutter_scene_generated/      compiled shader bundles; written by the hook,
+                              ignored by git except its .gitignore
+test/                         unit and widget tests, test/fixtures/ real tiles
+example/                      the demo app (lib/main.dart) with all platform folders
+doc/images/                   images of the README
+README.md  CHANGELOG.md  LICENSE  AGENTS.md
+```
+
+Where things are, by task:
+
+| Task | Start in |
+| --- | --- |
+| Widget parameters, scene setup, frame loop, attribution | `lib/src/widgets/gpu_map.dart` |
+| Gestures | `lib/src/widgets/map_gestures.dart` |
+| Camera math, hit-testing, tile cover | `lib/src/camera/map_viewport.dart` |
+| Animations, `flyTo`, drag and zoom anchors | `lib/src/camera/map_controller.dart` |
+| Globe shape and bend | `lib/src/camera/map_globe.dart`, `GlobeBend` in the materials |
+| Vector tile → triangles | `lib/src/geometry/tile_builder.dart`, `line_mesher.dart` |
+| Vector tile lifecycle on the GPU | `lib/src/render/vector_tile_renderer.dart` |
+| Raster and hillshade tiles | `lib/src/render/raster_tile_renderer.dart`, `image_tile_layer.dart` |
+| Styles in Dart | `lib/src/style/style_layer.dart`, `map_styles.dart`, `map_theme.dart` |
+| MapLibre style JSON | `lib/src/style/style_json.dart` |
+| Labels | `lib/src/labels/` |
+| Terrain | `lib/src/terrain/terrain_provider.dart`, `geometry/terrain_drape.dart` |
+| Contour lines and their labels | `lib/src/terrain/contours.dart`, `render/contour_renderer.dart` |
+| 3D Tiles tree and placement | `lib/src/tiles3d/tileset.dart` |
+| 3D Tiles: what to load and draw | `lib/src/tiles3d/tile_selection.dart` |
+| 3D Tiles file formats | `lib/src/tiles3d/tile_content.dart`, `draco_points.dart` |
+| 3D Tiles drawing, Google sessions, credits | `lib/src/tiles3d/tiles3d_renderer.dart` |
+| Tileset replacing tilesets below | `lib/src/tiles3d/surface.dart`, `cutout.dart` |
+| Cache and offline | `lib/src/cache/` |
+
+## 4. Using the package
+
+### 4.1 Setup
+
+Requires Flutter 3.47 or newer.
+
+```yaml
+dependencies:
+  flutter_gpu_map:
+    path: ../flutter_gpu_map # or a git reference
+```
+
+flutter_scene renders through Flutter GPU, which is switched on once per
+native platform. The web needs nothing.
+
+| Platform | File | Add |
+| --- | --- | --- |
+| Android | `android/app/src/main/AndroidManifest.xml`, inside `<application>` | `<meta-data android:name="io.flutter.embedding.android.EnableFlutterGPU" android:value="true" />` |
+| iOS | `ios/Runner/Info.plist` | `<key>FLTEnableFlutterGPU</key><true/>` |
+| macOS | `macos/Runner/Info.plist` | `<key>FLTEnableFlutterGPU</key><true/>` |
+| Linux | `linux/runner/my_application.cc`, after `fl_dart_project_new()` | `fl_dart_project_set_enable_flutter_gpu(project, TRUE);` |
+| Windows | `windows/runner/main.cpp`, after the `DartProject` is created | `project.set_enable_flutter_gpu(true);` |
+| Web | | nothing |
+
+Map data comes from the network: the `android.permission.INTERNET`
+permission on Android, the `com.apple.security.network.client` entitlement
+on macOS.
+
+The shaders are compiled by a build hook when the app is built; there is
+nothing to configure.
+
+Where Flutter GPU is not available, `GpuMap` does not throw. It shows its
+background color, its `children` and a short note, and the controller and
+gestures keep working. That is the case in `flutter test`, so screens that
+contain a map can be widget-tested as usual, and it is what shows when a
+platform flag from the table is missing.
+
+### 4.2 The widget
+
+```dart
+import 'package:flutter_gpu_map/flutter_gpu_map.dart';
+
+const GpuMap(
+  initialCamera: MapCamera(center: LatLng(52.52, 13.405), zoom: 14),
+)
+```
+
+That is a complete map: OpenStreetMap data from
+[OpenFreeMap](https://openfreemap.org) (no key), labels, 3D buildings when
+tilted, gestures, the attribution line, and a globe when zoomed out.
+
+| Parameter | Default | |
+| --- | --- | --- |
+| `initialCamera` | the controller's camera | Where the map looks at first. Later changes are ignored. |
+| `controller` | own | A `MapController` to move the map from code. |
+| `layers` | `[VectorTileLayer()]` | What to draw, bottom layer first. |
+| `terrain` | null | A `MapTerrain`: real ground heights. |
+| `cache` | null | A `MapCache` for every download of the map. |
+| `projection` | `MapProjection.globe` | `mercator` keeps the map flat at every zoom. |
+| `interactive` | true | Gestures on or off. |
+| `minZoom`, `maxZoom` | 0, 22 | Limits of the camera zoom. |
+| `maxPitch` | 60 | Steepest tilt in degrees. There is no sky, so go above 60 only with terrain or 3D Tiles as ground. |
+| `backgroundColor` | from the first layer | Color behind the map. |
+| `spaceColor` | `0xFF0B1220` | Color around the globe. |
+| `showAttribution` | true | The credit line in the bottom right corner. |
+| `onTap`, `onLongPress` | | Report the place (`LatLng?`, null above the horizon). |
+| `onCameraChanged` | | Called on every camera move. |
+| `children` | `[]` | Widgets over the map, in a `Stack`: `MapMarker`s, buttons. |
+
+`GpuMap.controllerOf(context)` gives the controller to any widget below the
+map: zoom buttons, a compass, a scale bar.
+
+### 4.3 Camera and controller
+
+`MapCamera` is a center, a zoom level, a bearing (degrees clockwise from
+north) and a pitch (degrees of tilt).
+
+```dart
+final controller = MapController();
+
+GpuMap(controller: controller)
+
+controller.flyTo(center: const LatLng(48.8566, 2.3522), zoom: 13);
+controller.animateTo(bearing: 0, pitch: 0);
+controller.fitBounds(
+  const LatLngBounds(
+    southwest: LatLng(47.3, 5.9),
+    northeast: LatLng(55.1, 15.0),
+  ),
+);
+controller.zoomBy(1);
+
+controller.camera;                        // the current camera
+controller.screenToLatLng(const Offset(100, 200));
+controller.latLngToScreen(const LatLng(52.52, 13.405));
+controller.visibleBounds;
+```
+
+The controller is a `ChangeNotifier`.
+
+Gestures:
+
+| Gesture | Effect |
+| --- | --- |
+| Drag | Pan, with a fling |
+| Pinch, mouse wheel, trackpad pinch | Zoom around the pointer |
+| Two-finger twist | Rotate |
+| Two-finger vertical drag | Tilt |
+| Right-button drag, or Ctrl + drag | Rotate and tilt |
+| Double tap | Zoom in |
+
+### 4.4 Globe
+
+Below zoom 5 the map is a sphere in space, from zoom 6.5 up it is the flat
+map, and in between it changes smoothly from one into the other. It is the
+same map on another shape: vector and image maps, labels, markers, gestures
+(the place you grab stays under the pointer), `screenToLatLng`, tile choice,
+caching and Google's 3D Tiles all follow it.
+
+```dart
+const GpuMap(
+  projection: MapProjection.mercator, // flat at every zoom
+  spaceColor: Color(0xFF0B1220),
+)
+```
+
+For custom layers: scene positions stay those of the flat map, and
+`MapViewport.globe` (a `MapGlobe`) says how they are bent.
+`viewport.transformAt` and `latLngToScreen` take it into account. A material
+that draws on the ground has to bend its vertices itself, like the package's
+own do; `setGlobe(material, globe)` sets the parameters.
+
+### 4.5 Vector maps and styles
+
+```dart
+GpuMap(
+  layers: [VectorTileLayer(style: MapStyles.openFreeMap(theme: MapTheme.dark))],
+)
+
+MapStyles.openFreeMap(buildings3d: false, language: 'en')
+MapStyles.openFreeMap(
+  theme: MapTheme.light.copyWith(water: const Color(0xFF7FC8F8)),
+)
+```
+
+| Style | Tiles |
+| --- | --- |
+| `MapStyles.openFreeMap()` | OpenFreeMap's public server (OpenMapTiles schema, with building heights). The default. |
+| `MapStyles.osm()` | The OpenStreetMap Foundation's `vector.openstreetmap.org` (Shortbread schema). Mind its [usage policy](https://operations.osmfoundation.org/policies/vector/). |
+| `MapStyles.openMapTiles(source: ...)` | Any OpenMapTiles-schema server: MapTiler, self-hosted Planetiler, ... |
+| `MapStyles.shortbread(source: ...)` | Any Shortbread-schema server: VersaTiles, Geofabrik, ... |
+| `MapStyles.cycling()` | Cycle ways in blue, ways open to bicycles dashed, car roads in quiet greys. |
+
+A source is a TileJSON URL or a URL template:
+
+```dart
+const VectorTileSource.tileJson(
+  'https://tiles.example.com/planet.json',
+  headers: {'Authorization': 'Bearer ...'},
+)
+
+const VectorTileSource.xyz(
+  'https://tiles.example.com/{z}/{x}/{y}.mvt',
+  maxZoom: 14,
+  attribution: '© OpenStreetMap contributors',
+)
+```
+
+A `MapStyle` is a list of `FillStyle`, `LineStyle`, `ExtrusionStyle` and
+`SymbolStyle` layers over the source layers of a tile schema:
+
+```dart
+const MapStyle(
+  source: VectorTileSource.tileJson('https://tiles.openfreemap.org/planet'),
+  background: Color(0xFFF8F4F0),
+  sprite: 'https://tiles.openfreemap.org/sprites/ofm_f384/ofm',
+  layers: [
+    FillStyle(
+      id: 'water',
+      sourceLayer: 'water',
+      color: ZoomColor(Color(0xFFAAD3DF)),
+    ),
+    FillStyle(id: 'wetland', sourceLayer: 'landcover', pattern: 'wetland_bg_11'),
+    LineStyle(
+      id: 'roads',
+      sourceLayer: 'transportation',
+      filter: Filter.isIn('class', ['motorway', 'trunk', 'primary']),
+      color: ZoomColor(Color(0xFFFFFFFF)),
+      width: ZoomDouble.stops([(8, 1), (16, 10)], base: 1.4),
+    ),
+    ExtrusionStyle(
+      id: 'buildings',
+      sourceLayer: 'building',
+      minZoom: 14,
+      color: ZoomColor(Color(0xFFD9D0C9)),
+      heightProperty: 'render_height',
+      baseProperty: 'render_min_height',
+    ),
+    SymbolStyle(
+      id: 'poi',
+      sourceLayer: 'poi',
+      textProperties: ['name'],
+      iconImage: '{class}_11', // the feature's class picks the icon
+    ),
+    SymbolStyle(
+      id: 'shields',
+      sourceLayer: 'transportation_name',
+      textProperties: ['ref'],
+      iconImage: 'road_{ref_length}',
+      iconTextFit: true,              // the icon wraps the text
+      placement: SymbolPlacement.line,
+      upright: true,                  // along the road, facing the reader
+    ),
+  ],
+)
+```
+
+`sprite` names a sprite sheet in the MapLibre format (`sprite.json` and
+`sprite.png`, with `@2x` variants) for icons and fill patterns.
+
+**MapLibre style JSON.** `MapStyleJson` reads MapLibre / Mapbox GL style
+documents: OpenFreeMap's Liberty, Bright and Positron, MapTiler's styles,
+styles from the [Maputnik](https://maputnik.github.io) editor.
+
+```dart
+final style = await MapStyleJson.load(
+  'https://tiles.openfreemap.org/styles/liberty',
+  language: 'en',
+  onWarning: debugPrint,
+);
+
+// Keep the style object; layers compare styles by identity.
+GpuMap(layers: [VectorTileLayer(style: style)])
+```
+
+`MapStyleJson.parse` converts a document that is already in memory. Read:
+
+* the background and the `fill`, `line`, `fill-extrusion` and `symbol`
+  (text) layers of one vector source, with zoom ranges and visibility;
+* filters in the old syntax and as expressions (`==`, `!=`, comparisons,
+  `in`, `has`, `!`, `all`, `any`, `none`, `match`, `geometry-type`);
+* colors, widths, opacities, gaps, dashes, caps and joins, text size, color,
+  halo, font weight and style, as constants, zoom functions, or
+  `interpolate` / `step` expressions over the zoom;
+* values that depend on the feature through `match`, `case` or a categorical
+  property function: the layer is drawn once per case;
+* building heights and colors read from feature properties;
+* the style's sprite sheet: icons, road shields, one-way arrows, patterns.
+
+Not read, and reported to `onWarning`: `raster`, `hillshade`, `circle` and
+`heatmap` layers, a second vector source, and expressions that compute with
+feature properties. Text is drawn with Flutter's fonts, not with the style's
+glyphs.
+
+### 4.6 Image maps
+
+`RasterTileLayer` draws a map from image tiles. The pictures lie on the
+ground, so the map still rotates and tilts.
+
+```dart
+const GpuMap(layers: [RasterTileLayer(source: RasterSources.openTopoMap)])
+```
+
+| Source | Map |
+| --- | --- |
+| `RasterSources.osm` | The standard OpenStreetMap map. The default. |
+| `RasterSources.openTopoMap` | OpenTopoMap: contour lines, hill shading, hiking paths. |
+| `RasterSources.cyclOsm` | CyclOSM: cycle ways, routes, bike parking. |
+| `RasterSources.cyclOsmLite` | Only the cycling infrastructure, transparent, for on top of another map. |
+| `RasterSources.osmHumanitarian` | The Humanitarian OpenStreetMap Team style. |
+| `RasterSources.waymarkedTrails(TrailKind.hiking)` | Signposted routes, transparent: `hiking`, `cycling`, `mtb`, `riding`, `skating`, `slopes`. |
+| `RasterSources.thunderforest(apiKey: ...)` | OpenCycleMap, Outdoors, Transport and more. Needs a key. |
+| `RasterTileSource.xyz('https://.../{z}/{x}/{y}.png')` | Any XYZ or TMS server; also `RasterTileSource.tileJson`. |
+
+Layers draw in list order, bottom first. An overlay goes after the map it
+belongs on, and vector buildings can stand on an image map:
+
+```dart
+GpuMap(
+  layers: [
+    const VectorTileLayer(),
+    RasterTileLayer(
+      source: RasterSources.waymarkedTrails(TrailKind.hiking),
+      opacity: 0.8,
+    ),
+  ],
+)
+```
+
+The ready-made sources are free community servers with usage policies: light
+use only, and a `User-Agent` that names the app. The package sends
+`flutter_gpu_map` unless another is set, which an app should do before it
+ships:
+
+```dart
+RasterSources.osm.copyWith(headers: {'User-Agent': 'com.example.myapp'})
+```
+
+URL templates understand `{z}`, `{x}`, `{y}`, `{-y}` (TMS rows), `{s}`
+(`subdomains`) and `{r}` (`@2x` on dense screens). `tileSize` is 256 for
+classic tiles and 512 for tiles cut on the vector grid.
+
+Text in image tiles is part of the picture: it turns with the map and is
+sharp only at whole zoom levels.
+
+### 4.7 Terrain, hillshade and contour lines
+
+```dart
+const GpuMap(
+  terrain: MapTerrain(),
+  maxPitch: 75,
+  initialCamera: MapCamera(
+    center: LatLng(47.4211, 10.9853), // Zugspitze
+    zoom: 12.3,
+    pitch: 62,
+  ),
+  layers: [VectorTileLayer(), HillshadeLayer(), ContourLayer()],
+)
+```
+
+**Terrain.** `MapTerrain()` uses the Mapzen terrain tiles hosted by AWS (the
+whole world, no key). Other elevation data goes in as an `ElevationSource`,
+in Terrarium or Mapbox Terrain-RGB encoding:
+
+```dart
+MapTerrain(
+  source: const ElevationSource.xyz(
+    'https://tiles.example.com/dem/{z}/{x}/{y}.png?key=...',
+    encoding: ElevationEncoding.mapbox,
+    maxZoom: 12,
+  ),
+  exaggeration: 1.5,
+)
+```
+
+`exaggeration` draws the terrain taller than life. `minElevation` (0 by
+default) keeps the sea flat where the data also holds the sea floor.
+
+With terrain, vector and image layers, buildings, labels and markers follow
+the ground, the camera turns around the ground it looks at,
+`screenToLatLng` and the gestures hit the terrain, `MapMarker` and
+`MapViewport.transformAt` measure altitude from the ground, and labels
+behind a mountain are hidden. A custom layer asks for heights through
+`host.terrain?.elevationAt(latLng)`.
+
+**Hillshade.** `HillshadeLayer` shades the relief: slopes that face the
+light get lighter, the others darker. `shadowColor`, `highlightColor` (their
+alpha is the strength), `lightDirection` and `exaggeration` tune it.
+
+**Contour lines.** `ContourLayer` draws lines of equal height, traced from
+the elevation data and sharp at any zoom. `interval` is the height between
+two lines in meters; left out, it follows the zoom, from 500 m on a map of a
+mountain range to 20 m on a hiking map. Every `majorEvery`-th line is drawn
+in `majorColor` and `majorWidth`. The layer hides below `minZoom` (9).
+
+The major lines carry their height in meters above sea level, written along
+the line the way a printed map has it: the numbers follow the line, keep to
+its straighter stretches, interrupt it under them and make room for each
+other. `labels: false` turns them off; `labelSize` (11), `labelColor` and
+`labelHaloColor` (best close to the color of the map) style them. Without
+major lines (`majorEvery: 0`) every line is labeled.
+
+Hillshade and contours work with or without terrain. Together they turn the
+vector map into a topographic one.
+
+### 4.8 3D Tiles
+
+`Tiles3DLayer` streams an [OGC 3D Tiles](https://www.ogc.org/standards/3dtiles/)
+tileset: photogrammetry, city models, BIM, point clouds, anything exported
+to `tileset.json`. Put it on top of a vector map, or use it alone.
+
+```dart
+GpuMap(
+  controller: controller,
+  layers: [
+    const VectorTileLayer(),
+    Tiles3DLayer(
+      url: 'https://example.com/city/tileset.json',
+      moveCameraOnLoad: true,
+    ),
+  ],
+)
+```
+
+| Parameter | |
+| --- | --- |
+| `maximumScreenSpaceError` | Trades detail for speed. |
+| `heightOffset` | Lifts or lowers a tileset that does not sit on the map's ground (the flat map is at ellipsoid height 0). |
+| `headers`, `httpClient` | API keys; a client of your own. |
+| `pointSize` | Size of the points of a point cloud. |
+| `attribution` | A credit line for the tileset. |
+| `onLoaded` | Reports where the tileset is (`Tileset3DInfo`). |
+| `moveCameraOnLoad` | Flies the camera to the tileset. |
+| `maxLoadedTiles` | How many tiles are kept in memory. |
+| `isGround` | The tileset is the ground of the map (see Google below). |
+| `replaceBelow` | Default true: the 3D Tiles layers before this one give way where this one has models. |
+| `footprint`, `footprintInset` | The outline used for replacing, or meters to draw the automatic one in. |
+| `origin`, `originHeight`, `heading`, `scale` | Place for a tileset in its own coordinates. |
+
+Keys and session tokens in the tileset's address are passed on to every
+tile request and never printed in error messages.
+
+What is read of 3D Tiles 1.0 and 1.1:
+
+| | |
+| --- | --- |
+| Tile trees | explicit, nested tilesets, and implicit quadtrees and octrees with `.subtree` files |
+| Content | `.b3dm`, `.i3dm` (instanced models), `.pnts` (point clouds, also Draco-compressed as Cesium ion writes them), `.cmpt`, `.glb`, `.gltf`; several contents per tile |
+| glTF | Draco and meshopt compression, KTX2 / Basis textures, WebP, quantized meshes, unlit materials, `CESIUM_RTC`, models placed in Earth coordinates (kept exact to the millimeter) |
+| Bounding volumes | box, region, sphere; viewer request volumes |
+| Refinement | `ADD` and `REPLACE`, by screen space error |
+
+**Cesium ion.** An asset of an ion account, or one from the asset depot:
+
+```dart
+const Tiles3DLayer.ion(assetId: 96188, accessToken: '...')
+```
+
+**Google's Photorealistic 3D Tiles.** Needs a Google Maps Platform key with
+the [Map Tiles API](https://developers.google.com/maps/documentation/tile/3d-tiles)
+enabled:
+
+```dart
+GpuMap(
+  maxPitch: 75,
+  layers: const [Tiles3DLayer.google(apiKey: '...')],
+)
+```
+
+It is the ground of the map (`isGround`): the camera stands on the model and
+turns around the point of it in the middle of the view, and gestures and
+`screenToLatLng` work on its surface. The credit line names Google and the
+data providers in view, as Google's terms ask. Sessions that run out after
+some hours are renewed. Show it without a vector or raster map underneath:
+those layers do not lie on the model.
+
+**A later tileset replaces the earlier ones.** Layers are ordered. Where a
+3D Tiles layer has models, the 3D Tiles layers before it give way: a survey
+of one house replaces that house in the model of the city or of the world
+under it.
+
+```dart
+GpuMap(
+  layers: const [
+    Tiles3DLayer.google(apiKey: '...'),
+    // A drone capture of a building, uploaded to Cesium ion.
+    Tiles3DLayer.ion(assetId: 123456, accessToken: '...'),
+  ],
+)
+```
+
+The lower layers are not cut open but pressed down: inside the outline of
+the upper tileset, whatever of them would stick out of its models is lowered
+to just under them. An older, taller version of a building disappears, a pit
+that the survey dug shows as a pit, and there is no hole to look into where
+the two do not meet at the same height. What already lies lower stays as it
+is and shows through holes in the survey. The outline and the heights are
+read from the upper tileset's coarsest tiles as soon as they are loaded.
+Point clouds and instanced models never press anything down.
+
+**Models without a place on the globe.** A tileset in its own coordinates
+(x east, y north, z up):
+
+```dart
+const Tiles3DLayer(
+  url: 'https://example.com/model/tileset.json',
+  origin: LatLng(40.0425, -75.6125),
+  scale: 10,
+)
+```
+
+### 4.9 Cache and offline use
+
+A `MapCache` keeps everything the map downloads: vector, raster and
+elevation tiles, styles, sprites and 3D Tiles.
+
+```dart
+final cache = await MapCache.open(); // in the app's support folder
+
+GpuMap(
+  cache: cache,
+  terrain: const MapTerrain(),
+  layers: const [VectorTileLayer()],
+)
+```
+
+`cache.client` is an `http.Client` for everything else that should be
+cached: `MapStyleJson.load(url, httpClient: cache.client)`, a single layer's
+`httpClient`, requests of the app.
+
+| | |
+| --- | --- |
+| `policy` | `cacheFirst` (default: the store first, the network for what is missing or too old), `networkFirst` (the store only when the network fails), `cacheOnly` (offline: never the network). Can change at any time. |
+| `maxAge` | How old an entry may be before the network is asked again. An old entry is still used when the network does not answer. Unchanged data is confirmed with an `ETag`. |
+| `honorServerExpiry` | Keep to the `Cache-Control` of the servers: `max-age` and `no-store`. |
+| `shouldCache` | Leave services out, for example by host. |
+| `keyOf` | The name an answer is stored under. By default the address without keys, tokens and sessions: tiles are found again after a token was renewed, and no secret is written to disk. |
+| `stats` | Counts of hits, downloads, downloaded bytes and failures. |
+
+**Offline regions.** `download` fetches everything the given layers need
+for an area and keeps it until the region is removed:
+
+```dart
+final download = cache.download(
+  'innsbruck',
+  MapRegion(
+    bounds: LatLngBounds(
+      southwest: LatLng(47.23, 11.33),
+      northeast: LatLng(47.30, 11.46),
+    ),
+    minZoom: 10,
+    maxZoom: 16,
+  ),
+  layers: const [VectorTileLayer(), Tiles3DLayer(url: '...')],
+  terrain: const MapTerrain(),
+  detail: 1, // 3D Tiles: how fine, as their error in meters
+);
+download.progress.listen((p) => print('${p.done} of ${p.total}'));
+final result = await download.done; // or download.cancel()
+
+cache.policy = MapCachePolicy.cacheOnly; // the map now works offline
+await cache.regions();                   // names and sizes
+await cache.removeRegion('innsbruck');
+```
+
+Tiles are counted in the zoom levels of the camera and fetched in the levels
+each source has. For vector layers the sprites come along; `sources` and
+`urls` add tile sets and single files. A download stops adding requests at
+`limit` (100 000 by default).
+
+**Stores.** `MapCache.open()` keeps files in the app's support folder (via
+`path_provider`). `MapCache(store: FileCacheStore(path))` puts them
+elsewhere, `MemoryCacheStore` keeps them in memory. Implement
+`MapCacheStore` (read, write, regions) for a database, an archive shipped
+with the app, or the browser's storage.
+
+Check the terms of the services that are cached. Many tile servers, the
+OpenStreetMap Foundation's among them, do not allow bulk downloads. Google
+does not allow keeping its 3D Tiles beyond what their headers say: leave it
+out with `shouldCache`, or set `honorServerExpiry`.
+
+### 4.10 Markers and custom layers
+
+```dart
+const GpuMap(
+  children: [
+    MapMarker(
+      position: LatLng(52.5163, 13.3777),
+      alignment: Alignment.bottomCenter,
+      child: Icon(Icons.location_on, color: Colors.red, size: 40),
+    ),
+  ],
+)
+```
+
+A custom layer is a `MapLayer` that creates a `MapLayerRenderer`. The
+renderer owns a flutter_scene `Node` and gets a callback before every frame.
+This one puts a glTF model on the map (the app adds `flutter_scene` to its
+own dependencies for `Node`):
+
+```dart
+class ModelLayer extends MapLayer {
+  const ModelLayer(this.position, this.model);
+
+  final LatLng position;
+  final Node model; // for example from Node.fromGlbBytes
+
+  @override
+  MapLayerRenderer createRenderer() => _ModelRenderer(this);
+}
+
+class _ModelRenderer extends MapLayerRenderer<ModelLayer> {
+  _ModelRenderer(super.layer) {
+    node.add(layer.model);
+  }
+
+  @override
+  void frame(MapFrame frame) {
+    // The scene's origin follows the camera, so place the model every frame.
+    node.localTransform = frame.viewport.transformAt(layer.position);
+  }
+}
+```
+
+What a renderer can use:
+
+| | |
+| --- | --- |
+| `host.scene`, `host.controller` | The scene and the camera controller. |
+| `host.terrain` | Ground heights, or null without terrain. |
+| `host.httpClient` | The client of the map's cache; use it for downloads, do not close it. |
+| `host.requestFrame()` | Ask for another frame. The map stops drawing when nothing changes. |
+| `host.layerMetadataChanged()` | Tell the map that `attribution` or `background` changed. |
+| `order`, `groundRenderOrder`, `overlayRenderOrder` | The layer's place in the list, and the `Node.renderOrder` for content on the ground and for content over everything. |
+| `attribution`, `background` | Credit line and background color the layer asks for. |
+| `surface` | A `MapGroundSurface`, when the layer is the ground. |
+| `cutouts`, `honorsCutouts`, `host.cutoutsAbove`, `host.hasCuttableBelow` | Areas a layer claims, and whether a layer gives way inside the areas of later layers. |
+
+### 4.11 Attribution
+
+OpenStreetMap data must be credited. `GpuMap` shows the attribution of its
+layers in the bottom right corner. With `showAttribution: false` the app has
+to show it elsewhere.
+
+## 5. How it works
+
+### 5.1 Coordinates
+
+* **Geographic:** `LatLng` in degrees.
+* **Web Mercator:** meters, `WebMercator.project`. Tiles are `TileId(z, x, y)`.
+* **Scene space:** what is drawn. Mercator meters relative to the camera's
+  center point, `+x` east, `+y` up, `+z` north. The center is always at the
+  origin (a floating origin), which keeps coordinates small enough for
+  32-bit floats at any zoom. Because the origin moves with the camera, every
+  renderer sets the position of its nodes again in `frame`.
+* **Mercator stretch:** one scene unit is one Mercator meter, which is
+  `1 / cos(latitude)` real meters. Heights and models built in real meters
+  are scaled accordingly (`MapViewport.transformAt` does it).
+* **ECEF:** 3D Tiles are in Earth-centered coordinates. `tiles3d/ecef.dart`
+  (`Wgs84`, `Mat4d`) does that math in 64-bit, and only the last step goes
+  to 32-bit floats relative to the scene origin.
+
+### 5.2 Frame loop
+
+`_GpuMapState` in `gpu_map.dart` owns the flutter_scene `Scene`, the camera
+and one `MapLayerRenderer` per layer, matched to the widget's `layers` list
+the way Flutter matches elements to widgets (`canUpdate`, `updateLayer`,
+`didUpdateLayer`). Each frame it builds a `MapViewport` from the controller's
+camera and the widget size, calls `frame(MapFrame)` on every renderer, and
+draws the scene. The map draws only while something changes: camera moves,
+animations, or a renderer that called `host.requestFrame()`.
+
+`MapViewport` is immutable and holds the geometry of one camera pose:
+eye position, conversions between screen, map and scene, the list of tiles
+in view (`coverTiles`), visible bounds, far plane. With terrain or a ground
+layer it works on the real surface (`ViewportTerrain`, `MapGroundSurface`),
+with the globe on the sphere.
+
+`MapController` holds the camera, runs animations (`flyTo`, `animateTo`,
+flings) and implements the anchored gestures: the point under the pointer
+stays there while dragging and zooming.
+
+### 5.3 Draw order
+
+flutter_scene sorts opaque draws by `Node.renderOrder` first. Ground content
+uses `groundRenderOrder` (`order * 10`, with nine values above it for a
+layer's own sub-layers), so layers paint in list order without fighting over
+depth. Labels and other overlays use `overlayRenderOrder`
+(`100000 + order * 10`).
+
+### 5.4 Vector tiles
+
+1. `TileFetcher` resolves the source (TileJSON or template) and downloads
+   tiles; `gunzip` unpacks them (dart:io, the browser's
+   `DecompressionStream` on the web).
+2. `mvt/` decodes the protobuf into layers and features.
+3. `buildTileMesh` (`geometry/tile_builder.dart`) applies the style and
+   builds, per tile: one mesh for all fills and lines (`FlatMeshData`), one
+   for buildings (`ExtrusionMeshData`) and a list of `LabelCandidate`s.
+   Polygons go through `earcut`, lines through `LineMesher`. This runs off
+   the UI thread: `compute` (an isolate) on native platforms, time slices on
+   the web (`render/mesh_worker.dart`).
+4. `VectorTileRenderer` keeps one scene node per visible tile, up to 8
+   downloads and 3 builds at a time, and a bounded cache of meshes. While a
+   tile loads, its parent or children stand in, clipped to the tile's
+   rectangle (the `clip` material parameter).
+
+Meshes are built for an integer "style zoom". Line widths between two zoom
+levels, the rise of buildings and the label billboards are computed in the
+vertex shader (`zoom_t`, `units_per_pixel`), so zooming between levels needs
+no new geometry.
+
+Every tile on screen has its own material instance, because parameters such
+as the clip rectangle differ per tile. `FmatTemplate` loads a compiled
+material once and creates instances without waiting.
+
+### 5.5 Labels
+
+Labels are laid out by Flutter's text engine. `LabelAtlas` paints the labels
+of one tile into one picture and cuts sprites from it; `LabelSet` uploads it
+and holds one quad per label (one quad per letter for text that bends along
+a line) and each label's fade state; `LabelPlacer` chooses which labels show
+so that none overlap, the most important first. `label.fmat` draws them as
+screen-aligned or line-aligned quads. Contour labels reuse the same three
+classes.
+
+### 5.6 Image tiles, hillshade, contours
+
+`ImageTileLayer` is the base of `RasterTileLayer` and `HillshadeLayer`;
+`RasterTileRenderer` draws both with `raster.fmat`. A raster tile is a
+decoded image on a quad (a 16×16 grid, so it can bend with the globe and
+drape on terrain). A hillshade tile is an image computed from an elevation
+tile (`terrain/hillshade.dart`).
+
+`ContourRenderer` downloads elevation tiles, traces the lines
+(`traceContours` in `terrain/contours.dart`), builds a line mesh for
+`flat.fmat` and label candidates (`placeContourLabels`).
+
+### 5.7 Terrain
+
+`TerrainProvider` downloads elevation tiles and decodes them (Terrarium or
+Mapbox encoding) into `ElevationTile`s. Every tile the camera needs owns a
+`TerrainGrid` sampled from them; `terrain.fmat` draws the bare ground. A
+layer tile inside a terrain tile gets the matching part of that grid, and
+`TerrainDraper` (`geometry/terrain_drape.dart`) splits the flat meshes along
+the grid and lifts them, so what layers put on the ground lies exactly on
+it. The provider is also the map's `MapGroundSurface`: camera, hit-testing
+and label hiding use it.
+
+### 5.8 Globe
+
+`MapGlobe` (`camera/map_globe.dart`) describes the shape for one camera:
+`mix` is 0 on the flat map (zoom ≥ 6.5) and 1 on the full globe (zoom ≤ 5).
+The scene stays in flat-map coordinates. Positions are bent onto a sphere
+that touches the flat map at the camera's center, with a radius that keeps
+the scale at the center unchanged. The same bend exists twice and must stay
+in step:
+
+* in Dart: `MapGlobe.bend`, `onSphere`, `hit`, `isHidden`, used by the
+  viewport for hit-testing, tile cover, bounds and the far plane;
+* in GLSL: `GlobeBend` in `flat.fmat`, `raster.fmat`, `label.fmat`,
+  `terrain.fmat` and `tiles3d.fmat`, fed by `setGlobe(material, globe)`.
+
+The fragment shaders discard the far side of the globe and the repeats of
+the world. Low-zoom tiles are subdivided so that their straight edges follow
+the sphere (`globeTileCells`: 32 cells per side up to zoom 2, 16 at 3–4, 8
+at 5–6). `globe.fmat` draws an opaque body just under the map, which hides
+what is behind the globe; it is left out when a ground layer (Google's
+tiles) is the body. Frustum culling is off for bent nodes, because their
+bounds are those of the flat map.
+
+### 5.9 3D Tiles
+
+* `tileset.dart`: the tile tree (`Tile3D`), bounding volumes
+  (`BoxVolume`, `RegionVolume`, `SphereVolume`, with `distanceTo` in ECEF),
+  transforms, and how a tile is put on the map.
+* `implicit_tiling.dart`: implicit quadtrees and octrees, `.subtree` files.
+* `tile_content.dart`: `decodeTile` reads `.b3dm`, `.i3dm`, `.pnts`, `.cmpt`
+  and glTF into `TileContents` (models, instanced models, point clouds).
+  `prepareGlb` rewrites a glb for the importer: it lifts a far root-node
+  translation out of the file (`TileModel.gltfOffset`) so that 32-bit floats
+  do not lose it, applies `CESIUM_RTC`, and reads the `copyright`.
+* `draco_points.dart`: a Dart decoder for Draco point clouds (k-d tree
+  encoding). Draco *meshes* are decoded by flutter_scene's importer.
+* `tile_selection.dart`: `TileSelection` walks the tree for one view and
+  chooses the tiles to draw and to download, by screen space error, with
+  stand-ins while finer tiles load and requests sorted coarse to fine.
+* `tiles3d_renderer.dart`: `Tiles3DRenderer` runs the selection, downloads,
+  builds nodes, evicts, handles Google sessions and credits, and is the
+  ground surface when `isGround`.
+* `surface.dart`, `cutout.dart`: footprints and floors for replacing layers.
+
+**Placing a round-Earth model on a flat map.** A tile up to 2.5 km in
+radius is placed as a rigid model: rotated to the local east-north-up frame
+and scaled, with separate scales to the east and to the north, because Web
+Mercator stretches the ellipsoid slightly differently in the two
+directions (without it, tiles of a survey stand up to 0.7 % apart). A larger
+tile is re-projected vertex by vertex (`isProjected`, `projectLocal`) and
+baked into a new mesh; when the bake mirrors the mesh, its triangle indices
+are reversed, because the engine decides facing by the determinant of the
+transform. Unlit materials of projected tiles are swapped for `tiles3d.fmat`,
+which can bend with the globe.
+
+**Selection on a flat map.** Large tiles are culled by distance in ECEF, not
+by their flat-map bounds, which are meaningless for a tile the size of a
+continent. `TileSelection.probe` finds the height of the ground straight
+under the middle of the view, so the camera finds the ground also when it
+starts inside a mountain.
+
+**Replacing layers below.** The outline of a tileset is the ground its
+coarsest tiles cover: their triangles are rasterized into an occupancy grid
+(256 cells across), which becomes rings with holes (`footprintOutlines`) and
+a grid of floor heights (`FloorGrid`). A layer below that honors cutouts
+runs its meshes through `pressMesh`: vertices inside the outline that stand
+above the floor are lowered to just under it. `cutMesh`, which removes
+triangles inside an outline (classified by their centroid), is used when a
+cutout has no floor.
+
+### 5.10 Cache
+
+`MapCache.client` is a caching `http.Client`; every fetcher in the package
+takes a client, so caching needs no special code path. The key of an entry
+is the URL without volatile parameters (`key`, `token`, `session`, ...).
+`MapCacheStore` is the storage interface; entries can belong to named
+regions, which protects them from eviction. `cache.download` works out the
+URLs a list of layers needs for a `MapRegion` (tile pyramids per source,
+sprites, elevation, a walk of 3D tilesets down to `detail`) and fetches them
+through a client that tags the region. On the web the built-in file store is
+a stub; the default is memory.
+
+### 5.11 Materials
+
+A `.fmat` file (`assets/materials/`) is a material description with GLSL
+vertex and fragment blocks. `hook/build.dart` calls flutter_scene's
+`buildMaterials`, which compiles them for the engine of the app that is
+being built and writes the bundles to `flutter_scene_generated/`. A shader
+bundle is only valid for the engine that built it, so nothing there is
+committed or published.
+
+| Material | Draws |
+| --- | --- |
+| `flat.fmat` | Fills and lines of a vector tile, contour lines |
+| `extrusion.fmat` | Buildings |
+| `label.fmat` | Labels and icons |
+| `raster.fmat` | Image tiles, hillshade |
+| `terrain.fmat` | The bare ground of a map with terrain |
+| `points.fmat` | Point clouds (one quad per point) |
+| `tiles3d.fmat` | Unlit textured 3D Tiles that bend with the globe (sRGB to linear in the shader) |
+| `globe.fmat` | The opaque body of the globe |
+
+Each file starts with a comment that lists its vertex streams. The builders
+in `geometry/` and the materials share that layout; change both together.
+
+## 6. Developing
+
+### 6.1 Setup
+
+Install Flutter 3.47 or newer (stable works), then:
+
+```sh
+flutter pub get
+cd example && flutter pub get
+```
+
+No code generation. The first `flutter run` or `flutter build` compiles the
+materials through the build hook.
+
+### 6.2 Checks
+
+```sh
+flutter analyze            # root
+cd example && flutter analyze
+flutter test               # root
+cd example && flutter build web
+```
+
+All four are clean on `main`. Lints are `flutter_lints`. Format with
+`dart format`.
+
+### 6.3 Tests
+
+Tests are in `test/`, one file per area. They test the logic that does not
+need a GPU: camera and viewport math, globe math, tile building from real
+tiles (`test/fixtures/`), style JSON, sprites, raster sources, terrain
+grids, hillshade, contours and their labels, 3D Tiles (tree, implicit
+tiling, formats, selection, placement, footprints, pressing), Draco point
+clouds (with an encoder in the test), the cache and downloads (with fake
+HTTP clients), and the widget's fallback without Flutter GPU.
+
+Practice:
+
+* **Bug fix:** write the test that reproduces the bug first, see it fail,
+  then fix.
+* **New logic:** put it where it can be tested without a GPU (a pure
+  function or class in `geometry/`, `terrain/`, `tiles3d/`, `camera/`), and
+  keep the renderer thin.
+* **Network:** tests never use the network. Pass a fake `http.Client`.
+* After a change, list the edge cases it has and cover them.
+
+What tests cannot see: shaders, draw order, anything on screen. See 6.5.
+
+### 6.4 The example app
+
+`example/lib/main.dart` is one screen with buttons for 2D, 2.5D and 3D
+Tiles (the camera stays on the place), base maps, trail overlays, terrain,
+hillshade, contours, dark theme, sample tilesets, and cache and offline
+actions. Start parameters set the view. On the web they come from the URL;
+elsewhere pass the same string as `--dart-define=MAP_QUERY=...`.
+
+| Parameter | Values |
+| --- | --- |
+| `demo` | `flat`, `buildings`, `tiles3d` |
+| `lat`, `lng`, `zoom`, `pitch`, `bearing` | The camera |
+| `base` | `vector`, `cyclingVector`, `osm`, `topo`, `cycle`, `humanitarian` |
+| `trails` | `hiking`, `cycling`, `mtb`, `riding`, `skating`, `slopes` |
+| `theme` | `dark` |
+| `terrain`, `hillshade`, `contours` | `1` |
+| `style` | URL of a MapLibre style document |
+| `tiles` | `google`, `city`, `dragon`, `trees`, `quadtree`, `octree`, `contents` |
+| `overlay` | A second sample tileset on top, same names |
+| `asset` | A Cesium ion asset id, put on top |
+| `replace` | `0`: tilesets on top do not replace what is under them |
+| `flat` | `1`: no globe |
+| `download` | `1`: save the first view for offline use |
+| `offline` | `1`: start with saved data only |
+
+```sh
+cd example
+flutter run -d macos --dart-define='MAP_QUERY=demo=flat&hillshade=1&contours=1&lat=47.42&lng=10.98&zoom=13.5'
+flutter run -d macos --dart-define-from-file=../.env \
+  --dart-define='MAP_QUERY=demo=tiles3d&tiles=google&lat=52.5163&lng=13.3777&zoom=16.5&pitch=60'
+```
+
+### 6.5 Looking at a change
+
+Anything that changes pixels has to be looked at in the running example:
+
+1. Start the example with a `MAP_QUERY` that shows the change.
+2. Wait for the data to load (seconds; Google's tiles up to ten).
+3. Look at the window, or take a screenshot of it.
+4. Read the log: the package reports failed requests with
+   `debugPrint('flutter_gpu_map: ...')`.
+
+Views worth checking after a change to shared code (viewport, materials,
+tile cover): flat city at zoom 14, tilted city at zoom 16, globe at zoom 2
+and in the transition (zoom 5–6.5), terrain with contours in the mountains,
+Google's tiles at street level and at zoom 3, a tileset on top of another.
+
+### 6.6 API keys
+
+Google's Photorealistic 3D Tiles need a Google Maps Platform key with the
+Map Tiles API; Cesium ion assets need an ion access token. Both are optional
+and only used by the example.
+
+```
+# .env in the repository root; ignored by git
+GOOGLE_MAPS_API_KEY=...
+CESIUM_ION_TOKEN=...
+```
+
+Pass the file with `--dart-define-from-file=../.env`. Rules:
+
+* Never commit a key, and never put one in a test, a comment or a document.
+* Never print a key. The package drops the query of every URL it puts in
+  an error or a log line (`TileRequestException`, `_shown` in
+  `tiles3d_renderer.dart`); do the same in new code, and remove `key`,
+  `session` and `access_token` values when copying logs.
+* The cache never stores keys (see `MapCache.defaultKey`). Keep it so.
+
+### 6.7 Working on materials
+
+* Edit the `.fmat` file and run the example. Compile errors show in the
+  output of `flutter run` / `flutter build`, not in `flutter test`.
+* A vertex stage may rewrite `vertex.world_position`; that is how lines get
+  their width, labels face the screen and the globe bends.
+* `depth_test` is a setting of the translucent pass only. An opaque material
+  with it is rejected at build time.
+* Opaque draws are sorted by `Node.renderOrder`, translucent ones are drawn
+  after all opaque ones. A translucent mesh cannot be put under an opaque
+  one.
+* The engine flips triangle winding when a node's transform has a negative
+  determinant. A mesh baked through a mirroring transform needs its indices
+  reversed.
+* Colors in vertex streams are linear RGB (`render/color_space.dart`).
+* A new ground material needs the `globe` and `globe_center` parameters and
+  the `GlobeBend` block, or it will not follow the globe. Copy them from
+  `raster.fmat` and call `setGlobe` every frame.
+* A new parameter has to be declared in the `parameters` list of the
+  material and set through the material instance; each tile has its own
+  instance.
+
+### 6.8 Code conventions
+
+* The public API is what `lib/flutter_gpu_map.dart` exports. Export a new
+  public type there, with `show` when the file also holds internals.
+* Every public class and member has a `///` comment that says what it is
+  for, in plain words. Comments in code explain why, not what.
+* Layer descriptions (`MapLayer` subclasses) are immutable and `const`
+  where possible, like widgets. State lives in the renderer.
+* Platform differences go through conditional imports with `_io`, `_web`
+  and `_stub` files (`tiles/gunzip*.dart`, `cache/file_cache_store*.dart`).
+  The package must compile for the web: no `dart:io` outside `_io` files.
+* Heavy work (meshing, decoding) stays off the UI thread or is sliced.
+* Errors from the network are reported once with `debugPrint`, retried with
+  a delay, and never crash the map.
+* A breaking change is marked `**Breaking:**` in `CHANGELOG.md` with the way
+  back to the old behavior.
+
+### 6.9 Documentation
+
+| File | For | Style |
+| --- | --- | --- |
+| `README.md` | Users of the package | Short. Written in Simplified Technical English (ASD-STE100): short sentences, active voice, simple tenses, one instruction per sentence, one word for one meaning. Images in `doc/images/`. |
+| `AGENTS.md` | Contributors | Complete. Sections 4 and 8 describe the package as it is; keep them in step with the code. |
+| `CHANGELOG.md` | Users | One entry per change under `Unreleased`. |
+| `example/README.md` | Users of the example | Buttons, start parameters, keys. |
+
+README images are screenshots of the example app without the title bar,
+720 × 540 pixels (4:3), JPEG. Take a new one when the look of a feature
+changes. Use public data only: no private captures or assets.
+
+### 6.10 Git
+
+* Branch from `main` for a feature (`feature/<name>`); merge when the checks
+  pass.
+* One commit per feature or fix. The subject is a sentence in the
+  imperative that says what the commit does to the package, for example
+  `Show the map as a globe when zoomed out`. Documentation changes that
+  belong to several commits go in their own commit.
+* Do not commit `.env`, `flutter_scene_generated/` contents or `build/`.
+
+## 7. Recipes
+
+**Add a ready-made raster source.** Add a constant or a factory to
+`RasterSources` (`lib/src/tiles/raster_sources.dart`) with URL template,
+`maxZoom`, `tileSize` and attribution. Add a case to
+`test/raster_tiles_test.dart`. Mention the server's usage policy in the doc
+comment.
+
+**Add a style property.** Add the field to the style layer class
+(`style/style_layer.dart`), use it in `geometry/tile_builder.dart` (and in
+the material, when it is evaluated per frame), read it in
+`style/style_json.dart` when MapLibre has the same property, and test both
+(`tile_builder_test.dart`, `style_json_test.dart`).
+
+**Add a layer type.** Create the description in `lib/src/layers/` (extends
+`MapLayer`, immutable) and its renderer in `lib/src/render/` (extends
+`MapLayerRenderer`). In the renderer: create nodes under `node`, set their
+positions in `frame`, use `host.httpClient` for downloads, call
+`host.requestFrame()` when new content arrives, return `attribution`, and
+release everything in `dispose`. Set `Node.renderOrder` from
+`groundRenderOrder` or `overlayRenderOrder`. For offline regions, teach
+`cache/map_download.dart` which URLs the layer needs. Export the layer.
+
+**Add a 3D Tiles content type or glTF extension.** Decode in
+`tiles3d/tile_content.dart` (`decodeTile` dispatches on the magic bytes)
+into `TileContents`. When the importer of flutter_scene does not know an
+extension, rewrite the glb in `prepareGlb`. Test with a file built in the
+test (`test/tiles3d_formats_test.dart` has helpers that build tile files).
+
+**Change the globe.** Change `MapGlobe` and `GlobeBend` in all five
+materials together, then run `test/globe_test.dart` and look at zoom 2,
+zoom 5.8 and a tilted view at zoom 4, with a vector map, an image map and
+Google's tiles.
+
+**Add a cache store.** Implement `MapCacheStore`
+(`cache/map_cache_store.dart`); `MemoryCacheStore` in the same file is the
+shortest complete example, and the store tests in
+`test/map_cache_test.dart` show what a store has to do.
+
+## 8. Limitations and known rough edges
+
+* **Platforms:** Android, iOS, Linux and Windows are untested. Only macOS
+  and the web have been run.
+* **No sky.** Above the horizon the background color shows, which is why the
+  default `maxPitch` is 60°.
+* **Labels:** laid out by Flutter's text engine with the fonts of the
+  platform; a style's glyphs are not used. Labels along streets lie level
+  rather than on the slope of terrain.
+* **Style JSON** is read in part: no raster, circle or heatmap layers, one
+  vector source, no arithmetic on feature properties.
+* **Terrain:** off by default. 3D Tiles are placed by ellipsoid height and
+  do not follow it. Where layers of very different tile sizes meet, hairline
+  gaps can show the background color. Terrain, hillshade and contours each
+  keep their own copy of the elevation tiles.
+* **3D Tiles:** no metadata (properties of features cannot be read or
+  styled). Of Draco-compressed point clouds the k-d tree encoding is read
+  (what tilers write), not the sequential encoding. Every point is a square
+  of four vertices, so clouds of many millions of points in view take much
+  memory. A model that refers to other files (external `.gltf` buffers) is
+  not followed by region downloads.
+* **Replacing layers** works from above only, on a grid (a 256th of the
+  tileset's width) read from its coarsest tiles: the layers below are
+  lowered in steps of about a quarter of a meter along the outline, and by
+  up to 3 m more than needed where coarse and fine tiles differ. Their
+  shading is not redone. Vector buildings and terrain are left as they are.
+* **Google's 3D Tiles** are the ground only for the camera: vector and
+  raster layers, labels and terrain do not lie on them. Far from the equator
+  and zoomed far out, the model shows the stretch of the map projection
+  until the globe takes over. Session renewal has not been observed in a
+  long run.
+* **Globe:** the caps beyond 85° north and south, where the tiles of the
+  flat map end, are filled with the background color. Buildings, terrain
+  relief, point clouds and lit 3D models are not bent; none of them shows at
+  the zooms where the map is round. Some labels at the limb of the globe
+  reach over space. No atmosphere or stars, only `spaceColor`.
+* **Cache:** files on every platform but the web, where the built-in cache
+  is in memory and gone with the page. A region download reads the layers
+  the package knows; for custom layers pass their URLs.
+* **Not verified by hand:** scroll-wheel zoom and live drag on the globe
+  (the math is unit-tested), the web build at runtime since the first
+  version.
