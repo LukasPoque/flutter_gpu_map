@@ -25,6 +25,7 @@ class TileBuildJob {
     required this.tile,
     required this.styleZoom,
     required this.style,
+    this.buildFlat = true,
     this.buildExtrusions = true,
     this.buildLabels = true,
     this.terrain,
@@ -45,6 +46,10 @@ class TileBuildJob {
 
   /// The style to apply.
   final MapStyle style;
+
+  /// Whether to build the flat layers: [FillStyle], [LineStyle] and
+  /// [CircleStyle].
+  final bool buildFlat;
 
   /// Whether to build [ExtrusionStyle] layers.
   final bool buildExtrusions;
@@ -214,11 +219,11 @@ class _TileBuilder {
     if (source == null) return;
     switch (layer) {
       case FillStyle():
-        _buildFill(layer, source);
+        if (job.buildFlat) _buildFill(layer, source);
       case LineStyle():
-        _buildLine(layer, source);
+        if (job.buildFlat) _buildLine(layer, source);
       case CircleStyle():
-        _buildCircle(layer, source);
+        if (job.buildFlat) _buildCircle(layer, source);
       case ExtrusionStyle():
         if (job.buildExtrusions) _buildExtrusion(layer, source);
       case SymbolStyle():

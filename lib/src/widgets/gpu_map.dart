@@ -695,7 +695,9 @@ class _GpuMapState extends State<GpuMap>
     }
     if (_scene == null) {
       for (final layer in widget.layers) {
-        if (layer is VectorTileLayer) return layer.effectiveStyle.background;
+        if (layer is VectorTileLayer && !layer.labelsOnly) {
+          return layer.effectiveStyle.background;
+        }
       }
     }
     return const Color(0xFFF2EFE9);

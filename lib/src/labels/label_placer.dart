@@ -148,8 +148,9 @@ class LabelPlacer {
     if (depth <= 0 || depth > viewport.fadeDistance) return null;
     final screen = viewport.sceneToScreen(x, y, z);
     if (screen == null) return null;
-    // Behind a mountain.
-    if (viewport.isHiddenByTerrain(x, y, z)) return null;
+    // Behind a mountain or a building of the ground: asked last, of the
+    // labels that are in view at all, because it is the costly question.
+    bool hidden() => viewport.isHiddenByTerrain(x, y, z);
 
     final angle = s.angle;
     if (angle == null) {
@@ -161,6 +162,7 @@ class LabelPlacer {
       final right = screen.dx + (s.width - s.anchorX) * k + pad;
       final bottom = screen.dy + (s.height - s.anchorY) * k + pad;
       if (right < 0 || bottom < 0 || left > width || top > height) return null;
+      if (hidden()) return null;
       return _Item(tile.labels, index, s, [left, top, right, bottom], screen);
     }
 
@@ -181,6 +183,7 @@ class LabelPlacer {
         math.min(a.dy, b.dy) > height) {
       return null;
     }
+    if (hidden()) return null;
     // Cover the slanted text with a row of squares.
     final k = length / s.width;
     final side = math.max((s.height + 2 * s.padding) * k, 6.0);

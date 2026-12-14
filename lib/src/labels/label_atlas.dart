@@ -39,7 +39,9 @@ class LabelSprite {
   final double x, z;
 
   /// The height of the anchor in scene units: the ground under the label.
-  final double y;
+  /// Changed through `LabelSet.setHeights` where the ground is only known
+  /// while the map is drawn.
+  double y;
 
   /// Placement priority; lower ranks win.
   final double rank;

@@ -86,6 +86,33 @@ void main() {
     );
   });
 
+  test('a layer of labels builds no fills, lines or buildings', () {
+    final mesh = buildTileMesh(
+      TileBuildJob(
+        bytes: fixture('openmaptiles_14_8802_5373.pbf'),
+        tile: tile,
+        styleZoom: 14,
+        style: MapStyles.openFreeMap(),
+        buildFlat: false,
+        buildExtrusions: false,
+      ),
+    );
+    expectValidMesh(mesh);
+    expect(mesh.flat.isEmpty, isTrue);
+    expect(mesh.extrusion.isEmpty, isTrue);
+    // The same labels as the whole map has.
+    final whole = buildTileMesh(
+      TileBuildJob(
+        bytes: fixture('openmaptiles_14_8802_5373.pbf'),
+        tile: tile,
+        styleZoom: 14,
+        style: MapStyles.openFreeMap(),
+      ),
+    );
+    expect(mesh.labels.length, whole.labels.length);
+    expect(mesh.labels, isNotEmpty);
+  });
+
   test('builds meshes from a Shortbread tile', () {
     final watch = Stopwatch()..start();
     final mesh = buildTileMesh(

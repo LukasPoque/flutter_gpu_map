@@ -51,6 +51,13 @@ abstract interface class ViewportTerrain {
   double sceneHeightAt(double mercatorX, double mercatorY);
 }
 
+/// A ground whose heights change while the map is drawn, as the surface of
+/// a 3D model does while it streams in.
+abstract interface class ChangingGround {
+  /// Another number whenever heights of the ground may have changed.
+  int get groundChange;
+}
+
 /// A ground the camera of a map can stand on: terrain, or a 3D model of the
 /// world.
 abstract interface class MapGroundSurface implements ViewportTerrain {

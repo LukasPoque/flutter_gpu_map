@@ -47,8 +47,26 @@ String _describe(Object error) => switch (error) {
 
 /// The ground a [Tiles3DLayer] with `isGround` gives the map: the heights of
 /// the tiles in view.
-class _TilesSurface implements MapGroundSurface {
+class _TilesSurface implements MapGroundSurface, ChangingGround {
   _TilesSurface(this._renderer);
+
+  @override
+  int groundChange = 0;
+
+  // The tiles the heights were last read from.
+  int _tiles = 0;
+
+  /// Notes the tiles the ground is made of in this frame.
+  void made(List<Tile3D> tiles) {
+    var signature = tiles.length;
+    for (final tile in tiles) {
+      signature = 0x3fffffff & (signature + identityHashCode(tile));
+    }
+    if (signature != _tiles) {
+      _tiles = signature;
+      groundChange++;
+    }
+  }
 
   final Tiles3DRenderer _renderer;
 
@@ -977,6 +995,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
         for (final tile in _selection.ground)
           if (_heights.containsKey(tile)) tile,
       ];
+      _surface.made(_ground);
       var low = 0.0, high = 0.0;
       for (final tile in _ground) {
         final heights = _heights[tile]!;

@@ -164,7 +164,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   String? get attribution => _source?.attribution ?? _style.source.attribution;
 
   @override
-  Color? get background => _style.background;
+  Color? get background => layer.labelsOnly ? null : _style.background;
 
   /// The number of tiles drawn in the last frame.
   @visibleForTesting
@@ -230,7 +230,8 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       _fetcher.close();
       _fetcher = TileFetcher(client: layer.httpClient ?? host.httpClient);
     }
-    if (oldLayer.showLabels != layer.showLabels) {
+    if (oldLayer.showLabels != layer.showLabels ||
+        oldLayer.labelsOnly != layer.labelsOnly) {
       // Tiles are meshed with or without label candidates; build them again.
       _inspectStyle();
       _generation++;
@@ -412,6 +413,14 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       return true;
     });
     final fog = _fogParameters(viewport, frame.haze);
+    // Whether the ground is the surface of another layer (a 3D model of
+    // the world) rather than the map's own terrain.
+    final onModel =
+        layer.labelsOnly && terrain == null && viewport.terrain != null;
+    final groundChange = switch (viewport.terrain) {
+      final ChangingGround ground => ground.groundChange,
+      _ => null,
+    };
     final right = Vector3(viewport.rightX, 0, viewport.rightZ);
     final up = Vector3(viewport.upX, viewport.upY, viewport.upZ);
     final view = Vector3(viewport.viewX, viewport.viewY, viewport.viewZ);
@@ -483,6 +492,31 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         _placedSetsVersion++;
       }
       if (labels != null) {
+        // On a ground that is another layer's 3D model, the labels of a
+        // layer of labels stand on its surface. That surface changes while
+        // the model streams in, so ask again now and then.
+        if (!onModel ||
+            (groundChange != null && labels.heightsOf == groundChange)) {
+          // Nothing to ask.
+        } else if (_clock - labels.heightsSetAt <= 0.4) {
+          // Asked a moment ago; the ground has changed since: come back.
+          if (groundChange != null) animating = true;
+        } else {
+          labels
+            ..heightsSetAt = _clock
+            ..heightsOf = groundChange;
+          final moved = labels.setHeights(
+            (sprite) =>
+                viewport.sceneHeightAt(
+                  origin.x + sprite.x,
+                  origin.z + sprite.z,
+                ) -
+                origin.y,
+            // A label keeps its place over small changes of the model.
+            tolerance: viewport.unitsPerPixel,
+          );
+          if (moved) _placedSetsVersion++;
+        }
         placed.add(PlacedTile(labels, origin.x, origin.z));
         // Text along bending roads is laid along them again for this zoom.
         labels.layout(viewport.unitsPerPixel, viewport.rightX, viewport.rightZ);
@@ -641,6 +675,8 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
           tile: id,
           styleZoom: styleZoom,
           style: _style,
+          buildFlat: !layer.labelsOnly,
+          buildExtrusions: !layer.labelsOnly,
           buildLabels: _hasLabels,
           terrain: terrain,
           sprites: _sprites?.images,

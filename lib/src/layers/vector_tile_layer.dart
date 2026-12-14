@@ -27,6 +27,7 @@ class VectorTileLayer extends MapLayer {
     this.style,
     this.httpClient,
     this.showLabels = true,
+    this.labelsOnly = false,
     this.maxCachedTiles = 256,
   });
 
@@ -44,6 +45,24 @@ class VectorTileLayer extends MapLayer {
 
   /// Whether to draw the style's text labels (place and street names).
   final bool showLabels;
+
+  /// Draws nothing but the labels and icons of the style: the names for a
+  /// map whose ground is a picture or a 3D model, such as image tiles or
+  /// Google's Photorealistic 3D Tiles.
+  ///
+  /// ```dart
+  /// GpuMap(
+  ///   layers: const [
+  ///     Tiles3DLayer.google(apiKey: '...'),
+  ///     VectorTileLayer(labelsOnly: true),
+  ///   ],
+  /// )
+  /// ```
+  ///
+  /// Over a 3D Tiles layer that is the ground of the map
+  /// (`Tiles3DLayer.isGround`) the labels stand on the surface of its
+  /// models, and those behind a building or a hill are hidden.
+  final bool labelsOnly;
 
   /// How many downloaded tiles to keep in memory.
   final int maxCachedTiles;

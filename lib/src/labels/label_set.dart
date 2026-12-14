@@ -301,6 +301,37 @@ class LabelSet {
     return true;
   }
 
+  /// Puts every label at the height [heightOf] gives for it, in scene units
+  /// like `LabelSprite.y`: for a ground that is only known while the map is
+  /// drawn, such as the surface of a streamed 3D model. Returns whether any
+  /// label moved by more than [tolerance].
+  bool setHeights(
+    double Function(LabelSprite sprite) heightOf, {
+    double tolerance = 0.01,
+  }) {
+    var moved = false;
+    for (var i = 0; i < sprites.length; i++) {
+      final sprite = sprites[i];
+      final height = heightOf(sprite);
+      if ((height - sprite.y).abs() <= tolerance) continue;
+      sprite.y = height;
+      moved = true;
+      // Every corner of every quad of the label.
+      for (var p = _firstQuad[i] * 12 + 1; p < _firstQuad[i + 1] * 12; p += 3) {
+        _positions[p] = height;
+      }
+    }
+    if (moved) geometry.updatePositions(_positions);
+    return moved;
+  }
+
+  /// When [setHeights] last ran, on the clock of whoever calls it, and the
+  /// state of the ground it read then (`ChangingGround.groundChange`).
+  double heightsSetAt = double.negativeInfinity;
+
+  /// See [heightsSetAt].
+  int? heightsOf;
+
   /// Moves every label's opacity toward its [shown] state. Returns whether
   /// any label is still fading.
   bool advance(double deltaSeconds) {
