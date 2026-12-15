@@ -62,7 +62,7 @@ carry the setup in the example but have not been run.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 498 tests, no GPU and no network needed |
+| Tests | `test/`, 508 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -1247,6 +1247,26 @@ the grid and lifts them, so what layers put on the ground lies exactly on
 it. The provider is also the map's `MapGroundSurface`: camera, hit-testing
 and label hiding use it.
 
+An elevation tile holds heights at the centers of its pixels, so the ground
+of the half pixel along its edge lies between its own last height and the
+first one of the tile beside it. `ElevationTile.sample` reads both when it
+is given the neighbors; `elevationNeighbors` lists the ones a map tile
+needs. Two grids that each stopped at their own last pixel would stand
+apart by what the ground gains over one pixel, ten meters and more on a
+steep slope. So the grids on both sides of such an edge get the same
+heights there (`_sampleBesideOthers`):
+
+* while the elevation tile across the edge is on its way, a grid stays
+  provisional, and layers wait for it as they do for the tile's own data;
+* a grid that is made beside a final one takes the edge of that one. A
+  final grid is never replaced, because layers have built on it;
+* at the rim of the view, where no tile is drawn across the edge, a grid
+  ends at its own last pixel. No elevation tile is downloaded only for an
+  edge.
+
+The contour renderer does the same for the heights it traces its lines on,
+and traces a tile again when elevation it had to do without arrives.
+
 ### 5.8 Globe
 
 `MapGlobe` (`camera/map_globe.dart`) describes the shape for one camera:
@@ -1829,8 +1849,12 @@ shortest complete example, and the store tests in
   up to a factor of 1.4 between two zoom levels.
 * **Terrain:** off by default. 3D Tiles are placed by ellipsoid height and
   do not follow it. Where layers of very different tile sizes meet, hairline
-  gaps can show the background color. Terrain, hillshade and contours each
-  keep their own copy of the elevation tiles.
+  gaps can show the background color, and so where tiles of two zoom levels
+  meet in a tilted view: their ground comes from elevation tiles of
+  different detail. A hillshade tile is shaded from its own elevation tile
+  alone: its outermost pixels measure the slope toward the inside only.
+  Terrain, hillshade and contours each keep their own copy of the elevation
+  tiles.
 * **3D Tiles features:** properties can be read (batch tables,
   `EXT_structural_metadata` property tables), not styled: a single feature
   cannot be colored or hidden. Not read: the batch table hierarchy, feature

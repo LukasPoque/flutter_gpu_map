@@ -1,5 +1,15 @@
 ## Unreleased
 
+* The ground of a map with terrain, and contour lines, no longer break
+  along the edges of the elevation tiles. The ground of the half pixel
+  along such an edge lies between the last height of one elevation tile and
+  the first of the next, and is now read from both. Before, each side
+  stopped at its own last height: on a steep slope the ground of two
+  neighboring tiles stood ten meters and more apart, which showed as a band
+  in the color of the land across a tilted map, and contour lines did not
+  meet there.
+* Hillshade tiles no longer have a faint frame: the outermost pixels of a
+  tile were shaded as if the slope there were half as steep.
 * `MapSky.hazeStart` and `MapSky.hazeEnd`: how far from the camera the map
   starts to fade into the haze of the sky and where it ends, as multiples
   of the distance from the camera to the middle of the view. The defaults,
