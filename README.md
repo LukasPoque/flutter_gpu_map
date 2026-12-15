@@ -392,7 +392,8 @@ cache.policy = MapCachePolicy.cacheOnly;
 ## Attribution and terms of use
 
 - You must show the attribution for OpenStreetMap data. The widget shows the
-  attribution of its layers in the bottom right corner.
+  attribution of its layers in the bottom right corner. A long attribution
+  continues on a second line.
 - If you set `showAttribution: false`, show the attribution in a different
   location.
 - Obey the terms of each data service. Many tile servers do not permit bulk

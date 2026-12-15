@@ -24,6 +24,7 @@ import '../layers/vector_tile_layer.dart';
 import '../terrain/map_terrain.dart';
 import '../terrain/terrain_provider.dart';
 import '../tiles3d/cutout.dart';
+import 'map_attribution.dart';
 import 'map_gestures.dart';
 import 'map_marker.dart';
 import 'map_sky.dart';
@@ -849,11 +850,7 @@ class _GpuMapState extends State<GpuMap>
                 ),
                 ...widget.children,
                 if (widget.showAttribution && attributions.isNotEmpty)
-                  Positioned(
-                    right: 0,
-                    bottom: 0,
-                    child: _Attribution(attributions.join(' · ')),
-                  ),
+                  MapAttribution(attributions.join(' · ')),
               ],
             ),
           ),
@@ -905,39 +902,6 @@ class _Unavailable extends StatelessWidget {
             color: Color(0x99000000),
             decoration: TextDecoration.none,
             fontWeight: FontWeight.normal,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _Attribution extends StatelessWidget {
-  const _Attribution(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return IgnorePointer(
-      child: DecoratedBox(
-        decoration: const BoxDecoration(
-          color: Color(0xB3FFFFFF),
-          borderRadius: BorderRadius.only(topLeft: Radius.circular(4)),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-          child: Text(
-            text,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontSize: 10,
-              height: 1.2,
-              color: Color(0xDD000000),
-              decoration: TextDecoration.none,
-              fontWeight: FontWeight.normal,
-            ),
           ),
         ),
       ),

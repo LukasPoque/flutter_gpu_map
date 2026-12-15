@@ -62,7 +62,7 @@ carry the setup in the example but have not been run.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 508 tests, no GPU and no network needed |
+| Tests | `test/`, 512 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -793,8 +793,9 @@ What a renderer can use:
 ### 4.11 Attribution
 
 OpenStreetMap data must be credited. `GpuMap` shows the attribution of its
-layers in the bottom right corner. With `showAttribution: false` the app has
-to show it elsewhere.
+layers in the bottom right corner; credits that are wider than the map go on
+in a further line (`widgets/map_attribution.dart`). With
+`showAttribution: false` the app has to show it elsewhere.
 
 ### 4.12 Sky
 

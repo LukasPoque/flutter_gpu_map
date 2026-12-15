@@ -1,5 +1,9 @@
 ## Unreleased
 
+* The credit line of the map no longer loses its beginning: credits that
+  are wider than the map go on in a further line. Before, a long line (an
+  image map with terrain, or any map on a phone) ran out of the map on the
+  left, so the first credits did not show.
 * The ground of a map with terrain, and contour lines, no longer break
   along the edges of the elevation tiles. The ground of the half pixel
   along such an edge lies between the last height of one elevation tile and
