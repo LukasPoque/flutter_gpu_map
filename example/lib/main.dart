@@ -904,9 +904,11 @@ class _MapPageState extends State<MapPage> {
         minZoom: _bounded ? 9 : 0,
         onCameraIdle: _events
             ? (camera) => debugPrint(
-                'Idle: ${camera.center.latitude.toStringAsFixed(4)}, '
-                '${camera.center.longitude.toStringAsFixed(4)} '
-                'zoom ${camera.zoom.toStringAsFixed(2)}',
+                'Idle: ${camera.center.latitude.toStringAsFixed(6)}, '
+                '${camera.center.longitude.toStringAsFixed(6)} '
+                'zoom ${camera.zoom.toStringAsFixed(2)} '
+                'pitch ${camera.pitch.toStringAsFixed(1)} '
+                'bearing ${camera.bearing.toStringAsFixed(1)}',
               )
             : null,
         layers: _document?.layers ?? _layers,
