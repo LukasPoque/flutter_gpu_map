@@ -162,22 +162,40 @@ class MapViewport {
   /// The camera's unit right vector in scene space (always horizontal).
   late final double rightX, rightZ;
 
-  /// How far the map is drawn, in scene units from the eye: to the top edge
-  /// of the screen, but no further than [horizonDistance].
-  double get farDistance {
+  /// How far the map is drawn, in scene units from the eye: to the ground
+  /// at the top edge of the screen, but no further than [horizonDistance].
+  late final double farDistance = () {
     final flat = _flatFarDistance;
     if (globe.isFlat) return flat;
     // The whole near side of the globe: nothing of it lies beyond the
     // plane through its middle.
     final round = distance + globe.radius;
     return round > flat ? flat + (round - flat) * globe.mix : flat;
-  }
+  }();
 
   double get _flatFarDistance {
     final p = camera.pitch.clamp(0.0, 89.0) * math.pi / 180;
     final topAngle = p + fieldOfView / 2;
     if (topAngle >= math.pi / 2 - 0.01) return horizonDistance;
-    final toTop = (eyeY - centerElevation) / math.cos(topAngle);
+    var toTop = (eyeY - centerElevation) / math.cos(topAngle);
+    if (terrain != null && globe.isFlat) {
+      // Ground that lies lower than the ground in the middle of the view is
+      // met further along the line of sight: from a summit, the valley
+      // behind it. Look where the upper part of the screen ends on the
+      // ground. (Ground of unknown height counts as sea level, which is
+      // far: the map then asks for it and finds out.)
+      for (final v in const [0.0, 0.12, 0.25]) {
+        for (final u in const [0.0, 0.25, 0.5, 0.75, 1.0]) {
+          final ground = screenToScene(Offset(size.width * u, size.height * v));
+          if (ground == null) return horizonDistance;
+          // Level ground and ground above it end the view where they
+          // always did.
+          if (ground.y > centerElevation - unitsPerPixel) continue;
+          final reach = distanceTo(ground.x, ground.y, ground.z);
+          if (reach > toTop) toTop = reach;
+        }
+      }
+    }
     return math.min(toTop * 1.05 + distance * 0.1, horizonDistance);
   }
 

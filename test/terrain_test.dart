@@ -383,6 +383,87 @@ void main() {
       expect(viewport.isHiddenByTerrain(0, 0, ridge.wallZ + 4000), isTrue);
       expect(viewport.isHiddenByTerrain(0, 0, ridge.wallZ - 2000), isFalse);
     });
+
+    group('a view from a summit into a valley', () {
+      // The view in which the valley was missing: over the Zugspitze, tilted
+      // and turned, with the ground of the valley two kilometers lower than
+      // the ground in the middle of the view.
+      const summit = MapCamera(
+        center: LatLng(47.41953, 10.974138),
+        zoom: 15.23,
+        pitch: 49.4,
+        bearing: 32.3,
+      );
+      const size = Size(800, 600);
+
+      /// Whether the ground under every point of a grid over the screen
+      /// lies in one of the covered tiles.
+      List<Offset> uncovered(MapViewport viewport) {
+        final cover = viewport.coverTiles(minZoom: 0, maxZoom: 14);
+        final missing = <Offset>[];
+        for (var y = 0.0; y <= size.height; y += 50) {
+          for (var x = 0.0; x <= size.width; x += 50) {
+            final ground = viewport.screenToScene(Offset(x, y));
+            if (ground == null) continue;
+            final mx = viewport.centerX + ground.x / WebMercator.worldSize;
+            final my = viewport.centerY - ground.z / WebMercator.worldSize;
+            final found = cover.any((covered) {
+              final n = 1 << covered.id.z;
+              return (mx * n).floor() == covered.id.x &&
+                  (my * n).floor() == covered.id.y;
+            });
+            if (!found) missing.add(Offset(x, y));
+          }
+        }
+        return missing;
+      }
+
+      test('covers the ground of the valley', () {
+        final viewport = MapViewport(summit, size, terrain: _Summit(summit));
+        // The valley is in view: the line of sight through the top of the
+        // screen ends on ground far below the summit.
+        final top = viewport.screenToScene(const Offset(100, 0))!;
+        expect(top.y, lessThan(viewport.centerElevation - 1500));
+        expect(uncovered(viewport), isEmpty);
+        // And it is drawn: nearer than the far end of the view.
+        expect(
+          viewport.farDistance,
+          greaterThan(viewport.distanceTo(top.x, top.y, top.z)),
+        );
+      });
+
+      test('level ground is covered as far as before', () {
+        final level = MapViewport(summit, size, terrain: _FixedTerrain(3500));
+        final flat = MapViewport(summit, size);
+        expect(uncovered(level), isEmpty);
+        expect(level.farDistance, closeTo(flat.farDistance, 1e-6));
+      });
+
+      test('ground of unknown height counts as far away', () {
+        // Nothing is known about the ground around the summit yet: the map
+        // has to ask for it before it can tell how low it lies.
+        final viewport = MapViewport(
+          summit,
+          size,
+          terrain: _Summit(summit, valley: 0),
+        );
+        expect(uncovered(viewport), isEmpty);
+      });
+
+      test('the view never reaches further than the horizon', () {
+        final steep = MapViewport(
+          MapCamera(
+            center: summit.center,
+            zoom: summit.zoom,
+            pitch: 75,
+            bearing: summit.bearing,
+          ),
+          size,
+          terrain: _Summit(summit),
+        );
+        expect(steep.farDistance, lessThanOrEqualTo(steep.horizonDistance));
+      });
+    });
   });
 
   group('terrain provider', () {
@@ -496,6 +577,31 @@ void main() {
       });
     });
   });
+}
+
+/// A summit 3500 units high and 1600 across, in a valley at [valley].
+class _Summit implements ViewportTerrain {
+  _Summit(MapCamera camera, {this.valley = 1400})
+    : _center = WebMercator.project(camera.center);
+
+  final ({double x, double y}) _center;
+  final double valley;
+
+  @override
+  double get centerElevation => 3500;
+
+  @override
+  double get maxHeight => 3500;
+
+  @override
+  double get minHeight => 0;
+
+  @override
+  double sceneHeightAt(double mercatorX, double mercatorY) {
+    final x = (mercatorX - _center.x) * WebMercator.worldSize;
+    final z = (mercatorY - _center.y) * WebMercator.worldSize;
+    return x * x + z * z < 800 * 800 ? 3500 : valley;
+  }
 }
 
 /// Level ground with a 3000 unit high wall across the view, north of the
