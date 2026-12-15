@@ -39,14 +39,18 @@ Uint8List shadeElevation(
   for (var y = 0; y < n; y++) {
     final y0 = (y > 0 ? y - 1 : y) * n, y1 = y * n;
     final y2 = (y < n - 1 ? y + 1 : y) * n;
+    // In the outermost row and column the slope is measured over one pixel
+    // instead of two, toward the inside of the tile.
+    final scaleY = y > 0 && y < n - 1 ? scale : scale * 2;
     for (var x = 0; x < n; x++) {
       final x0 = x > 0 ? x - 1 : x, x2 = x < n - 1 ? x + 1 : x;
+      final scaleX = x > 0 && x < n - 1 ? scale : scale * 2;
       // Horn's method over the eight neighbors.
       final a = h[y0 + x0], b = h[y0 + x], c = h[y0 + x2];
       final d = h[y1 + x0], f = h[y1 + x2];
       final g = h[y2 + x0], k = h[y2 + x], l = h[y2 + x2];
-      final dzdx = ((c + 2 * f + l) - (a + 2 * d + g)) * scale;
-      final dzdy = ((g + 2 * k + l) - (a + 2 * b + c)) * scale;
+      final dzdx = ((c + 2 * f + l) - (a + 2 * d + g)) * scaleX;
+      final dzdy = ((g + 2 * k + l) - (a + 2 * b + c)) * scaleY;
       // Surface normal (-dzdx, -dzdy, 1), normalized, dotted with the light.
       final lit =
           (lz - dzdx * lx - dzdy * ly) /

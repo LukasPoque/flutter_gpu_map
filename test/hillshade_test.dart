@@ -70,6 +70,23 @@ void main() {
     ]);
   });
 
+  test('an even slope is shaded evenly up to the edges of the tile', () {
+    // At an edge there is no pixel beyond to measure the slope with; the
+    // edge must not look flatter for it, or every tile gets a frame.
+    for (final dem in [
+      slope(east: 5),
+      slope(south: 5),
+      slope(east: 3, south: 4),
+    ]) {
+      final pixels = shade(dem, light: 120);
+      final inside = middle(pixels);
+      expect(inside[3], greaterThan(0));
+      for (var p = 0; p < pixels.length; p += 4) {
+        expect(pixels.sublist(p, p + 4), inside, reason: 'pixel ${p ~/ 4}');
+      }
+    }
+  });
+
   test('steeper slopes and exaggeration shade more', () {
     final gentle = middle(shade(slope(east: 2), light: 90))[3];
     final steep = middle(shade(slope(east: 8), light: 90))[3];
