@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 
 import '../tool/coverage.dart';
@@ -158,5 +160,26 @@ end_of_record
         [contains('still has entries under "## Unreleased"')],
       );
     });
+  });
+
+  group('files of the package', () {
+    // The rules of an ignore file: its lines without comments.
+    List<String> rules(String path) => [
+      for (final line in File(path).readAsLinesSync())
+        if (line.trim().isNotEmpty && !line.startsWith('#')) line.trim(),
+    ];
+
+    test(
+      '.pubignore repeats every rule of .gitignore',
+      () {
+        // pub reads .pubignore instead of the .gitignore beside it. A rule
+        // that is missing there puts ignored files (build output, a file
+        // with keys) into the package that is published.
+        expect(rules('.pubignore'), containsAll(rules('.gitignore')));
+      },
+      // The published package holds neither file.
+      skip:
+          !File('.pubignore').existsSync() || !File('.gitignore').existsSync(),
+    );
   });
 }

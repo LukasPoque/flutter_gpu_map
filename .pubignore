@@ -1,0 +1,46 @@
+# What is left out of the package that is published to pub.dev.
+#
+# Where this file exists, pub does not read the .gitignore beside it. So the
+# rules of .gitignore are repeated here; a test in test/tooling_test.dart
+# fails when one is missing.
+
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.buildlog/
+.history
+.svn/
+migrate_working_dir/
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# The .vscode folder contains launch configuration and tasks you configure in
+# VS Code which you may wish to be included in version control, so this line
+# is commented out by default.
+#.vscode/
+
+# Flutter/Dart/Pub related
+# Libraries should not include pubspec.lock, per https://dart.dev/guides/libraries/private-files#pubspeclock.
+/pubspec.lock
+**/doc/api/
+.dart_tool/
+.flutter-plugins-dependencies
+/build/
+/coverage/
+
+# Local API keys (never commit)
+.env
+.env.*
+!.env.example
+
+# Not part of the package: the images of the README, which pub.dev loads
+# from the repository.
+/doc/
