@@ -251,6 +251,7 @@ class ContourBuildJob {
     required this.majorWidth,
     this.terrain,
     this.labelSize = 0,
+    this.labelAll = false,
   });
 
   /// The tile the contours are for.
@@ -279,8 +280,13 @@ class ContourBuildJob {
   final TerrainGrid? terrain;
 
   /// The font size of the heights written on the lines, in logical pixels;
-  /// 0 for none. With major lines only those are labeled.
+  /// 0 for none. With major lines only those are labeled, unless
+  /// [labelAll].
   final double labelSize;
+
+  /// Whether every line carries its height, not only the major ones: for
+  /// close views, which show few major lines.
+  final bool labelAll;
 }
 
 /// What [buildContourMesh] makes of one tile.
@@ -476,7 +482,7 @@ ContourMeshData buildContourMesh(ContourBuildJob job) {
       path[i * 2] = (line.points[i * 2] / job.cells - 0.5) * tileSize;
       path[i * 2 + 1] = (0.5 - line.points[i * 2 + 1] / job.cells) * tileSize;
     }
-    if (job.labelSize > 0 && (major || job.majorEvery <= 0)) {
+    if (job.labelSize > 0 && (major || job.majorEvery <= 0 || job.labelAll)) {
       final text = contourLabel(line.level);
       labels.addAll(
         placeContourLabels(
@@ -488,8 +494,13 @@ ContourMeshData buildContourMesh(ContourBuildJob job) {
           labelWidth: (text.length * 0.6 + 0.6) * job.labelSize * unitsPerPixel,
           tileSize: tileSize,
           spacing: 240 * unitsPerPixel,
-          // Round heights first: 1000 before 900.
-          rank: (line.level / job.interval).round() % 10 == 0 ? 0 : 1,
+          // Round heights first: 1000 before 900, and both before the
+          // lines in between.
+          rank: !major && job.majorEvery > 0
+              ? 2
+              : (line.level / job.interval).round() % 10 == 0
+              ? 0
+              : 1,
           heightAt: draper?.heightAt,
         ),
       );
@@ -538,13 +549,15 @@ ContourMeshData buildContourMesh(ContourBuildJob job) {
 }
 
 /// The height between contour lines that suits tiles of [zoom]: wide apart
-/// on a map of a country, close together on a hiking map.
+/// on a map of a country, close together on a hiking map, and closer still
+/// on a view of a single slope.
 double contourIntervalFor(int zoom) => switch (zoom) {
   <= 9 => 500,
   10 => 200,
   11 || 12 => 100,
   13 => 50,
-  _ => 20,
+  14 => 20,
+  _ => 10,
 };
 
 /// sRGB channel to linear light.

@@ -31,6 +31,7 @@ class ContourLayer extends MapLayer {
     this.opacity = 1,
     this.minZoom = 9,
     this.labels = true,
+    this.labelAllFromZoom = 16,
     this.labelSize = 11,
     this.labelColor = const Color(0xFF6E4318),
     this.labelHaloColor = const Color(0xFFFBF8F1),
@@ -44,7 +45,7 @@ class ContourLayer extends MapLayer {
 
   /// The height between two neighboring lines, in meters. Null (the
   /// default) picks one that suits the zoom: 500 m on a map of a mountain
-  /// range down to 20 m on a hiking map.
+  /// range, 20 m on a hiking map, 10 m from zoom 15 on.
   final double? interval;
 
   /// Every this many lines one is drawn as a major line ([majorColor],
@@ -75,6 +76,11 @@ class ContourLayer extends MapLayer {
   /// ones ([majorEvery] is 0). The numbers follow their lines and make room
   /// for each other.
   final bool labels;
+
+  /// From this camera zoom on, every line carries its height, not only the
+  /// major ones: a close view shows few major lines, or none. The major
+  /// lines keep the first claim on the room.
+  final double labelAllFromZoom;
 
   /// The font size of the heights, in logical pixels.
   final double labelSize;

@@ -206,6 +206,7 @@ void main() {
       TerrainGrid? terrain,
       int majorEvery = 5,
       double labelSize = 0,
+      bool labelAll = false,
     }) => ContourBuildJob(
       tile: const TileId(13, 4352, 2872),
       heights: field(16, (x, _) => x * 25),
@@ -218,7 +219,23 @@ void main() {
       majorWidth: 2,
       terrain: terrain,
       labelSize: labelSize,
+      labelAll: labelAll,
     );
+
+    test('on a close view every line carries its height', () {
+      final labels = buildContourMesh(
+        job(labelSize: 11, labelAll: true),
+      ).labels;
+      expect({
+        for (final l in labels) l.text,
+      }, containsAll(['50', '100', '150', '200', '250', '300', '350']));
+      // The major line keeps the first claim on the room.
+      final major = labels.where((l) => l.text == '250').map((l) => l.rank);
+      final minor = labels.where((l) => l.text != '250').map((l) => l.rank);
+      expect(major.reduce(math.max), lessThan(minor.reduce(math.min)));
+      // Still none without a font size.
+      expect(buildContourMesh(job(labelAll: true)).labels, isEmpty);
+    });
 
     test('major lines carry their height, the others do not', () {
       // Lines every 50 m from 50 to 350 m, running north to south; 250 m
@@ -298,7 +315,9 @@ void main() {
     expect(contourIntervalFor(8), 500);
     expect(contourIntervalFor(12), 100);
     expect(contourIntervalFor(14), 20);
-    for (var z = 5; z < 16; z++) {
+    expect(contourIntervalFor(15), 10);
+    expect(contourIntervalFor(17), 10);
+    for (var z = 5; z < 20; z++) {
       expect(
         contourIntervalFor(z + 1),
         lessThanOrEqualTo(contourIntervalFor(z)),

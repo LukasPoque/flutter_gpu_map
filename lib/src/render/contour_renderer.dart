@@ -80,8 +80,11 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
   /// Squares per side of the height field a tile's lines are traced on.
   static const int _cells = 128;
 
-  /// The deepest tiles lines are traced for; closer views reuse them.
-  static const int _maxTileZoom = 14;
+  /// The deepest tiles lines are traced for; closer views reuse them. The
+  /// elevation data ends several zooms before, but tiles of the zoom of the
+  /// view keep the heights on the lines as far apart on the screen as on a
+  /// wider view.
+  static const int _maxTileZoom = 19;
 
   static const int _maxConcurrentLoads = 4;
   static const int _maxConcurrentBuilds = 2;
@@ -155,6 +158,7 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
         oldLayer.width != layer.width ||
         oldLayer.majorWidth != layer.majorWidth ||
         oldLayer.labels != layer.labels ||
+        oldLayer.labelAllFromZoom != layer.labelAllFromZoom ||
         oldLayer.labelSize != layer.labelSize ||
         oldLayer.labelColor != layer.labelColor ||
         oldLayer.labelHaloColor != layer.labelHaloColor ||
@@ -591,6 +595,7 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
         majorWidth: layer.majorWidth,
         terrain: terrain,
         labelSize: layer.labels ? layer.labelSize : 0,
+        labelAll: id.z >= layer.labelAllFromZoom,
       );
       final data = kIsWeb
           ? buildContourMesh(job)
