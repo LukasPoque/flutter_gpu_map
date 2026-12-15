@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -129,12 +131,78 @@ class _MapGesturesState extends State<MapGestures> {
   _TwoFingerMode _mode = _TwoFingerMode.undecided;
   Offset _doubleTapPosition = Offset.zero;
 
+  /// The presses of the mouse that have not been released, by pointer.
+  final Set<int> _mouseDown = {};
+
+  /// How often the gesture recognizers were thrown away
+  /// ([_dropLostPointers]).
+  int _epoch = 0;
+
+  /// Keeps the state of the child when the recognizers above it are made
+  /// anew.
+  final GlobalKey _childKey = GlobalKey();
+
+  /// Whether this map has taken the context menu of the browser away.
+  bool _menuTaken = false;
+
   MapController get _controller => widget.controller;
   MapInteractions get _on => widget.interactions;
+
+  /// Whether a drag with the right button, or with Ctrl, turns the map.
+  bool get _orbits => widget.enabled && (_on.rotate || _on.tilt);
 
   void _onPointerDown(PointerDownEvent event) {
     _trackpad = false;
     _buttons = event.buttons;
+    if (event.kind == PointerDeviceKind.mouse) {
+      // One mouse is not down twice: the earlier press lost its release.
+      if (_mouseDown.isNotEmpty) _dropLostPointers();
+      _mouseDown.add(event.pointer);
+    }
+  }
+
+  void _onPointerUp(PointerEvent event) => _mouseDown.remove(event.pointer);
+
+  void _onPointerHover(PointerHoverEvent event) {
+    // A mouse that hovers has no button down.
+    if (event.kind == PointerDeviceKind.mouse && _mouseDown.isNotEmpty) {
+      _dropLostPointers();
+    }
+  }
+
+  /// Forgets presses whose release never came.
+  ///
+  /// A browser that opens its context menu on a press (the right button, or
+  /// Ctrl + click on macOS) keeps the release to itself, and the web engine
+  /// then reports the mouse as hovering without lifting the pointer. The
+  /// recognizers would count that pointer as a finger that rests on the map
+  /// for good, and take every later drag for a pinch. They cannot be told
+  /// to let one pointer go, so they are replaced.
+  void _dropLostPointers() {
+    _mouseDown.clear();
+    _controller.gestureActive = false;
+    setState(() => _epoch++);
+  }
+
+  /// Takes the context menu of the browser away while the mouse is over a
+  /// map that the right button turns, and gives it back afterwards. An app
+  /// that has turned the menu off itself is left alone.
+  void _takeMenu(bool take) {
+    if (!kIsWeb || take == _menuTaken) return;
+    if (take) {
+      if (!BrowserContextMenu.enabled) return;
+      _menuTaken = true;
+      unawaited(BrowserContextMenu.disableContextMenu());
+    } else {
+      _menuTaken = false;
+      unawaited(BrowserContextMenu.enableContextMenu());
+    }
+  }
+
+  @override
+  void didUpdateWidget(MapGestures oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_orbits) _takeMenu(false);
   }
 
   void _onScaleStart(ScaleStartDetails details) {
@@ -220,6 +288,7 @@ class _MapGesturesState extends State<MapGestures> {
   @override
   void dispose() {
     _controller.gestureActive = false;
+    _takeMenu(false);
     super.dispose();
   }
 
@@ -250,63 +319,78 @@ class _MapGesturesState extends State<MapGestures> {
     final onTap = widget.onTap;
     final onLongPress = widget.onLongPress;
     final enabled = widget.enabled;
-    return Listener(
-      behavior: HitTestBehavior.translucent,
-      onPointerDown: _onPointerDown,
-      onPointerPanZoomStart: (_) => _trackpad = true,
-      onPointerSignal: enabled ? _onPointerSignal : null,
-      child: RawGestureDetector(
-        behavior: HitTestBehavior.opaque,
-        gestures: {
-          if (enabled)
-            ScaleGestureRecognizer:
-                GestureRecognizerFactoryWithHandlers<ScaleGestureRecognizer>(
-                  () => ScaleGestureRecognizer(
-                    debugOwner: this,
-                    allowedButtonsFilter: (buttons) =>
-                        buttons == kPrimaryButton ||
-                        buttons == kSecondaryButton,
+    final child = widget.child;
+    return MouseRegion(
+      opaque: false,
+      onEnter: (_) => _takeMenu(_orbits),
+      onExit: (_) => _takeMenu(false),
+      child: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: _onPointerDown,
+        onPointerUp: _onPointerUp,
+        onPointerCancel: _onPointerUp,
+        onPointerHover: _onPointerHover,
+        onPointerPanZoomStart: (_) => _trackpad = true,
+        onPointerSignal: enabled ? _onPointerSignal : null,
+        child: RawGestureDetector(
+          key: ValueKey(_epoch),
+          behavior: HitTestBehavior.opaque,
+          gestures: {
+            if (enabled)
+              ScaleGestureRecognizer:
+                  GestureRecognizerFactoryWithHandlers<ScaleGestureRecognizer>(
+                    () => ScaleGestureRecognizer(
+                      debugOwner: this,
+                      allowedButtonsFilter: (buttons) =>
+                          buttons == kPrimaryButton ||
+                          buttons == kSecondaryButton,
+                    ),
+                    (recognizer) => recognizer
+                      ..onStart = _onScaleStart
+                      ..onUpdate = _onScaleUpdate
+                      ..onEnd = _onScaleEnd,
                   ),
-                  (recognizer) => recognizer
-                    ..onStart = _onScaleStart
-                    ..onUpdate = _onScaleUpdate
-                    ..onEnd = _onScaleEnd,
-                ),
-          if (enabled && _on.doubleTapZoom)
-            DoubleTapGestureRecognizer:
-                GestureRecognizerFactoryWithHandlers<
-                  DoubleTapGestureRecognizer
-                >(
-                  () => DoubleTapGestureRecognizer(debugOwner: this),
-                  (recognizer) => recognizer
-                    ..onDoubleTapDown = (details) {
-                      _doubleTapPosition = details.localPosition;
-                    }
-                    ..onDoubleTap = () {
-                      _controller.zoomSmoothlyBy(1, focal: _doubleTapPosition);
-                    },
-                ),
-          if (onTap != null)
-            TapGestureRecognizer:
-                GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
-                  () => TapGestureRecognizer(debugOwner: this),
-                  (recognizer) =>
-                      recognizer
-                        ..onTapUp = (details) => onTap(details.localPosition),
-                ),
-          if (onLongPress != null)
-            LongPressGestureRecognizer:
-                GestureRecognizerFactoryWithHandlers<
-                  LongPressGestureRecognizer
-                >(
-                  () => LongPressGestureRecognizer(debugOwner: this),
-                  (recognizer) =>
-                      recognizer
-                        ..onLongPressStart = (details) =>
-                            onLongPress(details.localPosition),
-                ),
-        },
-        child: widget.child,
+            if (enabled && _on.doubleTapZoom)
+              DoubleTapGestureRecognizer:
+                  GestureRecognizerFactoryWithHandlers<
+                    DoubleTapGestureRecognizer
+                  >(
+                    () => DoubleTapGestureRecognizer(debugOwner: this),
+                    (recognizer) => recognizer
+                      ..onDoubleTapDown = (details) {
+                        _doubleTapPosition = details.localPosition;
+                      }
+                      ..onDoubleTap = () {
+                        _controller.zoomSmoothlyBy(
+                          1,
+                          focal: _doubleTapPosition,
+                        );
+                      },
+                  ),
+            if (onTap != null)
+              TapGestureRecognizer:
+                  GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                    () => TapGestureRecognizer(debugOwner: this),
+                    (recognizer) =>
+                        recognizer
+                          ..onTapUp = (details) => onTap(details.localPosition),
+                  ),
+            if (onLongPress != null)
+              LongPressGestureRecognizer:
+                  GestureRecognizerFactoryWithHandlers<
+                    LongPressGestureRecognizer
+                  >(
+                    () => LongPressGestureRecognizer(debugOwner: this),
+                    (recognizer) =>
+                        recognizer
+                          ..onLongPressStart = (details) =>
+                              onLongPress(details.localPosition),
+                  ),
+          },
+          child: child == null
+              ? null
+              : KeyedSubtree(key: _childKey, child: child),
+        ),
       ),
     );
   }

@@ -1,9 +1,31 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
+import 'package:flutter_gpu_map/src/widgets/map_gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+
+/// Tells when its state is made.
+class _Counted extends StatefulWidget {
+  const _Counted({required this.onInit});
+
+  final VoidCallback onInit;
+
+  @override
+  State<_Counted> createState() => _CountedState();
+}
+
+class _CountedState extends State<_Counted> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onInit();
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.expand();
+}
 
 void main() {
   final offline = MockClient((_) async => http.Response('', 404));
@@ -245,6 +267,139 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       expect(idles, hasLength(1));
       expect(idles.single, controller.camera);
+    });
+  });
+
+  group('a mouse press whose release never arrives', () {
+    // In a browser on macOS, Ctrl + click and the right button open the
+    // context menu on the press, and the menu takes the release away. The
+    // web engine then reports the mouse as hovering without ever lifting
+    // the pointer, and the next press as one more pointer.
+    Future<void> pressAndLoseRelease(WidgetTester tester, Offset at) async {
+      final lost = TestPointer(1, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(lost.hover(at));
+      await tester.sendEventToBinding(lost.down(at));
+      await tester.sendEventToBinding(
+        PointerHoverEvent(
+          kind: PointerDeviceKind.mouse,
+          device: 1,
+          position: at + const Offset(30, 10),
+        ),
+      );
+      await tester.pump();
+    }
+
+    Future<void> dragWithMouse(
+      WidgetTester tester,
+      Offset from,
+      Offset by,
+    ) async {
+      final mouse = TestPointer(2, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(mouse.down(from));
+      for (var step = 1; step <= 8; step++) {
+        await tester.sendEventToBinding(mouse.move(from + by * (step / 8)));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await tester.sendEventToBinding(mouse.up());
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('does not turn the next drag into a pinch', (tester) async {
+      final controller = await pump(tester);
+      final center = tester.getCenter(find.byType(GpuMap));
+      await pressAndLoseRelease(tester, center);
+
+      await dragWithMouse(
+        tester,
+        center + const Offset(120, 40),
+        const Offset(-160, 90),
+      );
+      expect(controller.camera.zoom, 12);
+      expect(controller.camera.bearing, 0);
+      expect(controller.camera.pitch, 0);
+      // The map went with the pointer: to the left and down.
+      expect(controller.camera.center.longitude, greaterThan(13.405));
+      expect(controller.camera.center.latitude, greaterThan(52.52));
+    });
+
+    testWidgets('leaves no gesture under way', (tester) async {
+      final idles = <MapCamera>[];
+      final controller = await pump(tester, onIdle: idles.add);
+      final center = tester.getCenter(find.byType(GpuMap));
+      await pressAndLoseRelease(tester, center);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(controller.isMoving, isFalse);
+
+      await dragWithMouse(tester, center, const Offset(-100, 0));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(controller.isMoving, isFalse);
+      expect(idles, isNotEmpty);
+    });
+
+    testWidgets('is forgotten at the next press when no hover came', (
+      tester,
+    ) async {
+      final controller = await pump(tester);
+      final center = tester.getCenter(find.byType(GpuMap));
+      final lost = TestPointer(1, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(lost.hover(center));
+      await tester.sendEventToBinding(lost.down(center));
+      await tester.pump();
+
+      // The press that finds the lost one is given up with it...
+      await dragWithMouse(tester, center, const Offset(-100, 0));
+      expect(controller.camera.zoom, 12);
+      expect(controller.camera.bearing, 0);
+      // ...and the one after it drags the map.
+      final before = controller.camera.center.longitude;
+      await dragWithMouse(tester, center, const Offset(-100, 0));
+      expect(controller.camera.zoom, 12);
+      expect(controller.camera.bearing, 0);
+      expect(controller.camera.center.longitude, greaterThan(before));
+    });
+
+    testWidgets('keeps the state of what the map shows', (tester) async {
+      final controller = MapController(
+        camera: const MapCamera(center: berlin, zoom: 12),
+      );
+      addTearDown(controller.dispose);
+      var built = 0;
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: MapGestures(
+            controller: controller,
+            enabled: true,
+            child: _Counted(onInit: () => built++),
+          ),
+        ),
+      );
+      expect(built, 1);
+      await pressAndLoseRelease(tester, const Offset(400, 300));
+      // Past the short wait of the double tap recognizer that was let go.
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(built, 1);
+    });
+
+    testWidgets('a press that is still held is not taken for a lost one', (
+      tester,
+    ) async {
+      final controller = await pump(tester);
+      final center = tester.getCenter(find.byType(GpuMap));
+      final gesture = await tester.startGesture(
+        center,
+        kind: PointerDeviceKind.mouse,
+      );
+      await gesture.moveBy(const Offset(-60, 0));
+      await gesture.moveBy(const Offset(-60, 0));
+      await tester.pump();
+      final moved = controller.camera.center.longitude;
+      expect(moved, greaterThan(13.405));
+      await gesture.moveBy(const Offset(-60, 0));
+      await tester.pump();
+      expect(controller.camera.center.longitude, greaterThan(moved));
+      await gesture.up();
+      await tester.pumpAndSettle();
     });
   });
 }
