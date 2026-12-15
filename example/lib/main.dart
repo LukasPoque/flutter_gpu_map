@@ -378,11 +378,28 @@ class _MapPageState extends State<MapPage> {
     _offline = query['offline'] == '1';
     // &flat=1 keeps the map flat when zoomed out, instead of a globe.
     _flat = query['flat'] == '1';
+    // &haze=10,25: the map fades between 10 and 25 camera distances.
+    final haze = (query['haze'] ?? '').split(',').map(double.tryParse).toList();
+    final hazeStart = haze.length == 2 && haze[0] != null && haze[0]! > 0
+        ? haze[0]!
+        : MapSky.defaultHazeStart;
+    final hazeEnd = haze.length == 2 && haze[1] != null && haze[1]! > hazeStart
+        ? haze[1]!
+        : math.max(MapSky.defaultHazeEnd, hazeStart + 1);
     _sky = switch (query['sky']) {
       '0' => null,
-      'sun' => const MapSky(sun: MapSun(azimuth: 135, elevation: 5)),
-      'sunset' => const MapSky.custom(_sunsetSky, hazeColor: Color(0xFFE7B291)),
-      _ => const MapSky(),
+      'sun' => MapSky(
+        sun: const MapSun(azimuth: 135, elevation: 5),
+        hazeStart: hazeStart,
+        hazeEnd: hazeEnd,
+      ),
+      'sunset' => MapSky.custom(
+        _sunsetSky,
+        hazeColor: const Color(0xFFE7B291),
+        hazeStart: hazeStart,
+        hazeEnd: hazeEnd,
+      ),
+      _ => MapSky(hazeStart: hazeStart, hazeEnd: hazeEnd),
     };
     _font = query['font'];
     _circles = query['circles'] == '1';

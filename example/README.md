@@ -50,6 +50,7 @@ More start parameters:
 | `events=1` | Prints when the camera comes to rest (`onCameraIdle`). |
 | `probe=1` | Prints what lies under the middle of the screen, as a tap there would; `probe=x,y` asks about that point. |
 | `ui=0` | Shows the map without the buttons, for recordings. |
+| `haze=10,25` | Where the map fades into the sky and where it ends, in camera distances (5 and 9 without it). |
 
 A tap shows what was hit: on the vector map the style layer and the name
 of the road, building or place; on the app's own data the line, area or
