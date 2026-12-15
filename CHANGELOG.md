@@ -4,7 +4,8 @@
   starts to fade into the haze of the sky and where it ends, as multiples
   of the distance from the camera to the middle of the view. The defaults,
   5 and 9, are what the map did before. A larger `hazeEnd` shows more of
-  the distance in a view of the horizon, and loads more tiles for it.
+  the distance in a view of the horizon, and loads more tiles for it: the
+  number of tiles a layer draws at once grows with it, up to four times.
 * On a map with terrain (or with a 3D model as its ground) the eye of the
   camera no longer ends up inside a hill. A camera that is tilted far
   stands low and well behind the place it looks at; where a slope rises

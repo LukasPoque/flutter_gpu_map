@@ -62,7 +62,7 @@ carry the setup in the example but have not been run.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 497 tests, no GPU and no network needed |
+| Tests | `test/`, 498 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -848,8 +848,9 @@ GpuMap(sky: const MapSky(hazeStart: 10, hazeEnd: 25))   // see further
 ```
 
 A larger `hazeEnd` shows more of the distance and costs more: more tiles
-are loaded and drawn (each layer still stops at its limit of tiles, 96 for
-most). Labels are shown up to `hazeStart`.
+are loaded and drawn. A layer draws at most 96 tiles at once (192 image
+tiles), the nearest first; that limit grows with `hazeEnd`, up to four
+times at 36 and beyond. Labels are shown up to `hazeStart`.
 
 ### 4.13 Fonts, circles and heatmaps
 

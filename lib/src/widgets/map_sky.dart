@@ -137,7 +137,8 @@ class MapSky {
   /// multiple of the distance from the camera to the middle of the view. 9
   /// by default. This is also how far the map is drawn in a view that
   /// shows the horizon: a larger value shows more of the distance and
-  /// needs more tiles for it.
+  /// needs more tiles for it. The number of tiles a layer draws at once
+  /// grows with it, up to four times the usual.
   final double hazeEnd;
 
   /// Whether this is a sky of your own ([MapSky.custom]).

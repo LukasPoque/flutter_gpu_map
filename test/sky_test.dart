@@ -239,6 +239,28 @@ void main() {
         ),
       );
     });
+
+    test('a view that reaches further may hold more tiles', () {
+      const tilted = MapCamera(
+        center: LatLng(47.42, 10.98),
+        zoom: 14,
+        pitch: 80,
+      );
+      const size = Size(1600, 1000);
+      int tiles(double hazeEnd, {int limit = 10}) => MapViewport(
+        tilted,
+        size,
+        hazeStart: hazeEnd / 2,
+        hazeEnd: hazeEnd,
+      ).coverTiles(minZoom: 0, maxZoom: 14, maxTiles: limit).length;
+      // The usual reach keeps the limit it was given...
+      expect(tiles(9), 10);
+      expect(tiles(4), lessThanOrEqualTo(10));
+      // ...three times the reach has three times the room, nearest first...
+      expect(tiles(27), 30);
+      // ...and no reach has more than four times.
+      expect(tiles(90), 40);
+    });
   });
 }
 

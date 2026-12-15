@@ -612,7 +612,9 @@ class MapViewport {
   /// [minZoom] and [maxZoom], nearest first.
   ///
   /// Tiles far from the camera in a tilted view come from lower zoom levels,
-  /// since they cover fewer pixels. [maxTiles] bounds the result.
+  /// since they cover fewer pixels. [maxTiles] bounds the result: the
+  /// nearest tiles are kept. A view that reaches further than usual (a
+  /// [hazeEnd] above 9) has room for as many more, up to four times.
   ///
   /// Zoom levels count 512 pixel tiles. [zoomOffset] is added to the camera
   /// zoom to pick tiles of another size: 1 for 256 pixel tiles, and another
@@ -678,7 +680,8 @@ class MapViewport {
       visit(0, 0, 0, wrap);
     }
     result.sort((a, b) => a.distance.compareTo(b.distance));
-    if (result.length > maxTiles) result.length = maxTiles;
+    final limit = (maxTiles * (hazeEnd / 9).clamp(1.0, 4.0)).round();
+    if (result.length > limit) result.length = limit;
     return result;
   }
 
