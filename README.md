@@ -9,7 +9,7 @@ The widget draws all map content on the GPU with the
 shows vector maps, image maps, 3D buildings, terrain, and 3D Tiles in one
 scene.
 
-![The map as a globe, as a city with 3D buildings, as terrain with contour lines, and as 3D Tiles](doc/images/tour.webp)
+![The map as 3D Tiles, as terrain with contour lines, as a city with 3D buildings, and as a globe](doc/images/tour.webp)
 
 ```dart
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
