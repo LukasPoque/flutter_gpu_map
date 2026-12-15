@@ -62,7 +62,7 @@ carry the setup in the example but have not been run.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 492 tests, no GPU and no network needed |
+| Tests | `test/`, 497 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -837,6 +837,20 @@ GpuMap(sky: const MapSky.custom(_evening, hazeColor: Color(0xFFE7B291)))
 A custom layer that fades toward the horizon reads the color to fade into
 from `MapFrame.haze` (null on a map without a sky).
 
+**Haze.** In a view that shows the horizon the map fades into the sky
+between two distances from the camera, and ends at the second one.
+`hazeStart` and `hazeEnd` of a `MapSky` set them, as multiples of the
+distance from the camera to the middle of the view; the defaults are 5 and
+9.
+
+```dart
+GpuMap(sky: const MapSky(hazeStart: 10, hazeEnd: 25))   // see further
+```
+
+A larger `hazeEnd` shows more of the distance and costs more: more tiles
+are loaded and drawn (each layer still stops at its limit of tiles, 96 for
+most). Labels are shown up to `hazeStart`.
+
 ### 4.13 Fonts, circles and heatmaps
 
 **Fonts.** Labels are drawn by Flutter's text engine, in the platform's
@@ -1553,6 +1567,7 @@ elsewhere pass the same string as `--dart-define=MAP_QUERY=...`.
 | --- | --- |
 | `demo` | `flat`, `buildings`, `tiles3d` |
 | `sky` | `0` none, `sun` with a sun, `sunset` a custom sky; see it with `pitch=80` |
+| `haze` | `10,25`: where the map fades into the sky and where it ends, in camera distances |
 | `font` | A font family for the labels, such as `Georgia` |
 | `circles`, `heat` | `1`: dots on, or a heatmap of, the points of interest |
 | `document` | `demo`, or the URL of a style to read as a whole |
