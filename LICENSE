@@ -231,3 +231,8 @@ the k-d tree encoding.
 The vector tiles under test/fixtures/ contain OpenStreetMap data,
 © OpenStreetMap contributors, available under the Open Database License
 (https://www.openstreetmap.org/copyright).
+
+test/fixtures/openmaptiles_14_8802_5373.pbf is a tile of OpenFreeMap
+(https://openfreemap.org) in the OpenMapTiles schema, © OpenMapTiles
+(https://openmaptiles.org), whose design is available under the Creative
+Commons Attribution 4.0 License (https://creativecommons.org/licenses/by/4.0/).
