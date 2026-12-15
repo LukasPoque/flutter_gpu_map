@@ -114,12 +114,10 @@ This code shows a full interactive map. The map data comes from
 
 Flutter 3.47 or a later version is necessary.
 
-1. Add the package to `pubspec.yaml`:
+1. Add the package to your application:
 
-   ```yaml
-   dependencies:
-     flutter_gpu_map:
-       path: ../flutter_gpu_map # or a git reference
+   ```sh
+   flutter pub add flutter_gpu_map
    ```
 
 2. Set the Flutter GPU flag for each platform of your application:

@@ -48,10 +48,10 @@ What it draws:
 | Camera limits | An area the camera stays in, gestures that can be turned off one by one, an event when the camera rests |
 | Custom layers | Your own flutter_scene nodes on the map |
 
-State: version 0.1.0, not published to pub.dev. macOS is the build that has
-been exercised most. Android and iOS have been run on an emulator and a
-simulator, and the web build in Chromium (see section 8). Linux and Windows
-carry the setup in the example but have not been run.
+State: version 0.1.0. macOS is the build that has been exercised most.
+Android and iOS have been run on an emulator and a simulator, and the web
+build in Chromium (see section 8). Linux and Windows carry the setup in the
+example but have not been run.
 
 ## 2. Quick reference
 
@@ -62,7 +62,7 @@ carry the setup in the example but have not been run.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 512 tests, no GPU and no network needed |
+| Tests | `test/`, 513 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -165,10 +165,8 @@ Where things are, by task:
 
 Requires Flutter 3.47 or newer.
 
-```yaml
-dependencies:
-  flutter_gpu_map:
-    path: ../flutter_gpu_map # or a git reference
+```sh
+flutter pub add flutter_gpu_map
 ```
 
 flutter_scene renders through Flutter GPU, which is switched on once per
@@ -1743,6 +1741,9 @@ changes. Use public data only: no private captures or assets.
   `Show the map as a globe when zoomed out`. Documentation changes that
   belong to several commits go in their own commit.
 * Do not commit `.env`, `flutter_scene_generated/` contents or `build/`.
+* `.pubignore` says what is left out of the package on pub.dev (the images
+  of the README). pub reads it instead of the `.gitignore` beside it, so a
+  new rule of `.gitignore` goes into both files; a test checks it.
 
 ### 6.11 Releases
 
