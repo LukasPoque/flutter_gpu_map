@@ -39,6 +39,17 @@ class MapController extends ChangeNotifier {
   double _minZoom = 0;
   double _maxZoom = 22;
   double _maxPitch = 60;
+  double _hazeStart = 5;
+  double _hazeEnd = 9;
+
+  MapViewport _view(MapCamera camera, Size size) => MapViewport(
+    camera,
+    size,
+    terrain: _terrain,
+    projection: _projection,
+    hazeStart: _hazeStart,
+    hazeEnd: _hazeEnd,
+  );
 
   _CameraAnimation? _animation;
   Offset _fling = Offset.zero;
@@ -56,14 +67,7 @@ class MapController extends ChangeNotifier {
   /// controller is not attached to a laid-out map.
   MapViewport? get viewport {
     final size = _size;
-    return size == null
-        ? null
-        : MapViewport(
-            _camera,
-            size,
-            terrain: _terrain,
-            projection: _projection,
-          );
+    return size == null ? null : _view(_camera, size);
   }
 
   /// Whether a camera animation or gesture momentum is running.
@@ -373,21 +377,11 @@ class MapController extends ChangeNotifier {
       _set(change(_camera));
       return;
     }
-    final before = MapViewport(
-      _camera,
-      size,
-      terrain: _terrain,
-      projection: _projection,
-    );
+    final before = _view(_camera, size);
     final anchor = before.screenToScene(focal);
     var next = _clamp(change(_camera));
     if (anchor != null) {
-      final after = MapViewport(
-        next,
-        size,
-        terrain: _terrain,
-        projection: _projection,
-      );
+      final after = _view(next, size);
       final moved = after.screenToScene(focal, planeY: anchor.y);
       if (moved != null) {
         next = next.copyWith(
@@ -483,7 +477,12 @@ class MapController extends ChangeNotifier {
     required double maxZoom,
     required double maxPitch,
     LatLngBounds? bounds,
+    double hazeStart = 5,
+    double hazeEnd = 9,
   }) {
+    // Where a view fades and ends does not move the camera.
+    _hazeStart = hazeStart;
+    _hazeEnd = hazeEnd;
     final changed =
         size != _size ||
         minZoom != _minZoom ||
@@ -522,12 +521,7 @@ class MapController extends ChangeNotifier {
     if (terrain == null || size == null) return false;
 
     bool clear(double pitch) {
-      final view = MapViewport(
-        _camera.copyWith(pitch: pitch),
-        size,
-        terrain: terrain,
-        projection: _projection,
-      );
+      final view = _view(_camera.copyWith(pitch: pitch), size);
       // Well clear of the near plane, which lies a fiftieth of the way
       // to the center: an eye that only just clears a slope sees little
       // but that slope. (On level ground the eye is this high at a tilt

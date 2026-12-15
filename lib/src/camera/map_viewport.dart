@@ -79,12 +79,16 @@ class MapViewport {
   /// On a map with terrain, [terrain] supplies the heights of the ground.
   ///
   /// With [MapProjection.globe] (the default) the map is a globe when
-  /// zoomed out; see [globe].
+  /// zoomed out; see [globe]. [hazeStart] and [hazeEnd] say where a view
+  /// that reaches the horizon fades and ends ([fadeDistance],
+  /// [horizonDistance]), as multiples of [distance].
   MapViewport(
     this.camera,
     this.size, {
     this.terrain,
     MapProjection projection = MapProjection.globe,
+    this.hazeStart = 5,
+    this.hazeEnd = 9,
   }) : centerElevation = terrain?.centerElevation ?? 0,
        globe = MapGlobe.of(camera, projection) {
     final c = WebMercator.project(camera.center.wrapped);
@@ -218,13 +222,17 @@ class MapViewport {
     return least;
   }
 
+  /// Where the map starts to fade toward the horizon and where it ends,
+  /// as multiples of [distance]: the haze of the map's sky.
+  final double hazeStart, hazeEnd;
+
   /// The distance from the eye at which a steeply tilted view ends. The map
   /// fades out between [fadeDistance] and here.
-  double get horizonDistance => distance * 9;
+  double get horizonDistance => distance * hazeEnd;
 
   /// The distance from the eye at which the map starts to fade into the
   /// horizon.
-  double get fadeDistance => distance * 5;
+  double get fadeDistance => distance * hazeStart;
 
   /// Whether a sphere in scene space can be seen.
   bool isSphereVisible(double x, double y, double z, double radius) {

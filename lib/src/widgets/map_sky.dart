@@ -76,9 +76,16 @@ class MapSky {
   /// A sky that runs from [horizonColor] at the horizon to [zenithColor]
   /// straight up. Colors left out follow the map: day colors over a light
   /// map, night colors over a dark one.
-  const MapSky({this.zenithColor, this.horizonColor, this.sun})
-    : builder = null,
-      hazeColor = null;
+  const MapSky({
+    this.zenithColor,
+    this.horizonColor,
+    this.sun,
+    this.hazeStart = defaultHazeStart,
+    this.hazeEnd = defaultHazeEnd,
+  }) : assert(hazeStart > 0),
+       assert(hazeEnd > hazeStart),
+       builder = null,
+       hazeColor = null;
 
   /// A sky of your own: any `SkySource` of flutter_scene, such as a
   /// `PhysicalSkySource`, an `EnvironmentSkySource` for an environment
@@ -89,10 +96,22 @@ class MapSky {
   /// color your sky has at the horizon; left out, it is the map's
   /// background color. Keep the object: a new [MapSky.custom] with another
   /// [builder] creates the sky again.
-  const MapSky.custom(MapSkyBuilder this.builder, {this.hazeColor})
-    : zenithColor = null,
-      horizonColor = null,
-      sun = null;
+  const MapSky.custom(
+    MapSkyBuilder this.builder, {
+    this.hazeColor,
+    this.hazeStart = defaultHazeStart,
+    this.hazeEnd = defaultHazeEnd,
+  }) : assert(hazeStart > 0),
+       assert(hazeEnd > hazeStart),
+       zenithColor = null,
+       horizonColor = null,
+       sun = null;
+
+  /// Where the haze starts unless [hazeStart] says otherwise.
+  static const double defaultHazeStart = 5;
+
+  /// Where the haze ends unless [hazeEnd] says otherwise.
+  static const double defaultHazeEnd = 9;
 
   /// The color of the sky straight up, or null to follow the map.
   final Color? zenithColor;
@@ -109,6 +128,18 @@ class MapSky {
   /// For a [MapSky.custom]: the color the map fades into toward the horizon.
   final Color? hazeColor;
 
+  /// How far from the camera the map starts to fade into the haze of the
+  /// sky, as a multiple of the distance from the camera to the middle of
+  /// the view. 5 by default.
+  final double hazeStart;
+
+  /// How far from the camera the haze has taken the map over, as a
+  /// multiple of the distance from the camera to the middle of the view. 9
+  /// by default. This is also how far the map is drawn in a view that
+  /// shows the horizon: a larger value shows more of the distance and
+  /// needs more tiles for it.
+  final double hazeEnd;
+
   /// Whether this is a sky of your own ([MapSky.custom]).
   bool get isCustom => builder != null;
 
@@ -119,11 +150,20 @@ class MapSky {
       other.horizonColor == horizonColor &&
       other.sun == sun &&
       other.builder == builder &&
-      other.hazeColor == hazeColor;
+      other.hazeColor == hazeColor &&
+      other.hazeStart == hazeStart &&
+      other.hazeEnd == hazeEnd;
 
   @override
-  int get hashCode =>
-      Object.hash(zenithColor, horizonColor, sun, builder, hazeColor);
+  int get hashCode => Object.hash(
+    zenithColor,
+    horizonColor,
+    sun,
+    builder,
+    hazeColor,
+    hazeStart,
+    hazeEnd,
+  );
 }
 
 /// The colors of a built-in [MapSky] over a map of a given land color, in

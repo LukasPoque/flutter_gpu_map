@@ -577,6 +577,8 @@ class _GpuMapState extends State<GpuMap>
       _size,
       terrain: surface,
       projection: widget.projection,
+      hazeStart: widget.sky?.hazeStart ?? MapSky.defaultHazeStart,
+      hazeEnd: widget.sky?.hazeEnd ?? MapSky.defaultHazeEnd,
     );
     final haze = _updateSky(_scene!, viewport);
     terrain?.frame(viewport, _background, haze: haze);
@@ -807,6 +809,8 @@ class _GpuMapState extends State<GpuMap>
             maxZoom: widget.maxZoom,
             maxPitch: widget.maxPitch ?? (widget.sky == null ? 60 : 80),
             bounds: widget.cameraBounds,
+            hazeStart: widget.sky?.hazeStart ?? MapSky.defaultHazeStart,
+            hazeEnd: widget.sky?.hazeEnd ?? MapSky.defaultHazeEnd,
           );
         }
         return _GpuMapScope(
