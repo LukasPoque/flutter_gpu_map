@@ -1,0 +1,64 @@
+name: Release
+
+# A tag v<version> on a commit publishes that version to pub.dev and makes
+# the release on GitHub. How to cut a release: AGENTS.md, "Releases".
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: The tag fits pubspec.yaml and CHANGELOG.md
+        run: dart tool/release.dart check "$GITHUB_REF_NAME"
+      - run: flutter pub get
+      - run: dart format --output=none --set-exit-if-changed lib test hook tool example/lib
+      - run: flutter analyze
+      - run: flutter test
+
+  # pub.dev trusts this workflow instead of a stored password: the job
+  # proves with an OIDC token that it runs for this tag of this repository.
+  # Switch that on once, on the Admin page of the package on pub.dev
+  # (Automated publishing: this repository, tag pattern v{{version}}).
+  publish:
+    name: Publish to pub.dev
+    needs: check
+    permissions:
+      id-token: write
+    uses: dart-lang/setup-dart/.github/workflows/publish.yml@v1
+    with:
+      # An environment of this name with required reviewers makes every
+      # release wait for an approval.
+      environment: pub.dev
+
+  release:
+    name: Release on GitHub
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dart-lang/setup-dart@v1
+      - name: Create the release from the changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          dart tool/release.dart notes "$version" > "$RUNNER_TEMP/notes.md"
+          flags=()
+          case "$version" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"

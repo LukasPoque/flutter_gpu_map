@@ -1,0 +1,28 @@
+version: 2
+updates:
+  # The package: asks for a wider constraint when a dependency has a
+  # version that pubspec.yaml does not allow yet.
+  - package-ecosystem: pub
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      pub:
+        patterns: ['*']
+
+  # The example app, with its lock file.
+  - package-ecosystem: pub
+    directory: /example
+    schedule:
+      interval: monthly
+    groups:
+      pub-example:
+        patterns: ['*']
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']

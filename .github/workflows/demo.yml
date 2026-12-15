@@ -1,0 +1,52 @@
+name: Demo
+
+# Puts the example app on GitHub Pages. In the settings of the repository,
+# Pages has to build from "GitHub Actions".
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'lib/**'
+      - 'assets/**'
+      - 'hook/**'
+      - 'example/**'
+      - 'pubspec.yaml'
+      - '.github/workflows/demo.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build and deploy
+    # Pages of a private repository need a paid plan: wait until it is public.
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - uses: actions/configure-pages@v6
+        id: pages
+      # No keys: the demo shows what needs none. Start parameters come from
+      # the address, as in ?demo=buildings&terrain=1.
+      - name: Build the example for the web
+        working-directory: example
+        run: flutter build web --release --base-href "${{ steps.pages.outputs.base_path }}/"
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: example/build/web
+      - uses: actions/deploy-pages@v5
+        id: deployment

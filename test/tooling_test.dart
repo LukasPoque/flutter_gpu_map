@@ -1,0 +1,162 @@
+import 'package:flutter_test/flutter_test.dart';
+
+import '../tool/coverage.dart';
+import '../tool/release.dart';
+
+void main() {
+  group('coverage report', () {
+    const lcov = '''
+SF:lib/a.dart
+DA:1,1
+DA:2,0
+LF:10
+LH:9
+end_of_record
+SF:lib/b.dart
+LF:30
+LH:0
+end_of_record
+SF:lib/c.dart
+LF:0
+LH:0
+end_of_record
+''';
+
+    test('reads the lines of every file', () {
+      final files = readLcov(lcov);
+      expect(files.keys, ['lib/a.dart', 'lib/b.dart', 'lib/c.dart']);
+      expect(files['lib/a.dart'], (found: 10, hit: 9));
+      expect(files['lib/b.dart'], (found: 30, hit: 0));
+    });
+
+    test('adds up a file that is reported twice', () {
+      final files = readLcov(
+        'SF:lib/a.dart\nLF:4\nLH:1\nend_of_record\n'
+        'SF:lib/a.dart\r\nLF:6\r\nLH:2\r\nend_of_record\r\n',
+      );
+      expect(files['lib/a.dart'], (found: 10, hit: 3));
+    });
+
+    test('the total counts lines, not files', () {
+      expect(totalPercent(readLcov(lcov)), closeTo(22.5, 1e-9));
+    });
+
+    test('nothing to cover is fully covered', () {
+      expect(totalPercent(readLcov('')), 100);
+      expect(describe(readLcov('')), contains('100.0 %'));
+    });
+
+    test('lists the files with the most lines not run first', () {
+      final text = describe(readLcov(lcov));
+      expect(text, contains('22.5 % (9 of 40 lines in 3 files)'));
+      expect(text.indexOf('lib/b.dart'), lessThan(text.indexOf('lib/a.dart')));
+      // A file that is covered completely is not listed.
+      expect(text, isNot(contains('lib/c.dart')));
+    });
+
+    test('writes a table for the summary of a workflow', () {
+      final text = describe(readLcov(lcov), markdown: true, worst: 1);
+      expect(text, startsWith('### Test coverage: 22.5 %'));
+      expect(text, contains('| `lib/b.dart` | 0.0 % | 30 |'));
+      expect(text, isNot(contains('lib/a.dart')));
+    });
+  });
+
+  group('release check', () {
+    const pubspec = 'name: some_package\nversion: 1.2.3\n';
+    const changelog = '''
+## Unreleased
+
+## 1.2.3
+
+* A new thing.
+* **Breaking:** an old thing is gone.
+
+## 1.2.2
+
+* A fix.
+''';
+
+    test('reads the version of a tag', () {
+      expect(versionOfTag('v1.2.3'), '1.2.3');
+      expect(versionOfTag('v2.0.0-beta.1'), '2.0.0-beta.1');
+      expect(versionOfTag('1.2.3'), isNull);
+      expect(versionOfTag('v1.2'), isNull);
+      expect(versionOfTag('release-1.2.3'), isNull);
+    });
+
+    test('reads the version of a pubspec', () {
+      expect(pubspecVersion(pubspec), '1.2.3');
+      expect(pubspecVersion('version: "0.1.0+4" # first\n'), '0.1.0+4');
+      expect(pubspecVersion('name: x\n  version: 9.9.9\n'), isNull);
+      expect(pubspecVersion('name: x\n'), isNull);
+    });
+
+    test('cuts the section of a version out of the changelog', () {
+      expect(
+        changelogSection(changelog, '1.2.3'),
+        '* A new thing.\n* **Breaking:** an old thing is gone.',
+      );
+      expect(changelogSection(changelog, '1.2.2'), '* A fix.');
+      expect(changelogSection(changelog, 'Unreleased'), '');
+      expect(changelogSection(changelog, '1.2'), isNull);
+      expect(changelogSection(changelog, '9.9.9'), isNull);
+    });
+
+    test('knows headings with brackets and dates', () {
+      const dated = '## [1.2.3] - 2026-01-01\n\n* Text.\n### Sub\n* More.\n';
+      expect(changelogSection(dated, '1.2.3'), '* Text.\n### Sub\n* More.');
+    });
+
+    test('a release in order has no problems', () {
+      expect(
+        releaseProblems(tag: 'v1.2.3', pubspec: pubspec, changelog: changelog),
+        isEmpty,
+      );
+    });
+
+    test('a tag that is not a release tag is refused', () {
+      expect(
+        releaseProblems(tag: '1.2.3', pubspec: pubspec, changelog: changelog),
+        [contains('not a release tag')],
+      );
+    });
+
+    test('the tag has to be the version of the pubspec', () {
+      expect(
+        releaseProblems(tag: 'v1.2.2', pubspec: pubspec, changelog: changelog),
+        [contains('pubspec.yaml says 1.2.3')],
+      );
+    });
+
+    test('the changelog needs notes for the version', () {
+      expect(
+        releaseProblems(
+          tag: 'v1.2.3',
+          pubspec: pubspec,
+          changelog: '## 1.2.2\n\n* A fix.\n',
+        ),
+        [contains('no section "## 1.2.3"')],
+      );
+      expect(
+        releaseProblems(
+          tag: 'v1.2.3',
+          pubspec: pubspec,
+          changelog: '## 1.2.3\n\n## 1.2.2\n\n* A fix.\n',
+        ),
+        [contains('is empty')],
+      );
+    });
+
+    test('entries that are still unreleased are a problem', () {
+      expect(
+        releaseProblems(
+          tag: 'v1.2.3',
+          pubspec: pubspec,
+          changelog: '## Unreleased\n\n* Forgotten.\n\n$changelog',
+        ),
+        [contains('still has entries under "## Unreleased"')],
+      );
+    });
+  });
+}

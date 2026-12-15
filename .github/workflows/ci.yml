@@ -1,0 +1,149 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Every Monday: a new Flutter or a new version of a dependency can break
+    # the package without a commit here.
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (Flutter ${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: stable
+            version: ''
+          # The oldest Flutter the pubspec allows.
+          - name: '3.47'
+            version: 3.47.x
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ matrix.version }}
+          cache: true
+      - run: flutter --version
+      - run: flutter pub get
+      # The formatter changes with the Dart version, so only the newest counts.
+      - name: Format
+        if: matrix.name == 'stable'
+        run: dart format --output=none --set-exit-if-changed lib test hook tool example/lib
+      - name: Analyze
+        run: flutter analyze
+      - name: Analyze the example
+        working-directory: example
+        run: flutter analyze
+      - name: Test
+        run: flutter test --coverage
+      - name: Coverage
+        if: matrix.name == 'stable'
+        run: dart tool/coverage.dart --min 68 --markdown >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: matrix.name == 'stable'
+        with:
+          name: coverage
+          path: coverage/lcov.info
+          if-no-files-found: error
+
+  dependencies:
+    name: Dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      # The lower bounds in pubspec.yaml have to work, not only the versions
+      # that pub picks today. Only the direct dependencies are taken down:
+      # the oldest versions of what they depend on are theirs to keep working.
+      - name: Oldest versions of the direct dependencies
+        run: |
+          direct=$(flutter pub deps --json | jq -r '.packages[] | select(.kind == "direct" and .source == "hosted") | .name')
+          flutter pub downgrade $direct
+          flutter analyze lib test hook tool
+          flutter test
+      - name: Newest versions of all dependencies
+        run: |
+          flutter pub upgrade
+          flutter analyze lib test hook tool
+          flutter test
+          {
+            echo '### Dependencies'
+            echo '```'
+            flutter pub outdated || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish, dry run
+        run: flutter pub publish --dry-run
+      # The points pub.dev will give the package. Twenty may be missing
+      # before the step fails: ten are lost because flutter_scene does not
+      # count as ready for Wasm, ten more while the repository is private
+      # and its address cannot be checked.
+      - name: Score on pub.dev
+        run: |
+          dart pub global activate pana
+          dart pub global run pana --no-warning --exit-code-threshold 20 --flutter-sdk "$FLUTTER_ROOT" .
+
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: web
+            os: ubuntu-latest
+            command: flutter build web
+          - target: android
+            os: ubuntu-latest
+            command: flutter build apk --debug
+          - target: linux
+            os: ubuntu-latest
+            command: flutter build linux
+          - target: windows
+            os: windows-latest
+            command: flutter build windows
+          - target: macos
+            os: macos-latest
+            command: flutter build macos
+          - target: ios
+            os: macos-latest
+            command: flutter build ios --no-codesign
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        if: matrix.target == 'android'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Linux build tools
+        if: matrix.target == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+      # Building the example also runs the build hook that compiles the
+      # materials, with the shader compiler of each platform.
+      - name: Build the example
+        working-directory: example
+        run: ${{ matrix.command }}
