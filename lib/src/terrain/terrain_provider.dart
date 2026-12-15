@@ -446,7 +446,7 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
     final wantedId = tile.ancestorAt(wantedZoom);
     final wanted = _request(source, wantedId);
     if (wanted.tile case final dem?) {
-      return _sample(tile, wantedId, dem, isFinal: true);
+      return _sampleBesideOthers(source, tile, wantedId, dem);
     }
     // Meanwhile, or instead when there is no such tile: the nearest loaded
     // ancestor.
@@ -462,13 +462,70 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
     return TerrainGrid.flat(tile, isFinal: isFinal);
   }
 
+  /// The grid of [tile] from its elevation tile [dem], made to meet the
+  /// grids of the tiles beside it.
+  ///
+  /// Where [tile] lies on an edge of [dem], the ground there is known only
+  /// from [dem] and the elevation tile across the edge together. Two grids
+  /// that each stopped at their own last pixel would stand apart by the
+  /// height the ground gains over one pixel: a step of many meters on a
+  /// steep slope. So along such an edge:
+  ///
+  /// * a grid that is already final beside this one gives its heights, since
+  ///   layers have built on them;
+  /// * otherwise the elevation tile across the edge is read, and waited for
+  ///   while it is on its way (the grid is provisional until then);
+  /// * otherwise, at the rim of the view, the grid ends at its own last
+  ///   pixel, and whoever comes to lie beside it later takes its edge.
+  TerrainGrid _sampleBesideOthers(
+    ResolvedTileSource source,
+    TileId tile,
+    TileId demId,
+    ElevationTile dem,
+  ) {
+    final finished = <(int, int, TerrainGrid)>[];
+    final around = <(int, int), ElevationTile>{};
+    var waiting = false;
+    for (final neighbor in elevationNeighbors(tile, demId)) {
+      final beside = _grids[neighbor.beside]?.grid;
+      final settled = beside != null && beside.isFinal;
+      if (settled) finished.add((neighbor.dx, neighbor.dy, beside));
+      var other = _dem[neighbor.dem];
+      if (!settled && other?.tile == null && _cover.contains(neighbor.beside)) {
+        // The tile across the edge is drawn too and needs these heights
+        // anyway.
+        other = _request(source, neighbor.dem);
+      }
+      if (other == null) continue;
+      if (other.tile case final heights?) {
+        other.lastUsedFrame = _frame;
+        around[(neighbor.dx, neighbor.dy)] = heights;
+      } else if (!settled && other.loading) {
+        waiting = true;
+      }
+    }
+    return _sample(
+      tile,
+      demId,
+      dem,
+      isFinal: !waiting,
+      neighbors: around.isEmpty ? null : (dx, dy) => around[(dx, dy)],
+      finished: finished,
+    );
+  }
+
   TerrainGrid _sample(
     TileId tile,
     TileId demId,
     ElevationTile dem, {
     required bool isFinal,
+    ElevationNeighbors? neighbors,
+    List<(int, int, TerrainGrid)> finished = const [],
   }) {
-    if (dem.min == dem.max && dem.min == 0) {
+    if (dem.min == dem.max &&
+        dem.min == 0 &&
+        neighbors == null &&
+        finished.every((entry) => entry.$3.isFlat && entry.$3.minHeight == 0)) {
       return TerrainGrid.flat(tile, isFinal: isFinal);
     }
     const n = gridCells;
@@ -488,7 +545,25 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
       for (var i = 0; i <= n; i++) {
         final mx = (tile.x + i / n) / tiles;
         heights[j * (n + 1) + i] =
-            dem.sample(mx * demTiles - demId.x, v) * scale;
+            dem.sample(mx * demTiles - demId.x, v, neighbors: neighbors) *
+            scale;
+      }
+    }
+    // The edges and corners shared with final grids, as those have them.
+    for (final (dx, dy, beside) in finished) {
+      final columns = dx == 0
+          ? [for (var i = 0; i <= n; i++) i]
+          : [dx < 0 ? 0 : n];
+      final rows = dy == 0
+          ? [for (var j = 0; j <= n; j++) j]
+          : [dy < 0 ? 0 : n];
+      for (final j in rows) {
+        for (final i in columns) {
+          heights[j * (n + 1) + i] = beside.heightAt(
+            dx == 0 ? i / n : (dx < 0 ? 1 : 0),
+            dy == 0 ? j / n : (dy < 0 ? 1 : 0),
+          );
+        }
       }
     }
     return TerrainGrid(tile, n, heights, isFinal: isFinal);

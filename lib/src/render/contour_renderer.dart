@@ -49,6 +49,11 @@ class _ContourTile {
   /// Where heights may be written, waiting to be drawn into [labels].
   List<LabelCandidate>? pendingLabels;
   LabelSet? labels;
+
+  /// The elevation tiles across the edges of this tile's own that were not
+  /// there when the lines were traced, so that the lines stop at the last
+  /// pixel of their own data. When one arrives the lines are traced again.
+  List<ElevationNeighbor> open = const [];
 }
 
 class _Slot {
@@ -113,6 +118,9 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
 
   final _dem = <TileId, _Dem>{};
   final _tiles = <TileId, _ContourTile>{};
+
+  /// The tiles of this frame.
+  var _wanted = <TileId>{};
   final _stale = <_ContourTile>[];
   final _slots = <_DrawKey, _Slot>{};
   final _freeSlots = <_Slot>[];
@@ -256,11 +264,19 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
     }
 
     final cover = viewport.coverTiles(minZoom: 0, maxZoom: _maxTileZoom);
+    _wanted = {for (final covered in cover) covered.id};
     final draws = <_DrawKey>{};
     var waiting = false;
     for (final covered in cover) {
       final id = covered.id;
-      final own = _tiles[id];
+      var own = _tiles[id];
+      if (own != null && own.ready && _neighborsCame(own)) {
+        // Its lines can now be traced up to the tile beside it. The old
+        // ones stay on screen meanwhile.
+        _stale.add(own);
+        _tiles.remove(id);
+        own = null;
+      }
       if (own != null && own.ready) {
         draws.add((covered.wrap, own, id));
         continue;
@@ -526,10 +542,54 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
       _tiles[id] = _ContourTile(id, _generation)..ready = true;
       return false;
     }
+    // The ground along an edge of the elevation tile is known only together
+    // with the tile across it: without, the lines of two map tiles would
+    // not meet there.
+    final around = <(int, int), ElevationTile>{};
+    final open = <ElevationNeighbor>[];
+    var pending = false;
+    for (final neighbor in elevationNeighbors(id, demId)) {
+      var other = _dem[neighbor.dem];
+      if (other == null) {
+        // Asked for only when the tile across the edge is drawn too, which
+        // needs these heights anyway.
+        if (!_wanted.contains(neighbor.beside)) {
+          open.add(neighbor);
+          continue;
+        }
+        if (_activeLoads >= _maxConcurrentLoads) {
+          pending = true;
+          continue;
+        }
+        other = _dem[neighbor.dem] = _Dem();
+        _load(source, neighbor.dem, other);
+      }
+      other.lastUsedFrame = _frame;
+      if (other.loading) {
+        pending = true;
+      } else if (other.tile case final loaded?) {
+        around[(neighbor.dx, neighbor.dy)] = loaded;
+      } else if (other.failed) {
+        open.add(neighbor);
+      }
+    }
+    if (pending) return false;
     final terrain = _terrain?.gridFor(id);
     if (terrain != null && !terrain.isFinal) return false;
     if (_activeBuilds < _maxConcurrentBuilds) {
-      _build(id, demId, heights, terrain);
+      _build(id, demId, heights, terrain, around, open);
+    }
+    return false;
+  }
+
+  /// Whether elevation that [tile] was traced without is there now, or is
+  /// about to be asked for because the tile across that edge is drawn.
+  bool _neighborsCame(_ContourTile tile) {
+    for (final neighbor in tile.open) {
+      final dem = _dem[neighbor.dem];
+      if (dem == null ? _wanted.contains(neighbor.beside) : dem.tile != null) {
+        return true;
+      }
     }
     return false;
   }
@@ -579,13 +639,21 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
     TileId demId,
     ElevationTile dem,
     TerrainGrid? terrain,
+    Map<(int, int), ElevationTile> around,
+    List<ElevationNeighbor> open,
   ) async {
-    final tile = _tiles[id] = _ContourTile(id, _generation);
+    final tile = _tiles[id] = _ContourTile(id, _generation)..open = open;
     _activeBuilds++;
     try {
       final job = ContourBuildJob(
         tile: id,
-        heights: sampleHeights(id, _cells, demId, dem),
+        heights: sampleHeights(
+          id,
+          _cells,
+          demId,
+          dem,
+          neighbors: around.isEmpty ? null : (dx, dy) => around[(dx, dy)],
+        ),
         cells: _cells,
         interval: layer.interval ?? contourIntervalFor(id.z),
         majorEvery: layer.majorEvery,

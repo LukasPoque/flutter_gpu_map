@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' show Color, Offset, Size;
@@ -114,6 +115,90 @@ void main() {
       expect(dem.sample(0.5, 0.5), closeTo(150, 1e-9));
       expect(dem.sample(0, 0), 0);
       expect(dem.sample(1, 1), 300);
+    });
+
+    test('sampling at an edge reads the tile beside it', () {
+      // Two tiles side by side; the heights rise by 10 per pixel to the east.
+      final west = ElevationTile(2, Float32List.fromList([0, 10, 0, 10]));
+      final east = ElevationTile(2, Float32List.fromList([20, 30, 20, 30]));
+      ElevationTile? besideWest(int dx, int dy) =>
+          dx == 1 && dy == 0 ? east : null;
+      ElevationTile? besideEast(int dx, int dy) =>
+          dx == -1 && dy == 0 ? west : null;
+
+      // The shared edge lies halfway between the last pixel of one tile and
+      // the first pixel of the other, and both tiles say so.
+      expect(west.sample(1, 0.5, neighbors: besideWest), 15);
+      expect(east.sample(0, 0.5, neighbors: besideEast), 15);
+      // Inside the tile nothing changes.
+      expect(west.sample(0.5, 0.5, neighbors: besideWest), 5);
+      // An edge without a neighbor keeps the height of its last pixel.
+      expect(west.sample(0, 0.5, neighbors: besideWest), 0);
+      expect(west.sample(1, 0.5, neighbors: (dx, dy) => null), 10);
+    });
+
+    test('sampling at a corner reads the three tiles around it', () {
+      ElevationTile level(double height) =>
+          ElevationTile(2, Float32List.fromList(List.filled(4, height)));
+      final tiles = {
+        (0, 0): level(0),
+        (1, 0): level(100),
+        (0, 1): level(200),
+        (1, 1): level(300),
+      };
+      // Every tile says the same about the corner where the four meet.
+      for (final MapEntry(key: (x, y), value: tile) in tiles.entries) {
+        expect(
+          tile.sample(
+            1.0 - x,
+            1.0 - y,
+            neighbors: (dx, dy) => tiles[(x + dx, y + dy)],
+          ),
+          150,
+          reason: 'tile $x, $y',
+        );
+      }
+      // A neighbor with another number of pixels is not read.
+      final other = ElevationTile(1, Float32List.fromList([900]));
+      expect(tiles[(0, 0)]!.sample(1, 0.5, neighbors: (dx, dy) => other), 0);
+    });
+
+    test('a tile reads the elevation tiles across the edges it lies on', () {
+      const dem = TileId(10, 544, 359);
+      // Inside the elevation tile there is nothing to read elsewhere.
+      expect(elevationNeighbors(const TileId(12, 2177, 1437), dem), isEmpty);
+
+      // On its west edge: the elevation tile to the west.
+      final west = elevationNeighbors(const TileId(12, 2176, 1437), dem);
+      expect(west, hasLength(1));
+      expect((west.single.dx, west.single.dy), (-1, 0));
+      expect(west.single.dem, const TileId(10, 543, 359));
+      expect(west.single.beside, const TileId(12, 2175, 1437));
+
+      // In its north-west corner: west, north and the one across the corner.
+      final corner = elevationNeighbors(const TileId(12, 2176, 1436), dem);
+      expect(
+        {for (final n in corner) (n.dx, n.dy)},
+        {(-1, -1), (0, -1), (-1, 0)},
+      );
+      final across = corner.firstWhere((n) => n.dx == -1 && n.dy == -1);
+      expect(across.dem, const TileId(10, 543, 358));
+      expect(across.beside, const TileId(12, 2175, 1435));
+
+      // The elevation tile itself touches all eight around it.
+      expect(elevationNeighbors(dem, dem), hasLength(8));
+    });
+
+    test('elevation tiles go around the world but end at its top', () {
+      const first = TileId(2, 0, 0);
+      final neighbors = elevationNeighbors(first, first);
+      // Nothing lies north of the first row; west of the first column lies
+      // the last one.
+      expect(neighbors, hasLength(5));
+      expect(neighbors.every((n) => n.dy >= 0), isTrue);
+      final west = neighbors.firstWhere((n) => n.dx == -1 && n.dy == 0);
+      expect(west.dem, const TileId(2, 3, 0));
+      expect(west.beside, const TileId(2, 3, 0));
     });
   });
 
@@ -657,6 +742,192 @@ void main() {
         expect(provider.elevationAt(camera.center), greaterThan(0));
         expect(provider.maxHeight, greaterThan(0));
         expect(provider.minHeight, 0);
+      });
+    });
+
+    /// The heights of a world whose ground depends on the place only, so
+    /// that it continues from one elevation tile into the next. A tile has
+    /// 16 by 16 heights; its "image" is its own name, as [named] serves it.
+    /// West of column [seaBefore] of the elevation tiles everything is sea.
+    ElevationDecoder world({int seaBefore = 0}) =>
+        (bytes, encoding, minElevation) async {
+          final name = utf8.decode(bytes).split('/').map(int.parse).toList();
+          final x = name[1], y = name[2];
+          const n = 16;
+          final heights = Float32List(n * n);
+          if (x >= seaBefore) {
+            for (var py = 0; py < n; py++) {
+              for (var px = 0; px < n; px++) {
+                final gx = x * n + px, gy = y * n + py;
+                heights[py * n + px] = 100 + (gx % 97) * 7.0 + (gy % 89) * 5.0;
+              }
+            }
+          }
+          return ElevationTile(n, heights);
+        };
+
+    MockClient named(List<String> requested) => MockClient((request) async {
+      final path = request.url.path; // Such as /10/543/359.png
+      requested.add(path);
+      return http.Response.bytes(
+        utf8.encode(path.substring(1, path.length - 4)),
+        200,
+      );
+    });
+
+    TerrainProvider providerOf(
+      ElevationDecoder decoder,
+      List<String> requested,
+    ) {
+      final provider = TerrainProvider(
+        const MapTerrain(
+          source: ElevationSource.xyz('https://dem.test/{z}/{x}/{y}.png'),
+        ),
+        onChanged: () {},
+        decoder: decoder,
+        httpClient: named(requested),
+      );
+      addTearDown(provider.dispose);
+      return provider;
+    }
+
+    /// Draws frames until the grids of [tiles] are final.
+    Future<void> settle(
+      TerrainProvider provider,
+      MapViewport viewport,
+      Iterable<TileId> tiles,
+    ) async {
+      for (var i = 0; i < 200; i++) {
+        provider.frame(viewport, const Color(0xFFFFFFFF));
+        if (tiles.every((id) => provider.gridFor(id).isFinal)) return;
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      fail('The grids did not become final.');
+    }
+
+    /// Expects the east edge of [west] to lie on the west edge of [east].
+    void expectSideBySide(TerrainGrid west, TerrainGrid east) {
+      final n = west.cells, side = n + 1;
+      expect(east.cells, n);
+      for (var j = 0; j <= n; j++) {
+        expect(
+          west.heights[j * side + n],
+          closeTo(east.heights[j * side], 1e-3),
+          reason: '${west.tile} and ${east.tile}, row $j',
+        );
+      }
+    }
+
+    /// Expects the south edge of [north] to lie on the north edge of [south].
+    void expectOneBelowTheOther(TerrainGrid north, TerrainGrid south) {
+      final n = north.cells, side = n + 1;
+      expect(south.cells, n);
+      for (var i = 0; i <= n; i++) {
+        expect(
+          north.heights[n * side + i],
+          closeTo(south.heights[i], 1e-3),
+          reason: '${north.tile} and ${south.tile}, column $i',
+        );
+      }
+    }
+
+    // Four tiles of zoom 12 around a corner where four elevation tiles of
+    // zoom 10 meet.
+    const nw = TileId(12, 2175, 1435), ne = TileId(12, 2176, 1435);
+    const sw = TileId(12, 2175, 1436), se = TileId(12, 2176, 1436);
+    final corner = LatLng(
+      WebMercator.latFromY(1436 / 4096),
+      2176 / 4096 * 360 - 180,
+    );
+    final aroundCorner = MapViewport(
+      MapCamera(center: corner, zoom: 12),
+      const Size(800, 600),
+    );
+
+    testWidgets('grids meet where two elevation tiles meet', (tester) async {
+      final provider = providerOf(world(), []);
+      await tester.runAsync(() async {
+        await settle(provider, aroundCorner, [nw, ne, sw, se]);
+        final grids = {
+          for (final id in [nw, ne, sw, se]) id: provider.gridFor(id),
+        };
+        expect(grids.values.every((grid) => !grid.isFlat), isTrue);
+        expectSideBySide(grids[nw]!, grids[ne]!);
+        expectSideBySide(grids[sw]!, grids[se]!);
+        expectOneBelowTheOther(grids[nw]!, grids[sw]!);
+        expectOneBelowTheOther(grids[ne]!, grids[se]!);
+
+        // The edge is the ground between the two tiles, not the last pixel
+        // of one of them: the slope goes on across it.
+        final n = TerrainProvider.gridCells;
+        final row = (n ~/ 2) * (n + 1);
+        final before = grids[sw]!.heights[row + n - 1];
+        final edge = grids[sw]!.heights[row + n];
+        final after = grids[se]!.heights[row + 1];
+        expect(edge, greaterThan(before));
+        expect(after, greaterThan(edge));
+        expect(edge - before, closeTo(after - edge, 1e-3));
+      });
+    });
+
+    testWidgets('a tile of the sea meets the land beside it', (tester) async {
+      final provider = providerOf(world(seaBefore: 544), []);
+      await tester.runAsync(() async {
+        await settle(provider, aroundCorner, [nw, ne, sw, se]);
+        expect(provider.gridFor(ne).isFlat, isFalse);
+        expectSideBySide(provider.gridFor(nw), provider.gridFor(ne));
+        expectSideBySide(provider.gridFor(sw), provider.gridFor(se));
+      });
+    });
+
+    testWidgets('elevation beside the view is not asked for', (tester) async {
+      final requested = <String>[];
+      final provider = providerOf(world(), requested);
+      // A view of little more than the tile in the corner of its elevation
+      // tile: the tiles west and north of it are not drawn.
+      final center = WebMercator.unproject(2176.5 / 4096, 1436.5 / 4096);
+      final viewport = MapViewport(
+        MapCamera(center: center, zoom: 12),
+        const Size(200, 200),
+      );
+      final cover = [
+        for (final covered in viewport.coverTiles(
+          minZoom: 0,
+          maxZoom: TerrainProvider.maxCoverZoom,
+        ))
+          covered.id,
+      ];
+      expect(cover, contains(se));
+      expect(cover, isNot(contains(sw)));
+      expect(cover, isNot(contains(ne)));
+      await tester.runAsync(() async {
+        // The tile does not wait for neighbors that are not coming.
+        await settle(provider, viewport, cover);
+        expect(requested.toSet(), {
+          for (final id in cover) '/${id.z - 2}/${id.x >> 2}/${id.y >> 2}.png',
+        });
+      });
+    });
+
+    testWidgets('a tile that comes into view takes the edge of the one '
+        'that was there', (tester) async {
+      final provider = providerOf(world(), []);
+      final center = WebMercator.unproject(2176.5 / 4096, 1436.5 / 4096);
+      final alone = MapViewport(
+        MapCamera(center: center, zoom: 12),
+        const Size(200, 200),
+      );
+      await tester.runAsync(() async {
+        await settle(provider, alone, [se]);
+        final first = provider.gridFor(se);
+
+        await settle(provider, aroundCorner, [nw, ne, sw, se]);
+        // What was built on the first grid stays valid.
+        expect(identical(provider.gridFor(se), first), isTrue);
+        expectSideBySide(provider.gridFor(sw), first);
+        expectOneBelowTheOther(provider.gridFor(ne), first);
+        expectSideBySide(provider.gridFor(nw), provider.gridFor(ne));
+        expectOneBelowTheOther(provider.gridFor(nw), provider.gridFor(sw));
       });
     });
 

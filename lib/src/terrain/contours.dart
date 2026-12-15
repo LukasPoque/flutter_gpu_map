@@ -212,12 +212,17 @@ void _chain(
 
 /// The heights of [tile] on a grid of [cells] squares per side, sampled
 /// from [dem], the elevation tile [demId] that contains it.
+///
+/// Where [tile] lies on an edge of [dem], [neighbors] gives the elevation
+/// tiles across it (see [elevationNeighbors]), so that the tiles on both
+/// sides get the same heights along that edge and their lines meet.
 Float32List sampleHeights(
   TileId tile,
   int cells,
   TileId demId,
-  ElevationTile dem,
-) {
+  ElevationTile dem, {
+  ElevationNeighbors? neighbors,
+}) {
   assert(tile.isDescendantOrSelf(demId));
   final side = cells + 1;
   final out = Float32List(side * side);
@@ -229,6 +234,7 @@ Float32List sampleHeights(
       out[j * side + i] = dem.sample(
         u0 + i / cells * scale,
         v0 + j / cells * scale,
+        neighbors: neighbors,
       );
     }
   }

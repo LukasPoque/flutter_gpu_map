@@ -109,6 +109,45 @@ void main() {
     expect(whole[4], 300);
   });
 
+  test('tiles on both sides of an edge of the elevation tiles get the same '
+      'heights there', () {
+    // Two elevation tiles side by side, rising by 100 per pixel to the east.
+    ElevationTile rising(double from) => ElevationTile(
+      4,
+      Float32List.fromList([
+        for (var y = 0; y < 4; y++)
+          for (var x = 0; x < 4; x++) from + x * 100.0,
+      ]),
+    );
+    final west = rising(0), east = rising(400);
+    const westId = TileId(10, 499, 300), eastId = TileId(10, 500, 300);
+    // Two tiles that touch across that edge, away from the other edges.
+    const left = TileId(12, 1999, 1201), right = TileId(12, 2000, 1201);
+
+    final leftHeights = sampleHeights(
+      left,
+      2,
+      westId,
+      west,
+      neighbors: (dx, dy) => dx == 1 && dy == 0 ? east : null,
+    );
+    final rightHeights = sampleHeights(
+      right,
+      2,
+      eastId,
+      east,
+      neighbors: (dx, dy) => dx == -1 && dy == 0 ? west : null,
+    );
+    // The last column of one tile is the first column of the other: the
+    // ground halfway between the pixels at 300 and at 400.
+    for (var j = 0; j < 3; j++) {
+      expect(leftHeights[j * 3 + 2], closeTo(350, 1e-3));
+      expect(rightHeights[j * 3], closeTo(350, 1e-3));
+    }
+    // Alone, a tile ends at the height of its last pixel.
+    expect(sampleHeights(left, 2, westId, west)[2], closeTo(300, 1e-3));
+  });
+
   group('heights written on the lines', () {
     // A tile 1000 units wide; a label 60 units long.
     List<LabelCandidate> place(List<double> line, {double spacing = 400}) =>
