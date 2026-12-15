@@ -1,5 +1,16 @@
 ## Unreleased
 
+* On a map with terrain (or with a 3D model as its ground) the eye of the
+  camera no longer ends up inside a hill. A camera that is tilted far
+  stands low and well behind the place it looks at; where a slope rises
+  there, the tilt is lowered just enough to lift the eye over it, and it
+  eases back to the tilt that was asked for when the ground allows it.
+* Fixed: on a map with terrain, a tilted view from high ground onto much
+  lower ground (from a summit into the valley behind it) showed the
+  background color where the valley should be. The map was drawn only as
+  far as the line of sight reaches at the height of the ground in the
+  middle of the view; it now follows the line of sight down to the ground
+  it meets.
 * Contour lines follow the zoom further in. From zoom 15 on the lines are
   10 m apart (20 m before), and they are traced for the zoom of the view up
   to zoom 19 instead of 14, so the heights on them stay as close together

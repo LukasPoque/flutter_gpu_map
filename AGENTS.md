@@ -62,7 +62,7 @@ carry the setup in the example but have not been run.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 482 tests, no GPU and no network needed |
+| Tests | `test/`, 492 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -1145,13 +1145,21 @@ animations, or a renderer that called `host.requestFrame()`.
 
 `MapViewport` is immutable and holds the geometry of one camera pose:
 eye position, conversions between screen, map and scene, the list of tiles
-in view (`coverTiles`), visible bounds, far plane. With terrain or a ground
+in view (`coverTiles`), visible bounds, far plane. The far end of the view
+(`farDistance`) is where the top of the screen meets the ground: on level
+ground a matter of the tilt, on terrain found by following the line of
+sight through the upper part of the screen down to the ground, which from
+a summit lies far below and far away. With terrain or a ground
 layer it works on the real surface (`ViewportTerrain`, `MapGroundSurface`),
 with the globe on the sphere.
 
 `MapController` holds the camera, runs animations (`flyTo`, `animateTo`,
 flings) and implements the anchored gestures: the point under the pointer
-stays there while dragging and zooming.
+stays there while dragging and zooming. Before every frame it keeps the eye
+out of the ground (`keepAboveGround`): where the eye of a far tilted camera
+would be inside a slope (`MapViewport.eyeClearance`), the tilt is lowered
+until it is clear by 7 % of the distance to the center, and it eases back
+to the tilt that was asked for when the ground allows it.
 
 ### 5.3 Draw order
 
