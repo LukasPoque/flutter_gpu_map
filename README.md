@@ -11,6 +11,8 @@ scene.
 
 ![The map as 3D Tiles, as terrain with contour lines, as a city with 3D buildings, and as a globe](doc/images/tour.webp)
 
+Try the [live demo](https://lukaspoque.github.io/flutter_gpu_map/) in your browser.
+
 ```dart
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 
@@ -403,6 +405,9 @@ cache.policy = MapCachePolicy.cacheOnly;
 ## Example application
 
 The `example` folder contains an application that shows all capabilities.
+The [live demo](https://lukaspoque.github.io/flutter_gpu_map/) is the web build of this application. It uses no API
+keys. Add start parameters to the address to set the view, for example
+[terrain with contour lines](https://lukaspoque.github.io/flutter_gpu_map/?demo=buildings&terrain=1&hillshade=1&contours=1&lat=47.42&lng=10.98&zoom=12&pitch=60).
 
 ```sh
 cd example

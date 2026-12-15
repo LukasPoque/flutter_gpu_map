@@ -22,6 +22,9 @@ of them, replacing them where it stands.
 flutter run -d chrome   # or any other device
 ```
 
+The web build of this example, without keys, is online at
+<https://lukaspoque.github.io/flutter_gpu_map/>.
+
 On the web the view can be set from the URL, for example
 `?demo=buildings&lat=40.7128&lng=-74.006&zoom=15.5&pitch=55&theme=dark` or
 `?terrain=1&hillshade=1&contours=1&lat=47.42&lng=10.98&zoom=12&pitch=60`,

@@ -1546,8 +1546,8 @@ dependency can break the package without a commit):
 
 `.github/dependabot.yml` asks for updates of the dependencies and of the
 actions. `.github/workflows/demo.yml` puts the example on GitHub Pages
-after a push to `main`, once the repository is public (Pages set to
-"GitHub Actions" in its settings).
+(<https://lukaspoque.github.io/flutter_gpu_map/>) after a push to `main` that changes the package or the example
+(Pages is set to "GitHub Actions" in the settings of the repository).
 
 ### 6.3 Tests
 
