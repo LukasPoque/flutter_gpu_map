@@ -62,7 +62,7 @@ carry the setup in the example but have not been run.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 476 tests, no GPU and no network needed |
+| Tests | `test/`, 482 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -279,6 +279,14 @@ Gestures:
 north up and flat. Without `doubleTapZoom` a single tap is reported at
 once instead of after the wait for a second tap. `controller.isMoving`
 says whether a gesture, momentum or an animation is under way.
+
+In a browser, the right button and (on macOS) Ctrl + click open the
+context menu, which would take the gesture that turns the map. While the
+mouse is over a map that can be turned or tilted, `MapGestures` switches
+that menu off (`BrowserContextMenu`) and gives it back when the mouse
+leaves. It also forgets a mouse press whose release never arrived: the web
+engine reports such a mouse as hovering without lifting the pointer, and
+the gesture recognizers would take every later drag for a pinch.
 
 ### 4.4 Globe
 
@@ -524,15 +532,27 @@ alpha is the strength), `lightDirection` and `exaggeration` tune it.
 **Contour lines.** `ContourLayer` draws lines of equal height, traced from
 the elevation data and sharp at any zoom. `interval` is the height between
 two lines in meters; left out, it follows the zoom, from 500 m on a map of a
-mountain range to 20 m on a hiking map. Every `majorEvery`-th line is drawn
-in `majorColor` and `majorWidth`. The layer hides below `minZoom` (9).
+mountain range to 20 m on a hiking map and 10 m from zoom 15 on. Every
+`majorEvery`-th line is drawn in `majorColor` and `majorWidth`. The layer
+hides below `minZoom` (9).
 
 The major lines carry their height in meters above sea level, written along
 the line the way a printed map has it: the numbers follow the line, keep to
 its straighter stretches, interrupt it under them and make room for each
 other. `labels: false` turns them off; `labelSize` (11), `labelColor` and
 `labelHaloColor` (best close to the color of the map) style them. Without
-major lines (`majorEvery: 0`) every line is labeled.
+major lines (`majorEvery: 0`) every line is labeled. From zoom 16 on
+(`labelAllFromZoom`) every line is labeled anyway, because a close view
+shows few major lines or none; the major ones keep the first claim on the
+room.
+
+The lines are those of the layer's own elevation data, traced at the zoom
+of the view. They do not lie exactly where the lines printed in an image
+map (OpenTopoMap, say) lie: that map was made from other elevation data,
+with other heights between the lines, and smoothed. The default data
+(`ElevationSources.terrarium`) ends at zoom 13, about 13 m per pixel in the
+Alps, so closer views show the same heights in more detail, not more
+measured detail.
 
 Hillshade and contours work with or without terrain. Together they turn the
 vector map into a topographic one.
@@ -1187,7 +1207,11 @@ tile (`terrain/hillshade.dart`).
 
 `ContourRenderer` downloads elevation tiles, traces the lines
 (`traceContours` in `terrain/contours.dart`), builds a line mesh for
-`flat.fmat` and label candidates (`placeContourLabels`).
+`flat.fmat` and label candidates (`placeContourLabels`). Lines are traced
+per map tile up to zoom 19, each from the elevation tile one zoom up (at
+most the deepest the source has), on a grid of 128 squares. Tiles of the
+zoom of the view are what keeps the labels evenly spaced on the screen:
+candidates are placed every 240 pixels of a tile at its own zoom.
 
 ### 5.7 Terrain
 

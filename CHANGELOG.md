@@ -1,5 +1,21 @@
 ## Unreleased
 
+* Contour lines follow the zoom further in. From zoom 15 on the lines are
+  10 m apart (20 m before), and they are traced for the zoom of the view up
+  to zoom 19 instead of 14, so the heights on them stay as close together
+  on the screen as on a wider view. From zoom 16 on every line carries its
+  height, not only the major ones (`ContourLayer.labelAllFromZoom`): a
+  close view shows few major lines. A fixed `interval` is kept as it is.
+* Fixed: in a browser on macOS, after Ctrl + click or a press of the right
+  button every later drag zoomed and turned the map instead of moving it.
+  The context menu of the browser took the release of the button away,
+  and the map counted the press as a finger that never lifted. A press
+  whose release got lost is now forgotten.
+* On the web, the context menu of the browser no longer opens while the
+  mouse is over a map that the right button turns or tilts, so that
+  dragging with the right button (or with Ctrl) works there. An app that
+  has turned the menu off itself is left alone; with
+  `MapInteractions(rotate: false, tilt: false)` the menu stays.
 * Data of the app's own: `MapData` (from GeoJSON with `MapData.geoJson`, or
   from `MapFeature`s) is cut into vector tiles in memory and drawn by
   `DataLayer` with the style layers of a vector map. `PolylineLayer` and
