@@ -50,9 +50,8 @@ What it draws:
 
 State: version 0.1.0, not published to pub.dev. macOS is the build that has
 been exercised most. Android and iOS have been run on an emulator and a
-simulator (see section 8). The web build has been compiled and was run for
-the first version. Linux and Windows carry the setup in the example but have
-not been run.
+simulator, and the web build in Chromium (see section 8). Linux and Windows
+carry the setup in the example but have not been run.
 
 ## 2. Quick reference
 
@@ -63,7 +62,8 @@ not been run.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 461 tests, no GPU and no network needed |
+| Tests | `test/`, 476 tests, no GPU and no network needed |
+| CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
 ```sh
@@ -120,6 +120,8 @@ hook/build.dart               build hook that compiles the materials
 flutter_scene_generated/      compiled shader bundles; written by the hook,
                               ignored by git except its .gitignore
 test/                         unit and widget tests, test/fixtures/ real tiles
+tool/                         scripts of the workflows: coverage report, release check
+.github/                      workflows (CI, demo, release) and Dependabot settings
 example/                      the demo app (lib/main.dart) with all platform folders
 doc/images/                   images of the README
 README.md  CHANGELOG.md  LICENSE  AGENTS.md
@@ -1464,6 +1466,21 @@ cd example && flutter build web
 All four are clean on `main`. Lints are `flutter_lints`. Format with
 `dart format`.
 
+**CI.** `.github/workflows/ci.yml` runs on every push to `main`, on every
+pull request and once a week (a new Flutter or a new version of a
+dependency can break the package without a commit):
+
+| Job | Checks |
+| --- | --- |
+| Test | Format, analysis and tests, on the newest stable Flutter and on the oldest one the pubspec allows. Reports the test coverage in the summary of the run and fails below 68 % (`dart tool/coverage.dart`, after `flutter test --coverage`). |
+| Dependencies | Analysis and tests with the oldest versions of the direct dependencies that `pubspec.yaml` allows, and with the newest of all. `flutter pub publish --dry-run`. The points pub.dev will give (`pana`). |
+| Build | Builds the example for the web, Android, Linux, Windows, macOS and iOS, which also compiles the materials with the shader compiler of each platform. |
+
+`.github/dependabot.yml` asks for updates of the dependencies and of the
+actions. `.github/workflows/demo.yml` puts the example on GitHub Pages
+after a push to `main`, once the repository is public (Pages set to
+"GitHub Actions" in its settings).
+
 ### 6.3 Tests
 
 Tests are in `test/`, one file per area. They test the logic that does not
@@ -1477,7 +1494,8 @@ tile writer in the test), style documents, the features and property
 tables of 3D models (with glTF and b3dm files built in the test), and the
 widget's fallback without Flutter GPU, own data (GeoJSON, tile writer,
 slicing, the layers made from shapes), clusters and markers, the feature
-query, taps, gesture switches, camera bounds and the idle event.
+query, taps, gesture switches, camera bounds and the idle event. `tooling_test.dart`
+tests the scripts in `tool/`.
 
 Practice:
 
@@ -1513,6 +1531,7 @@ elsewhere pass the same string as `--dart-define=MAP_QUERY=...`.
 | `gestures` | `flat`: no turning and tilting |
 | `events` | `1`: prints when the camera comes to rest |
 | `probe` | `1`: prints what lies under the middle of the screen (hit test); `probe=x,y` asks about that point |
+| `ui` | `0`: the map without the buttons, for recordings |
 | `lat`, `lng`, `zoom`, `pitch`, `bearing` | The camera |
 | `base` | `vector`, `cyclingVector`, `osm`, `topo`, `cycle`, `humanitarian` |
 | `trails` | `hiking`, `cycling`, `mtb`, `riding`, `skating`, `slopes` |
@@ -1554,6 +1573,16 @@ of style layer at once.
 Taps cannot be sent to the macOS window from a script; `probe=1` runs the
 hit test under the middle of the screen and prints the result. On the
 Android emulator `adb shell input tap x y` is a real tap.
+
+A script can set the camera of the running example, to step through a
+camera path and take a picture at every step:
+
+* A debug build registers the extension `ext.gpuMap.camera` with the Dart
+  VM service. `flutter run` prints the address of the service; call
+  `<address>getVM` for the id of the isolate, then
+  `<address>ext.gpuMap.camera?isolateId=<id>&lat=..&lng=..&zoom=..&pitch=..&bearing=..`.
+* The web build has the JavaScript function
+  `gpuMapCamera(lat, lng, zoom, pitch, bearing)`.
 
 ### 6.6 API keys
 
@@ -1624,6 +1653,14 @@ Pass the file with `--dart-define-from-file=../.env`. Rules:
 | `CHANGELOG.md` | Users | One entry per change under `Unreleased`. |
 | `example/README.md` | Users of the example | Buttons, start parameters, keys. |
 
+The animation at the top of the README (`doc/images/tour.webp`) is an
+animated WebP of 640 × 480 pixels; a GIF of the same frames is five times
+as large. Its frames are pictures of the example with `ui=0`, taken one
+by one while a script moves the camera (6.5), so every frame shows a map
+that has loaded. `doc/social_preview.png` (1280 × 640) is the picture of the
+repository in link previews: it is uploaded by hand in the settings of the
+repository on GitHub.
+
 README images are screenshots of the example app on macOS without the
 title bar, 720 × 540 pixels (4:3), JPEG. Take a new one when the look of a feature
 changes. Use public data only: no private captures or assets.
@@ -1637,6 +1674,38 @@ changes. Use public data only: no private captures or assets.
   `Show the map as a globe when zoomed out`. Documentation changes that
   belong to several commits go in their own commit.
 * Do not commit `.env`, `flutter_scene_generated/` contents or `build/`.
+
+### 6.11 Releases
+
+A tag `v<version>` publishes that version: `.github/workflows/release.yml`
+checks it, publishes the package to pub.dev and makes the release on
+GitHub with the notes from the changelog.
+
+1. Set `version` in `pubspec.yaml`.
+2. In `CHANGELOG.md`, put the entries of `## Unreleased` under a new
+   heading `## <version>` and leave `## Unreleased` empty.
+3. Commit, and wait for CI on `main`.
+4. `git tag v<version> && git push origin v<version>`.
+
+`dart tool/release.dart check v<version>` tells beforehand whether the
+tag, the pubspec and the changelog fit; the workflow refuses a tag that
+does not. A version with a suffix (`1.0.0-beta.1`) becomes a pre-release
+on GitHub.
+
+Set up once:
+
+* The first version of a package cannot be published by a workflow:
+  publish it by hand with `flutter pub publish`.
+* On pub.dev, on the Admin page of the package, switch on automated
+  publishing from GitHub Actions for this repository with the tag pattern
+  `v{{version}}`. pub.dev then trusts the workflow run of such a tag; no
+  password or token is stored anywhere.
+* Optional: in the settings of the repository, give the environment
+  `pub.dev` required reviewers (and require that environment on pub.dev),
+  so that every release waits for an approval.
+
+A version that is published cannot be taken back, only retracted or
+followed by a new one.
 
 ## 7. Recipes
 
@@ -1688,8 +1757,12 @@ shortest complete example, and the store tests in
 * **Platforms:** Linux and Windows are untested. Android was run on the
   emulator (Android 16, arm64, Impeller on OpenGL ES) and iOS on the
   simulator (iOS 26.5, Impeller on Metal), with the views of section 6.5:
-  all drew as on macOS. Not run: real phones, Impeller on Vulkan, and
-  pinch, twist and two-finger tilt gestures.
+  all drew as on macOS. The web build was run in Chromium without a
+  screen: vector map, buildings, terrain with contours, globe, image maps,
+  sample 3D Tiles, sky, markers with clusters, own shapes and a heatmap
+  drew, and drag, mouse wheel, double click and turning with the right
+  button worked. Not run: real phones, Impeller on Vulkan, other browsers,
+  and pinch, twist and two-finger tilt gestures.
 * **Sky:** the built-in sky is a gradient with an optional sun; no clouds,
   stars or atmosphere around the globe. `PhysicalSkySource` of flutter_scene
   is made for a tone-mapped scene and looks flat grey in the map's linear
@@ -1731,7 +1804,12 @@ shortest complete example, and the store tests in
   lowered in steps of about a quarter of a meter along the outline, and by
   up to 3 m more than needed where coarse and fine tiles differ. Their
   shading is not redone. Vector buildings and terrain are left as they are.
-* **Google's 3D Tiles:** of a vector layer only the labels stand on the
+* **Google's 3D Tiles:** under Google's terms for the European Economic
+  Area (in force since 8 July 2025), the Map Tiles API does not serve
+  Photorealistic 3D Tiles to projects whose billing account has an address
+  in the EEA: the request is answered with HTTP 403. See
+  <https://developers.google.com/maps/comms/eea/map-tiles>.
+  Of a vector layer only the labels stand on the
   model (`labelsOnly`); fills, lines, raster layers and terrain do not lie
   on it. A label takes the height of the model at its anchor, so a street
   name under trees stands on the tree tops. Far from the equator
@@ -1763,7 +1841,7 @@ shortest complete example, and the store tests in
 * **Cache:** files on every platform but the web, where the built-in cache
   is in memory and gone with the page. A region download reads the layers
   the package knows; for custom layers pass their URLs.
-* **Not verified by hand:** scroll-wheel zoom, double tap, pinch, twist and
-  two-finger tilt (scripts cannot send them; the controller and the
-  gesture switches are tested in widget tests), live drag on the globe,
-  the web build at runtime since the first version.
+* **Not verified by hand:** pinch, twist and two-finger tilt (scripts
+  cannot send them; the controller and the gesture switches are tested in
+  widget tests), scroll-wheel zoom and double tap outside the web build,
+  live drag on the globe.
