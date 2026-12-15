@@ -49,6 +49,7 @@ More start parameters:
 | `gestures=flat` | No turning and tilting (`MapInteractions`). |
 | `events=1` | Prints when the camera comes to rest (`onCameraIdle`). |
 | `probe=1` | Prints what lies under the middle of the screen, as a tap there would; `probe=x,y` asks about that point. |
+| `ui=0` | Shows the map without the buttons, for recordings. |
 
 A tap shows what was hit: on the vector map the style layer and the name
 of the road, building or place; on the app's own data the line, area or

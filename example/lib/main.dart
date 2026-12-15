@@ -6,6 +6,8 @@ import 'package:flutter_scene/scene.dart'
     show GradientSkySource, Scene, SkySource;
 import 'package:vector_math/vector_math.dart' show Vector3;
 
+import 'remote_stub.dart' if (dart.library.js_interop) 'remote_web.dart';
+
 void main() => runApp(const ExampleApp());
 
 class ExampleApp extends StatelessWidget {
@@ -342,6 +344,9 @@ class _MapPageState extends State<MapPage> {
   );
   String? _cacheStatus;
 
+  /// `&ui=0` shows the map alone, for recordings.
+  bool _ui = true;
+
   @override
   void initState() {
     super.initState();
@@ -412,6 +417,17 @@ class _MapPageState extends State<MapPage> {
     if (query['style'] case final url?) _loadStyle(url);
     final start = _cameraFor(_demo);
     final lat = number('lat'), lng = number('lng');
+    _ui = query['ui'] != '0';
+    exposeCamera(
+      (lat, lng, zoom, pitch, bearing) => _controller.jumpTo(
+        MapCamera(
+          center: LatLng(lat, lng),
+          zoom: zoom,
+          pitch: pitch,
+          bearing: bearing,
+        ),
+      ),
+    );
     _controller = MapController(
       camera: MapCamera(
         center: lat != null && lng != null ? LatLng(lat, lng) : start.center,
@@ -894,134 +910,151 @@ class _MapPageState extends State<MapPage> {
               )
             : null,
         layers: _document?.layers ?? _layers,
-        children: [
-          const MapMarker(
-            position: _brandenburgGate,
-            alignment: Alignment.bottomCenter,
-            child: Icon(Icons.location_on, color: Color(0xFFD32F2F), size: 40),
-          ),
-          SafeArea(
-            child: Align(
-              alignment: Alignment.topCenter,
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Material(
-                  elevation: 2,
-                  borderRadius: BorderRadius.circular(24),
-                  child: SegmentedButton<Demo>(
-                    showSelectedIcon: false,
-                    segments: [
-                      for (final demo in Demo.values)
-                        ButtonSegment(
-                          value: demo,
-                          icon: Icon(demo.icon),
-                          label: Text(demo.label),
-                        ),
-                    ],
-                    selected: {_demo},
-                    onSelectionChanged: (selection) => _show(selection.first),
+        children: !_ui
+            ? const []
+            : [
+                const MapMarker(
+                  position: _brandenburgGate,
+                  alignment: Alignment.bottomCenter,
+                  child: Icon(
+                    Icons.location_on,
+                    color: Color(0xFFD32F2F),
+                    size: 40,
                   ),
                 ),
-              ),
-            ),
-          ),
-          if (_cacheStatus case final status?)
-            SafeArea(
-              child: Align(
-                alignment: Alignment.bottomCenter,
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 28),
-                  child: Material(
-                    elevation: 2,
-                    borderRadius: BorderRadius.circular(16),
+                SafeArea(
+                  child: Align(
+                    alignment: Alignment.topCenter,
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
-                      ),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 320),
-                        child: Text(
-                          status,
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
+                      padding: const EdgeInsets.all(12),
+                      child: Material(
+                        elevation: 2,
+                        borderRadius: BorderRadius.circular(24),
+                        child: SegmentedButton<Demo>(
+                          showSelectedIcon: false,
+                          segments: [
+                            for (final demo in Demo.values)
+                              ButtonSegment(
+                                value: demo,
+                                icon: Icon(demo.icon),
+                                label: Text(demo.label),
+                              ),
+                          ],
+                          selected: {_demo},
+                          onSelectionChanged: (selection) =>
+                              _show(selection.first),
                         ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            ),
-          SafeArea(
-            child: Align(
-              alignment: Alignment.bottomLeft,
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: 8,
-                  children: [
-                    _LayersButton(
-                      base: _base,
-                      trails: _trails,
-                      onBase: (base) => setState(() => _base = base),
-                      onTrails: (kind) => setState(() => _trails = kind),
-                      offline: _offline,
-                      onOffline: _cache == null ? null : _setOffline,
-                      onSave: _cache == null ? null : _saveView,
-                      onClear: _cache == null ? null : _clearCache,
-                    ),
-                    if (_demo == Demo.tiles3d)
-                      _TilesetButton(
-                        tileset: _tileset,
-                        overlay: _overlay,
-                        onTileset: _pickTileset,
-                        onOverlay: (value) => setState(() => _overlay = value),
-                        onIonAsset: _ionToken.isEmpty ? null : _pickIonAsset,
+                if (_cacheStatus case final status?)
+                  SafeArea(
+                    child: Align(
+                      alignment: Alignment.bottomCenter,
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 28),
+                        child: Material(
+                          elevation: 2,
+                          borderRadius: BorderRadius.circular(16),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
+                            ),
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 320),
+                              child: Text(
+                                status,
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
-                    _MapButton(
-                      icon: _terrain ? Icons.terrain : Icons.landscape_outlined,
-                      tooltip: 'Terrain',
-                      onPressed: () => setState(() => _terrain = !_terrain),
                     ),
-                    _MapButton(
-                      icon: _hillshade
-                          ? Icons.wb_sunny
-                          : Icons.wb_sunny_outlined,
-                      tooltip: 'Hillshade',
-                      onPressed: () => setState(() => _hillshade = !_hillshade),
+                  ),
+                SafeArea(
+                  child: Align(
+                    alignment: Alignment.bottomLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        spacing: 8,
+                        children: [
+                          _LayersButton(
+                            base: _base,
+                            trails: _trails,
+                            onBase: (base) => setState(() => _base = base),
+                            onTrails: (kind) => setState(() => _trails = kind),
+                            offline: _offline,
+                            onOffline: _cache == null ? null : _setOffline,
+                            onSave: _cache == null ? null : _saveView,
+                            onClear: _cache == null ? null : _clearCache,
+                          ),
+                          if (_demo == Demo.tiles3d)
+                            _TilesetButton(
+                              tileset: _tileset,
+                              overlay: _overlay,
+                              onTileset: _pickTileset,
+                              onOverlay: (value) =>
+                                  setState(() => _overlay = value),
+                              onIonAsset: _ionToken.isEmpty
+                                  ? null
+                                  : _pickIonAsset,
+                            ),
+                          _MapButton(
+                            icon: _terrain
+                                ? Icons.terrain
+                                : Icons.landscape_outlined,
+                            tooltip: 'Terrain',
+                            onPressed: () =>
+                                setState(() => _terrain = !_terrain),
+                          ),
+                          _MapButton(
+                            icon: _hillshade
+                                ? Icons.wb_sunny
+                                : Icons.wb_sunny_outlined,
+                            tooltip: 'Hillshade',
+                            onPressed: () =>
+                                setState(() => _hillshade = !_hillshade),
+                          ),
+                          _MapButton(
+                            icon: _contours
+                                ? Icons.waves
+                                : Icons.waves_outlined,
+                            tooltip: 'Contour lines',
+                            onPressed: () =>
+                                setState(() => _contours = !_contours),
+                          ),
+                          _MapButton(
+                            icon: _dark ? Icons.light_mode : Icons.dark_mode,
+                            tooltip: 'Light or dark map',
+                            onPressed: () => setState(() => _dark = !_dark),
+                          ),
+                          _MapButton(
+                            icon: Icons.explore_outlined,
+                            tooltip: 'North up',
+                            onPressed: () => _controller.animateTo(bearing: 0),
+                          ),
+                          _MapButton(
+                            icon: Icons.add,
+                            tooltip: 'Zoom in',
+                            onPressed: () => _controller.zoomSmoothlyBy(1),
+                          ),
+                          _MapButton(
+                            icon: Icons.remove,
+                            tooltip: 'Zoom out',
+                            onPressed: () => _controller.zoomSmoothlyBy(-1),
+                          ),
+                        ],
+                      ),
                     ),
-                    _MapButton(
-                      icon: _contours ? Icons.waves : Icons.waves_outlined,
-                      tooltip: 'Contour lines',
-                      onPressed: () => setState(() => _contours = !_contours),
-                    ),
-                    _MapButton(
-                      icon: _dark ? Icons.light_mode : Icons.dark_mode,
-                      tooltip: 'Light or dark map',
-                      onPressed: () => setState(() => _dark = !_dark),
-                    ),
-                    _MapButton(
-                      icon: Icons.explore_outlined,
-                      tooltip: 'North up',
-                      onPressed: () => _controller.animateTo(bearing: 0),
-                    ),
-                    _MapButton(
-                      icon: Icons.add,
-                      tooltip: 'Zoom in',
-                      onPressed: () => _controller.zoomSmoothlyBy(1),
-                    ),
-                    _MapButton(
-                      icon: Icons.remove,
-                      tooltip: 'Zoom out',
-                      onPressed: () => _controller.zoomSmoothlyBy(-1),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
-            ),
-          ),
-        ],
+              ],
       ),
     );
   }
