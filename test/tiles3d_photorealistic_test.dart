@@ -219,11 +219,11 @@ void main() {
     });
 
     test('a tile is stretched north and east the way the map is', () {
-      // Web Mercator does not stretch the ellipsoid evenly: at Orlando a
-      // meter north is 0.45 % longer on the map than a meter east. Tiles
-      // drawn with one scale for both stood 13 mm apart every 3 m.
+      // Web Mercator does not stretch the ellipsoid evenly: at 40° north a
+      // meter north is 0.4 % longer on the map than a meter east. Tiles
+      // drawn with one scale for both stand 12 mm apart every 3 m.
       const d = math.pi / 180;
-      const lat = 28.44116 * d, lon = -81.44843 * d;
+      const lat = 40.0425 * d, lon = -75.6125 * d;
       final (cx, cy, cz) = Wgs84.toEcef(lat, lon, 0);
       final tile = parseTileset({
         'asset': {'version': '1.0'},
@@ -237,7 +237,7 @@ void main() {
       }, Uri.parse('https://example.com/tileset.json'))!;
       final toLocal = tile.ecefToLocalScene;
 
-      // 1e-6 radians north (about 6.3 m) and east (about 5.6 m).
+      // 1e-6 radians north (about 6.4 m) and east (about 4.9 m).
       const step = 1e-6;
       final (nx, ny, nz) = Wgs84.toEcef(lat + step, lon, 0);
       final north = Mat4d.transformPoint(toLocal, nx, ny, nz);
