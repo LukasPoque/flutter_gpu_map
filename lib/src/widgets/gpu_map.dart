@@ -571,6 +571,7 @@ class _GpuMapState extends State<GpuMap>
       }
     }
     _controller.projection = widget.projection;
+    if (_controller.keepAboveGround(deltaSeconds)) _frameRequested = true;
     final viewport = MapViewport(
       _controller.camera,
       _size,

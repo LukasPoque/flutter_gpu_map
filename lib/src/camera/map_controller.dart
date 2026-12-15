@@ -457,6 +457,8 @@ class MapController extends ChangeNotifier {
   void _set(MapCamera camera) {
     final clamped = _clamp(camera);
     if (clamped == _camera) return;
+    // A caller that changes the tilt asks for that tilt.
+    if (clamped.pitch != _camera.pitch) _wantedPitch = clamped.pitch;
     _camera = clamped;
     notifyListeners();
   }
@@ -500,6 +502,66 @@ class MapController extends ChangeNotifier {
   /// Called by the map when its terrain appears, changes or goes away.
   @internal
   set terrain(ViewportTerrain? value) => _terrain = value;
+
+  /// The tilt that was asked for, by a gesture or from code. The ground can
+  /// keep the camera from it for a while ([keepAboveGround]).
+  double? _wantedPitch;
+
+  /// Keeps the eye of the camera out of the ground: a camera that is tilted
+  /// far stands low and well behind the place it looks at, where a slope
+  /// may rise. The tilt is lowered as far as it takes, which lifts the eye
+  /// over the slope and changes nothing else of the view, and it eases back
+  /// to the tilt that was asked for when the ground allows it again.
+  ///
+  /// Called by the map before every frame; returns whether the tilt is
+  /// still changing.
+  @internal
+  bool keepAboveGround(double deltaSeconds) {
+    final terrain = _terrain;
+    final size = _size;
+    if (terrain == null || size == null) return false;
+
+    bool clear(double pitch) {
+      final view = MapViewport(
+        _camera.copyWith(pitch: pitch),
+        size,
+        terrain: terrain,
+        projection: _projection,
+      );
+      // Well clear of the near plane, which lies a fiftieth of the way
+      // to the center: an eye that only just clears a slope sees little
+      // but that slope. (On level ground the eye is this high at a tilt
+      // of 85 degrees, the steepest a map allows.)
+      return view.eyeClearance >= view.distance * 0.07;
+    }
+
+    final pitch = _camera.pitch;
+    final wanted = math.max(_wantedPitch ?? pitch, pitch);
+    if (!clear(pitch)) {
+      var lower = pitch;
+      while (lower > 0 && !clear(lower)) {
+        lower = math.max(0.0, lower - 0.5);
+      }
+      _setPitch(lower);
+      return true;
+    }
+    if (pitch >= wanted) return false;
+    // Back toward the tilt that was asked for, as far as the ground allows.
+    var higher = math.min(wanted, pitch + 60 * deltaSeconds.clamp(0.0, 0.1));
+    while (higher > pitch && !clear(higher)) {
+      higher -= 0.5;
+    }
+    if (higher <= pitch + 0.01) return false;
+    _setPitch(higher);
+    return higher < wanted;
+  }
+
+  /// Changes the tilt without changing the tilt that was asked for.
+  void _setPitch(double pitch) {
+    final wanted = _wantedPitch ?? _camera.pitch;
+    _set(_camera.copyWith(pitch: pitch));
+    _wantedPitch = wanted;
+  }
 
   /// Set by the map's gestures: whether fingers are moving the camera.
   @internal

@@ -466,6 +466,117 @@ void main() {
     });
   });
 
+  group('the eye of the camera stays out of the ground', () {
+    const looking = MapCamera(
+      center: LatLng(47.42, 10.98),
+      zoom: 14,
+      pitch: 80,
+    );
+    const size = Size(800, 600);
+
+    MapController controllerOn(ViewportTerrain terrain) {
+      final controller = MapController(camera: looking)
+        ..attach(size, minZoom: 0, maxZoom: 22, maxPitch: 80)
+        ..terrain = terrain;
+      addTearDown(controller.dispose);
+      return controller;
+    }
+
+    /// How far the eye is above the ground under it, in scene units.
+    double eyeAboveGround(MapController controller) {
+      final viewport = controller.viewport!;
+      return viewport.eyeY -
+          viewport.sceneHeightAt(viewport.eyeX, viewport.eyeZ);
+    }
+
+    void settle(MapController controller) {
+      for (var i = 0; i < 400; i++) {
+        controller.keepAboveGround(0.016);
+      }
+    }
+
+    test('level ground leaves the tilt alone', () {
+      final controller = controllerOn(_HillBehind(height: 0));
+      expect(controller.keepAboveGround(0.016), isFalse);
+      expect(controller.camera.pitch, 80);
+    });
+
+    test('a hill where the eye would be lowers the tilt', () {
+      final hill = _HillBehind(height: 3000);
+      final controller = controllerOn(hill);
+      // Tilted this far, the eye is deep inside the hill behind the camera.
+      expect(eyeAboveGround(controller), lessThan(-2000));
+
+      controller.keepAboveGround(0.016);
+      expect(controller.camera.pitch, lessThan(80));
+      expect(eyeAboveGround(controller), greaterThan(0));
+      // Nothing else of the camera has changed.
+      expect(controller.camera.center, looking.center);
+      expect(controller.camera.zoom, looking.zoom);
+      expect(controller.camera.bearing, looking.bearing);
+      // The line of sight keeps its distance from the hill...
+      final now = controller.viewport!;
+      expect(now.eyeClearance, greaterThanOrEqualTo(now.distance * 0.07));
+      // ...and the tilt is lowered no more than that takes: a little more
+      // tilt would come too close.
+      final more = MapViewport(
+        controller.camera.copyWith(pitch: controller.camera.pitch + 1),
+        size,
+        terrain: hill,
+      );
+      expect(more.eyeClearance, lessThan(more.distance * 0.07));
+    });
+
+    test('the tilt comes back when the hill is gone', () {
+      final hill = _HillBehind(height: 3000);
+      final controller = controllerOn(hill);
+      controller.keepAboveGround(0.016);
+      final lowered = controller.camera.pitch;
+      expect(lowered, lessThan(80));
+
+      hill.height = 0;
+      // Not at once: it eases back.
+      expect(controller.keepAboveGround(0.016), isTrue);
+      expect(controller.camera.pitch, greaterThan(lowered));
+      expect(controller.camera.pitch, lessThan(80));
+      settle(controller);
+      expect(controller.camera.pitch, closeTo(80, 1e-6));
+      expect(controller.keepAboveGround(0.016), isFalse);
+    });
+
+    test('a tilt of the user under the limit is the new wish', () {
+      final hill = _HillBehind(height: 3000);
+      final controller = controllerOn(hill);
+      controller.keepAboveGround(0.016);
+      final lowered = controller.camera.pitch;
+
+      controller.pitchBy(-10);
+      expect(controller.camera.pitch, closeTo(lowered - 10, 1e-9));
+      hill.height = 0;
+      settle(controller);
+      expect(controller.camera.pitch, closeTo(lowered - 10, 1e-9));
+    });
+
+    test('tilting against the hill stays at the limit', () {
+      final controller = controllerOn(_HillBehind(height: 3000));
+      controller.keepAboveGround(0.016);
+      final lowered = controller.camera.pitch;
+      controller
+        ..pitchBy(8)
+        ..keepAboveGround(0.016);
+      expect(controller.camera.pitch, closeTo(lowered, 0.6));
+      expect(eyeAboveGround(controller), greaterThan(0));
+    });
+
+    test('without terrain nothing is kept', () {
+      final controller = MapController(camera: looking)
+        ..attach(size, minZoom: 0, maxZoom: 22, maxPitch: 80);
+      addTearDown(controller.dispose);
+      expect(controller.keepAboveGround(0.016), isFalse);
+      expect(controller.camera.pitch, 80);
+    });
+  });
+
   group('terrain provider', () {
     Future<ElevationTile> ramp(
       Uint8List bytes,
@@ -577,6 +688,31 @@ void main() {
       });
     });
   });
+}
+
+/// Level ground at 0 with a hill of [height] behind a camera that looks
+/// north from over `47.42, 10.98`: everything more than 1500 units south
+/// of that place.
+class _HillBehind implements ViewportTerrain {
+  _HillBehind({required this.height});
+
+  double height;
+
+  @override
+  double get centerElevation => 0;
+
+  @override
+  double get maxHeight => height;
+
+  @override
+  double get minHeight => 0;
+
+  @override
+  double sceneHeightAt(double mercatorX, double mercatorY) {
+    final center = WebMercator.project(const LatLng(47.42, 10.98));
+    final z = -(mercatorY - center.y) * WebMercator.worldSize;
+    return z < -1500 ? height : 0;
+  }
 }
 
 /// A summit 3500 units high and 1600 across, in a valley at [valley].

@@ -199,6 +199,25 @@ class MapViewport {
     return math.min(toTop * 1.05 + distance * 0.1, horizonDistance);
   }
 
+  /// How far the line of sight is above the ground at the eye and just in
+  /// front of it, in scene units; negative when the eye is in the ground.
+  /// Infinite on a map without terrain, and on the globe.
+  double get eyeClearance {
+    if (terrain == null || !globe.isFlat) return double.infinity;
+    var least = double.infinity;
+    // At the eye, and where the picture begins: the near plane lies a
+    // fiftieth of the way to the center, with its corners a little lower.
+    for (final t in const [0.0, 0.05, 0.1]) {
+      final along = distance * t;
+      final above =
+          eyeY +
+          viewY * along -
+          sceneHeightAt(eyeX + viewX * along, eyeZ + viewZ * along);
+      if (above < least) least = above;
+    }
+    return least;
+  }
+
   /// The distance from the eye at which a steeply tilted view ends. The map
   /// fades out between [fadeDistance] and here.
   double get horizonDistance => distance * 9;
