@@ -1,5 +1,10 @@
 ## Unreleased
 
+* Windows: the file cache (`FileCacheStore`) no longer fails with "Access
+  is denied" when it replaces or removes an entry that is being read at the
+  same moment, and an offline region that was removed while the map read
+  from it no longer comes back when the app starts again.
+
 ## 0.1.0
 
 First version: a map widget for Flutter in pure Dart, drawn on the GPU with

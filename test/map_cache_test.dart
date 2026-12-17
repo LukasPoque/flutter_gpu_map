@@ -183,6 +183,74 @@ void main() {
           .map((f) => f.uri.pathSegments.last);
       expect(names.single, matches(RegExp(r'^[0-9a-f]{32}$')));
     });
+
+    // Windows does not replace or delete a file that is open, as POSIX
+    // systems do; the store has to keep its writes clear of its reads.
+    Future<void> Function() readAll(
+      FileCacheStore store,
+      String key,
+      List<Object> errors,
+    ) {
+      var reading = true;
+      final readers = [
+        for (var i = 0; i < 4; i++)
+          () async {
+            while (reading) {
+              try {
+                await store.read(key);
+              } on Object catch (error) {
+                errors.add(error);
+              }
+              // A read of a missing entry does no I/O: let the rest run.
+              await Future<void>.delayed(Duration.zero);
+            }
+          }(),
+      ];
+      return () {
+        reading = false;
+        return Future.wait(readers);
+      };
+    }
+
+    test('an entry can be replaced while it is being read', () async {
+      final store = FileCacheStore(temp.path);
+      const key = 'https://example.com/14/8800/5373.pbf';
+      await store.write(key, entry(64 << 10, fill: 0));
+      final errors = <Object>[];
+      final stop = readAll(store, key, errors);
+      for (var i = 1; i <= 100; i++) {
+        try {
+          await store.write(key, entry(64 << 10, fill: i));
+        } on Object catch (error) {
+          errors.add(error);
+        }
+      }
+      await stop();
+      expect(errors, isEmpty);
+      expect((await store.read(key))!.bytes.first, 100);
+      final parts = temp
+          .listSync(recursive: true)
+          .where((f) => f.path.endsWith('.part'));
+      expect(parts, isEmpty);
+    });
+
+    test('a region removed while it is read stays removed', () async {
+      const key = 'https://example.com/14/8800/5373.pbf';
+      var store = FileCacheStore(temp.path);
+      final errors = <Object>[];
+      for (var i = 0; i < 20; i++) {
+        await store.write(key, entry(64 << 10), region: 'berlin');
+        final stop = readAll(store, key, errors);
+        await store.removeRegion('berlin');
+        await stop();
+      }
+      await store.close();
+      expect(errors, isEmpty);
+
+      store = FileCacheStore(temp.path);
+      expect(await store.regions(), isEmpty);
+      expect(await store.read(key), isNull);
+    });
   });
 
   group('the name an answer is stored under', () {

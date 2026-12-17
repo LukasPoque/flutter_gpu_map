@@ -50,6 +50,24 @@ class FileCacheStore implements MapCacheStore {
     return result;
   }
 
+  // The file operations on one entry, by its name, still under way.
+  final Map<String, Future<void>> _entryQueues = {};
+
+  /// Runs [action] on the file of entry [name] when the earlier ones on it
+  /// are done. Windows neither replaces nor deletes a file that is open, as
+  /// POSIX systems do, so a read must not overlap a write of the same entry.
+  Future<T> _onEntry<T>(String name, Future<T> Function() action) {
+    final result = (_entryQueues[name] ?? Future<void>.value()).then(
+      (_) => action(),
+    );
+    final done = result.then<void>((_) {}, onError: (_) {});
+    _entryQueues[name] = done;
+    done.then((_) {
+      if (identical(_entryQueues[name], done)) _entryQueues.remove(name);
+    });
+    return result;
+  }
+
   /// A name for [key] that is safe as a file name: 128 bits of hash.
   static String _nameOf(String key) {
     var a = 0xcbf29ce484222325, b = 0x84222325cbf29ce4;
@@ -139,11 +157,12 @@ class FileCacheStore implements MapCacheStore {
   @override
   Future<MapCacheEntry?> read(String key) async {
     final index = await _open();
-    final file = index[_nameOf(key)];
+    final name = _nameOf(key);
+    final file = index[name];
     if (file == null) return null;
     final Uint8List bytes;
     try {
-      bytes = await File(file.path).readAsBytes();
+      bytes = await _onEntry(name, () => File(file.path).readAsBytes());
     } on FileSystemException {
       return null;
     }
@@ -193,7 +212,7 @@ class FileCacheStore implements MapCacheStore {
       ...header,
       ...entry.bytes,
     ], flush: false);
-    await part.rename(path);
+    await _onEntry(name, () => part.rename(path));
     return 9 + header.length + entry.bytes.length;
   }
 
@@ -226,13 +245,13 @@ class FileCacheStore implements MapCacheStore {
       if (_passingBytes <= maxBytes * 0.9) break;
       index.remove(e.key);
       _passingBytes -= e.value.bytes;
-      await _delete(e.value.path);
+      await _delete(e.key, e.value.path);
     }
   }
 
-  static Future<void> _delete(String path) async {
+  Future<void> _delete(String name, String path) async {
     try {
-      await File(path).delete();
+      await _onEntry(name, () => File(path).delete());
     } on FileSystemException {
       // Gone already.
     }
@@ -241,10 +260,11 @@ class FileCacheStore implements MapCacheStore {
   @override
   Future<void> remove(String key) => _serial(() async {
     final index = await _open();
-    final file = index.remove(_nameOf(key));
+    final name = _nameOf(key);
+    final file = index.remove(name);
     if (file == null) return;
     if (file.regions.isEmpty) _passingBytes -= file.bytes;
-    await _delete(file.path);
+    await _delete(name, file.path);
   });
 
   @override
@@ -274,7 +294,7 @@ class FileCacheStore implements MapCacheStore {
       final file = index[name]!;
       if (file.regions.length == 1) {
         index.remove(name);
-        await _delete(file.path);
+        await _delete(name, file.path);
         continue;
       }
       // Still part of another region: only the list of regions changes.
@@ -314,7 +334,7 @@ class FileCacheStore implements MapCacheStore {
         if (regions || e.value.regions.isEmpty) e.key,
     ];
     for (final name in names) {
-      await _delete(index.remove(name)!.path);
+      await _delete(name, index.remove(name)!.path);
     }
     _passingBytes = 0;
   });
