@@ -23,9 +23,9 @@ that draws an interactive map with the
 [flutter_scene](https://github.com/bdero/flutter_scene) 3D engine on top of
 Flutter GPU. It wraps no native map SDK (the parsers, the tile meshing, the
 3D Tiles and Draco decoders and the cache are all Dart), so the same code
-runs on every platform. The only plugin it
-depends on is `path_provider`, for the default folder of the cache. Everything on the map is real 3D geometry in
-one scene, which is why a flat street map, extruded buildings, terrain and
+runs on every platform. The only plugin it depends on is `path_provider`,
+for the default folder of the cache. Everything on the map is real 3D
+geometry in one scene, which is why a flat street map, extruded buildings, terrain and
 streamed 3D models can share one camera and one depth buffer.
 
 It supports all platforms of Flutter:
@@ -57,7 +57,7 @@ What it draws:
 | Camera limits | An area the camera stays in, gestures that can be turned off one by one, an event when the camera rests |
 | Custom layers | Your own flutter_scene nodes on the map |
 
-State: version 0.1.0.
+State: version 0.1.1.
 
 ## 2. Quick reference
 
@@ -68,7 +68,7 @@ State: version 0.1.0.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 513 tests, no GPU and no network needed |
+| Tests | `test/`, 518 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
