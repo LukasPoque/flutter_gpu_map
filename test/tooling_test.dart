@@ -162,6 +162,72 @@ end_of_record
     });
   });
 
+  group('release notes for GitHub', () {
+    test('lines of one paragraph and of one entry are joined', () {
+      expect(
+        unwrapNotes('''
+First version: a map
+widget in pure Dart.
+
+* An entry that is
+  wrapped twice
+  here.
+* A short one.
+1. A numbered
+   entry.'''),
+        '''
+First version: a map widget in pure Dart.
+
+* An entry that is wrapped twice here.
+* A short one.
+1. A numbered entry.''',
+      );
+    });
+
+    test('headings, tables and code keep their lines', () {
+      const notes = '''
+### The map
+
+Text after a heading
+goes on.
+
+| a | b |
+| - | - |
+| 1 | 2 |
+
+```dart
+final a = 1;
+final b = 2;
+```
+After the code.''';
+      expect(unwrapNotes(notes), '''
+### The map
+
+Text after a heading goes on.
+
+| a | b |
+| - | - |
+| 1 | 2 |
+
+```dart
+final a = 1;
+final b = 2;
+```
+After the code.''');
+    });
+
+    test('the notes of this package have no wrapped line left', () {
+      final notes = unwrapNotes(
+        changelogSection(File('CHANGELOG.md').readAsStringSync(), '0.1.0')!,
+      );
+      for (final line in notes.split('\n')) {
+        // A continuation line of an entry would start with two spaces.
+        expect(line.startsWith('  '), isFalse, reason: line);
+      }
+      expect(notes, contains('### The map'));
+    }, skip: !File('CHANGELOG.md').existsSync());
+  });
+
   group('files of the package', () {
     // The rules of an ignore file: its lines without comments.
     List<String> rules(String path) => [

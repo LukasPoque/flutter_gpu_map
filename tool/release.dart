@@ -2,7 +2,8 @@
 //
 //   dart tool/release.dart check v1.2.3   the tag fits pubspec.yaml and
 //                                         CHANGELOG.md
-//   dart tool/release.dart notes 1.2.3    the section of CHANGELOG.md
+//   dart tool/release.dart notes 1.2.3    the section of CHANGELOG.md, as
+//                                         the text of the release on GitHub
 //
 // Run it in the root of the package.
 import 'dart:io';
@@ -70,6 +71,41 @@ List<String> releaseProblems({
   return problems;
 }
 
+/// [notes] without the line breaks inside paragraphs and list entries.
+///
+/// The changelog is wrapped at a line length; a release on GitHub shows
+/// every line break of its text. Headings, tables and fenced code stay as
+/// they are.
+String unwrapNotes(String notes) {
+  final starts = RegExp(r'^\s*([*+-] |\d+[.)] |#|>|\|)');
+  bool closes(String line) {
+    final text = line.trimLeft();
+    return text.isEmpty ||
+        text.startsWith('#') ||
+        text.startsWith('|') ||
+        text.startsWith('```');
+  }
+
+  final out = <String>[];
+  var inCode = false;
+  for (final raw in notes.split('\n')) {
+    final line = raw.trimRight();
+    final fence = line.trimLeft().startsWith('```');
+    if (fence || inCode) {
+      out.add(line);
+      if (fence) inCode = !inCode;
+    } else if (line.isEmpty ||
+        starts.hasMatch(line) ||
+        out.isEmpty ||
+        closes(out.last)) {
+      out.add(line);
+    } else {
+      out[out.length - 1] = '${out.last} ${line.trimLeft()}';
+    }
+  }
+  return out.join('\n');
+}
+
 Never _usage() {
   stderr.writeln('Usage: dart tool/release.dart check <tag> | notes <version>');
   exit(64);
@@ -97,7 +133,7 @@ void main(List<String> arguments) {
         stderr.writeln('CHANGELOG.md has no notes for ${arguments[1]}.');
         exit(1);
       }
-      stdout.writeln(notes);
+      stdout.writeln(unwrapNotes(notes));
     default:
       _usage();
   }
