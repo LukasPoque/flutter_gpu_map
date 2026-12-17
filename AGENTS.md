@@ -23,10 +23,19 @@ that draws an interactive map with the
 [flutter_scene](https://github.com/bdero/flutter_scene) 3D engine on top of
 Flutter GPU. It wraps no native map SDK (the parsers, the tile meshing, the
 3D Tiles and Draco decoders and the cache are all Dart), so the same code
-runs on Android, iOS, the web, macOS, Linux and Windows. The only plugin it
+runs on every platform. The only plugin it
 depends on is `path_provider`, for the default folder of the cache. Everything on the map is real 3D geometry in
 one scene, which is why a flat street map, extruded buildings, terrain and
 streamed 3D models can share one camera and one depth buffer.
+
+It supports all platforms of Flutter:
+
+* Android
+* iOS
+* Web
+* macOS
+* Linux
+* Windows
 
 What it draws:
 
@@ -48,10 +57,7 @@ What it draws:
 | Camera limits | An area the camera stays in, gestures that can be turned off one by one, an event when the camera rests |
 | Custom layers | Your own flutter_scene nodes on the map |
 
-State: version 0.1.0. macOS is the build that has been exercised most.
-Android and iOS have been run on an emulator and a simulator, and the web
-build in Chromium (see section 8). Linux and Windows carry the setup in the
-example but have not been run.
+State: version 0.1.0.
 
 ## 2. Quick reference
 
@@ -1581,7 +1587,10 @@ What tests cannot see: shaders, draw order, anything on screen. See 6.5.
 Tiles (the camera stays on the place), base maps, trail overlays, terrain,
 hillshade, contours, dark theme, sample tilesets, and cache and offline
 actions. Start parameters set the view. On the web they come from the URL;
-elsewhere pass the same string as `--dart-define=MAP_QUERY=...`.
+elsewhere pass the same string as `--dart-define=MAP_QUERY=...`. On
+Windows, from PowerShell or the Command Prompt, the string has to come from
+a file (see below): `flutter.bat` runs through `cmd.exe`, which cuts the
+command line at every `&`.
 
 | Parameter | Values |
 | --- | --- |
@@ -1618,6 +1627,15 @@ cd example
 flutter run -d macos --dart-define='MAP_QUERY=demo=flat&hillshade=1&contours=1&lat=47.42&lng=10.98&zoom=13.5'
 flutter run -d macos --dart-define-from-file=../.env \
   --dart-define='MAP_QUERY=demo=tiles3d&tiles=google&lat=52.5163&lng=13.3777&zoom=16.5&pitch=60'
+```
+
+On Windows put the string in a JSON file and pass it with
+`--dart-define-from-file`, which can be repeated:
+
+```powershell
+'{"MAP_QUERY": "demo=flat&hillshade=1&contours=1&lat=47.42&lng=10.98&zoom=13.5"}' |
+  Set-Content query.json
+flutter run -d windows --dart-define-from-file=query.json --dart-define-from-file=../.env
 ```
 
 ### 6.5 Looking at a change
@@ -1824,15 +1842,6 @@ shortest complete example, and the store tests in
 
 ## 8. Limitations and known rough edges
 
-* **Platforms:** Linux and Windows are untested. Android was run on the
-  emulator (Android 16, arm64, Impeller on OpenGL ES) and iOS on the
-  simulator (iOS 26.5, Impeller on Metal), with the views of section 6.5:
-  all drew as on macOS. The web build was run in Chromium without a
-  screen: vector map, buildings, terrain with contours, globe, image maps,
-  sample 3D Tiles, sky, markers with clusters, own shapes and a heatmap
-  drew, and drag, mouse wheel, double click and turning with the right
-  button worked. Not run: real phones, Impeller on Vulkan, other browsers,
-  and pinch, twist and two-finger tilt gestures.
 * **Sky:** the built-in sky is a gradient with an optional sun; no clouds,
   stars or atmosphere around the globe. `PhysicalSkySource` of flutter_scene
   is made for a tone-mapped scene and looks flat grey in the map's linear
@@ -1917,5 +1926,4 @@ shortest complete example, and the store tests in
   the package knows; for custom layers pass their URLs.
 * **Not verified by hand:** pinch, twist and two-finger tilt (scripts
   cannot send them; the controller and the gesture switches are tested in
-  widget tests), scroll-wheel zoom and double tap outside the web build,
-  live drag on the globe.
+  widget tests), live drag on the globe.

@@ -36,6 +36,24 @@ pass the same string at build time:
 flutter run -d macos --dart-define='MAP_QUERY=base=topo&lat=47.42&lng=10.98&zoom=12'
 ```
 
+On Windows that does not work from PowerShell or the Command Prompt:
+`flutter` runs as `flutter.bat` through `cmd.exe`, which takes `&` for the
+end of a command, so the app gets only the first parameter. Put the string
+in a JSON file instead, for example `query.json`:
+
+```json
+{"MAP_QUERY": "base=topo&lat=47.42&lng=10.98&zoom=12"}
+```
+
+and pass the file:
+
+```sh
+flutter run -d windows --dart-define-from-file=query.json
+```
+
+`--dart-define-from-file` can be given more than once, for example for this
+file and for the keys in `.env` (see below).
+
 More start parameters:
 
 | Parameter | Shows |
