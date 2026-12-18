@@ -1,5 +1,11 @@
 # flutter_gpu_map
 
+[![pub.dev](https://img.shields.io/pub/v/flutter_gpu_map.svg?style=flat-square&logo=dart&logoColor=white)](https://pub.dev/packages/flutter_gpu_map)
+[![CI](https://img.shields.io/github/actions/workflow/status/LukasPoque/flutter_gpu_map/ci.yml?branch=main&label=CI&style=flat-square&logo=github&logoColor=white)](https://github.com/LukasPoque/flutter_gpu_map/actions/workflows/ci.yml)
+[![Test coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Flukaspoque.github.io%2Fflutter_gpu_map%2Fcoverage.json&style=flat-square)](https://github.com/LukasPoque/flutter_gpu_map/actions/workflows/ci.yml)
+[![Live demo](https://img.shields.io/badge/demo-live-2ea44f?style=flat-square&logo=flutter&logoColor=white)](https://lukaspoque.github.io/flutter_gpu_map/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](https://github.com/LukasPoque/flutter_gpu_map/blob/main/LICENSE)
+
 `flutter_gpu_map` is a map widget for Flutter in pure Dart. It does not wrap
 a native map SDK. Thus one code base operates on Android, iOS, web, macOS,
 Linux, and Windows.

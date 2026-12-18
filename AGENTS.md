@@ -68,7 +68,7 @@ State: version 0.1.1.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 518 tests, no GPU and no network needed |
+| Tests | `test/`, 520 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -1550,8 +1550,11 @@ dependency can break the package without a commit):
 
 `.github/dependabot.yml` asks for updates of the dependencies and of the
 actions. `.github/workflows/demo.yml` puts the example on GitHub Pages
-(<https://lukaspoque.github.io/flutter_gpu_map/>) after a push to `main` that changes the package or the example
-(Pages is set to "GitHub Actions" in the settings of the repository).
+(<https://lukaspoque.github.io/flutter_gpu_map/>) after a push to `main`
+that changes the package, the example or the tests (Pages is set to
+"GitHub Actions" in the settings of the repository). It also puts
+`coverage.json` there, written by `dart tool/coverage.dart --badge`: the
+number that the coverage badge of the README shows.
 
 ### 6.3 Tests
 
@@ -1745,6 +1748,11 @@ by one while a script moves the camera (6.5), so every frame shows a map
 that has loaded. `doc/social_preview.png` (1280 × 640) is the picture of the
 repository in link previews: it is uploaded by hand in the settings of the
 repository on GitHub.
+
+The badges under the title of the README are drawn by shields.io, all in
+its `flat-square` style: the newest version on pub.dev, the state of CI on `main`, the test
+coverage (from `coverage.json` on GitHub Pages, see 6.2), the live demo and
+the license.
 
 README images are screenshots of the example app on macOS without the
 title bar, 720 × 540 pixels (4:3), JPEG. Take a new one when the look of a feature
