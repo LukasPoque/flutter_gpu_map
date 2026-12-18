@@ -1,9 +1,12 @@
 // Reports how much of the package the tests run, from the lcov file that
 // `flutter test --coverage` writes.
 //
-//   dart tool/coverage.dart [--min <percent>] [--markdown] [coverage/lcov.info]
+//   dart tool/coverage.dart [--min <percent>] [--markdown] [--badge <file>]
+//       [coverage/lcov.info]
 //
-// Exits with 1 when the total is below --min.
+// Exits with 1 when the total is below --min. --badge writes the total as
+// a file that the coverage badge of the README is drawn from.
+import 'dart:convert';
 import 'dart:io';
 
 /// How many lines of a source file can run, and how many the tests ran.
@@ -44,6 +47,26 @@ double totalPercent(Map<String, FileCoverage> files) {
   }
   return found == 0 ? 100 : 100 * hit / found;
 }
+
+/// The coverage badge of the README, as shields.io reads it from an
+/// address (its "endpoint" badge): the total in [percent], greener the more
+/// lines the tests run.
+String badgeJson(double percent) => jsonEncode({
+  'schemaVersion': 1,
+  'label': 'coverage',
+  'message': '${percent.toStringAsFixed(1)}%',
+  'color': percent >= 90
+      ? 'brightgreen'
+      : percent >= 80
+      ? 'green'
+      : percent >= 70
+      ? 'yellowgreen'
+      : percent >= 60
+      ? 'yellow'
+      : percent >= 50
+      ? 'orange'
+      : 'red',
+});
 
 String _percent(FileCoverage file) => file.found == 0
     ? '-'
@@ -105,6 +128,7 @@ String describe(
 
 void main(List<String> arguments) {
   double? min;
+  String? badge;
   var markdown = false;
   var path = 'coverage/lcov.info';
   for (var i = 0; i < arguments.length; i++) {
@@ -117,6 +141,12 @@ void main(List<String> arguments) {
         }
       case '--markdown':
         markdown = true;
+      case '--badge':
+        badge = i + 1 < arguments.length ? arguments[++i] : null;
+        if (badge == null) {
+          stderr.writeln('--badge needs the name of a file.');
+          exit(64);
+        }
       default:
         path = arguments[i];
     }
@@ -129,6 +159,7 @@ void main(List<String> arguments) {
   final files = readLcov(file.readAsStringSync());
   stdout.write(describe(files, markdown: markdown));
   final total = totalPercent(files);
+  if (badge != null) File(badge).writeAsStringSync('${badgeJson(total)}\n');
   if (min != null && total < min) {
     stderr.writeln(
       'Coverage ${total.toStringAsFixed(1)} % is below the minimum of '

@@ -1,7 +1,8 @@
 name: Demo
 
-# Puts the example app on GitHub Pages. In the settings of the repository,
-# Pages has to build from "GitHub Actions".
+# Puts the example app on GitHub Pages, and beside it coverage.json: the
+# number that the coverage badge of the README shows. In the settings of
+# the repository, Pages has to build from "GitHub Actions".
 on:
   push:
     branches: [main]
@@ -10,6 +11,8 @@ on:
       - 'assets/**'
       - 'hook/**'
       - 'example/**'
+      - 'test/**'
+      - 'tool/coverage.dart'
       - 'pubspec.yaml'
       - '.github/workflows/demo.yml'
   workflow_dispatch:
@@ -45,6 +48,11 @@ jobs:
       - name: Build the example for the web
         working-directory: example
         run: flutter build web --release --base-href "${{ steps.pages.outputs.base_path }}/"
+      # After the build, which empties its folder.
+      - name: Measure the test coverage for the badge
+        run: |
+          flutter test --coverage
+          dart tool/coverage.dart --badge example/build/web/coverage.json
       - uses: actions/upload-pages-artifact@v5
         with:
           path: example/build/web

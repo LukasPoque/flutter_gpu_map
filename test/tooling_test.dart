@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -61,6 +62,31 @@ end_of_record
       expect(text, startsWith('### Test coverage: 22.5 %'));
       expect(text, contains('| `lib/b.dart` | 0.0 % | 30 |'));
       expect(text, isNot(contains('lib/a.dart')));
+    });
+  });
+
+  group('coverage badge', () {
+    test('is an endpoint that shields.io can read', () {
+      expect(jsonDecode(badgeJson(70.64)), {
+        'schemaVersion': 1,
+        'label': 'coverage',
+        'message': '70.6%',
+        'color': 'yellowgreen',
+      });
+    });
+
+    test('is greener the more lines the tests run', () {
+      String color(double percent) =>
+          (jsonDecode(badgeJson(percent)) as Map)['color'] as String;
+      expect(color(100), 'brightgreen');
+      expect(color(90), 'brightgreen');
+      expect(color(89.9), 'green');
+      expect(color(80), 'green');
+      expect(color(70), 'yellowgreen');
+      expect(color(60), 'yellow');
+      expect(color(50), 'orange');
+      expect(color(49.9), 'red');
+      expect(color(0), 'red');
     });
   });
 
