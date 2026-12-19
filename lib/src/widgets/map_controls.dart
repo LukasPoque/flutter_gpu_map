@@ -169,8 +169,14 @@ class MapScaleBar extends StatelessWidget {
     final controller = GpuMap.controllerOf(context);
     return ListenableBuilder(
       listenable: controller,
-      builder: (context, _) =>
-          builder(context, scalesOf(controller, units, maxWidth)),
+      builder: (context, _) {
+        final scales = scalesOf(controller, units, maxWidth);
+        return Semantics(
+          container: true,
+          label: 'Scale: ${scales.map((s) => s.label).join(', ')}',
+          child: builder(context, scales),
+        );
+      },
     );
   }
 

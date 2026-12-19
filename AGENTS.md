@@ -68,7 +68,7 @@ State: version 0.1.1.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 594 tests, no GPU and no network needed |
+| Tests | `test/`, 605 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -224,7 +224,8 @@ tilted, gestures, the attribution line, and a globe when zoomed out.
 | `cache` | null | A `MapCache` for every download of the map. |
 | `projection` | `MapProjection.globe` | `mercator` keeps the map flat at every zoom. |
 | `interactive` | true | Gestures on or off. |
-| `interactions` | `MapInteractions.all` | Which gestures move the camera: `drag`, `pinchZoom`, `scrollZoom`, `doubleTapZoom`, `rotate`, `tilt`. |
+| `interactions` | `MapInteractions.all` | Which gestures move the camera: `drag`, `pinchZoom`, `scrollZoom`, `doubleTapZoom`, `rotate`, `tilt`, `keyboard`. |
+| `semanticsLabel` | "Map" | What a screen reader calls the map. |
 | `cameraBounds` | null | A `LatLngBounds` the center of the camera is kept in, by gestures and from code. |
 | `padding` | null | The part of the map the app covers (a sheet, a panel); the camera center is drawn in the middle of the rest. Sets `MapController.padding`. |
 | `minZoom`, `maxZoom` | 0, 22 | Limits of the camera zoom. |
@@ -296,6 +297,20 @@ Gestures:
 | Two-finger vertical drag | Tilt |
 | Right-button drag, or Ctrl + drag | Rotate and tilt |
 | Double tap | Zoom in |
+| Arrow keys / `+` `-` / Shift + arrows | Pan 100 px / zoom one level / turn 15° and tilt 10°, while the map has the focus |
+
+**Keyboard.** The map takes the focus when it is clicked or reached with
+Tab (`MapGestures` holds a `Focus`); only then do keys move it, so keys
+typed into a text field never do. `MapInteractions(keyboard: false)` turns
+it off.
+
+**Accessibility.** The map is one semantics region: its label is
+`GpuMap.semanticsLabel` ("Map" by default), its value the place and zoom,
+and the increase and decrease actions zoom it. A `MapMarker` with a
+`semanticsLabel` is read with that label, as a button when it has an
+`onTap`. `MapScaleBar` reads "Scale: 200 m". When the platform asks for
+less motion (`MediaQuery.disableAnimations`), `animateTo`, `flyTo` and
+`fitBounds` jump to their end. Markers of a `MarkerLayer` are not read.
 
 `GpuMap.interactions` turns single gestures off:
 `const MapInteractions(rotate: false, tilt: false)` for a map that stays

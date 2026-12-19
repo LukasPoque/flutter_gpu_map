@@ -560,12 +560,18 @@ class MapController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Set by the map when the platform asks for less motion: camera moves
+  /// then jump to their end.
+  @internal
+  bool reduceMotion = false;
+
   Future<void> _start(
     Duration duration,
     MapCamera Function(double t) at, {
     EdgeInsets Function(double t)? padding,
   }) {
     stop();
+    if (reduceMotion) duration = Duration.zero;
     if (duration <= Duration.zero) {
       if (padding != null) this.padding = padding(1);
       _set(at(1));

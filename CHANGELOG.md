@@ -1,5 +1,15 @@
 ## Unreleased
 
+* Keyboard: while the map has the focus (after a click into it, or with
+  Tab), the arrows pan, `+` and `-` zoom, and Shift with the arrows turns
+  and tilts. `MapInteractions.keyboard` turns it off. Keys typed into text
+  fields are left alone.
+* Accessibility: a screen reader reads the map as one region with its
+  place and zoom (`GpuMap.semanticsLabel` names it) and zooms it with the
+  increase and decrease actions; `MapMarker.semanticsLabel` (with
+  `MapMarker.onTap`, as a button) and the scale bar's distance are read;
+  camera moves jump instead of gliding when the platform asks for less
+  motion.
 * The location of the user: `UserLocationLayer` draws a dot, an accuracy
   circle in meters and a heading cone from a `MapUserLocation` that the
   app gives (from any location plugin; the package asks for no

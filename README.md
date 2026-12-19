@@ -174,6 +174,7 @@ controller.animateTo(padding: const EdgeInsets.only(bottom: 300));
 | Two-finger vertical drag | Tilt |
 | Right-button drag, or Ctrl + drag | Turn and tilt |
 | Double tap | Zoom in |
+| Arrow keys, `+`, `-`, Shift + arrows | Pan, zoom, turn and tilt (when the map has the focus) |
 
 ### Layers
 

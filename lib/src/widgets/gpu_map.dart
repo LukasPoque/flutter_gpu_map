@@ -69,6 +69,7 @@ class GpuMap extends StatefulWidget {
     this.interactions = MapInteractions.all,
     this.cameraBounds,
     this.padding,
+    this.semanticsLabel,
     this.minZoom = 0,
     this.maxZoom = 22,
     this.maxPitch,
@@ -129,6 +130,11 @@ class GpuMap extends StatefulWidget {
   /// with a sheet that slides, set `MapController.padding` or pass a
   /// `padding` to `MapController.animateTo` instead.
   final EdgeInsets? padding;
+
+  /// What a screen reader says the map is; "Map" by default. It also
+  /// reads the place and the zoom, and zooms with the increase and
+  /// decrease actions.
+  final String? semanticsLabel;
 
   /// The lowest zoom level the camera can reach.
   final double minZoom;
@@ -920,6 +926,37 @@ class _GpuMapState extends State<GpuMap>
   @override
   Widget build(BuildContext context) {
     _pixelRatio = MediaQuery.devicePixelRatioOf(context);
+    // Moves of the camera jump instead of gliding when the platform asks
+    // for less motion.
+    _controller.reduceMotion =
+        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    return ListenableBuilder(
+      listenable: _controller,
+      builder: (context, child) {
+        final camera = _controller.camera;
+        final center = camera.center.wrapped;
+        String degrees(double value, String plus, String minus) =>
+            '${value.abs().toStringAsFixed(3)}° ${value >= 0 ? plus : minus}';
+        final place =
+            '${degrees(center.latitude, 'N', 'S')}, '
+            '${degrees(center.longitude, 'E', 'W')}';
+        String at(double zoom) => '$place, zoom ${zoom.toStringAsFixed(1)}';
+        return Semantics(
+          container: true,
+          label: widget.semanticsLabel ?? 'Map',
+          value: at(camera.zoom),
+          increasedValue: at(camera.zoom + 1),
+          decreasedValue: at(camera.zoom - 1),
+          onIncrease: () => _controller.animateTo(zoom: camera.zoom + 1),
+          onDecrease: () => _controller.animateTo(zoom: camera.zoom - 1),
+          child: child,
+        );
+      },
+      child: _map(context),
+    );
+  }
+
+  Widget _map(BuildContext context) {
     final onTap = widget.onTap;
     final layersTakeTaps = widget.layers.any((layer) => layer.handlesTaps);
     final onLongPress = widget.onLongPress;

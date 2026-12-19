@@ -48,6 +48,8 @@ class MapMarker extends StatefulWidget {
     this.onDragStart,
     this.onDrag,
     this.onDragEnd,
+    this.onTap,
+    this.semanticsLabel,
   });
 
   /// Where the marker is.
@@ -79,6 +81,13 @@ class MapMarker extends StatefulWidget {
   /// Called when the dragged marker is dropped, with its new place.
   final ValueChanged<LatLng>? onDragEnd;
 
+  /// Called when the marker is tapped.
+  final VoidCallback? onTap;
+
+  /// What a screen reader says the marker is. With [onTap] it is read as a
+  /// button.
+  final String? semanticsLabel;
+
   @override
   State<MapMarker> createState() => _MapMarkerState();
 }
@@ -94,14 +103,33 @@ class _MapMarkerState extends State<MapMarker> {
   Widget build(BuildContext context) {
     final controller = GpuMap.controllerOf(context);
     var child = widget.child;
+    final onTap = widget.onTap;
+    if (onTap != null && !widget.draggable) {
+      child = GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: child,
+      );
+    }
     if (widget.draggable) {
       child = GestureDetector(
+        onTap: onTap,
         // The whole marker takes the drag, also where it is transparent.
         behavior: HitTestBehavior.opaque,
         onPanStart: (details) => _start(controller, details),
         onPanUpdate: (details) => _move(controller, details),
         onPanEnd: (_) => _end(),
         onPanCancel: _end,
+        child: child,
+      );
+    }
+    final label = widget.semanticsLabel;
+    if (label != null) {
+      child = Semantics(
+        container: true,
+        button: onTap != null,
+        label: label,
+        onTap: onTap,
         child: child,
       );
     }

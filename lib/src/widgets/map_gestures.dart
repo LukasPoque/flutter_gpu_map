@@ -24,6 +24,7 @@ class MapInteractions {
     this.doubleTapZoom = true,
     this.rotate = true,
     this.tilt = true,
+    this.keyboard = true,
   });
 
   /// Every gesture.
@@ -37,6 +38,7 @@ class MapInteractions {
     doubleTapZoom: false,
     rotate: false,
     tilt: false,
+    keyboard: false,
   );
 
   /// Dragging pans the map, with momentum.
@@ -60,6 +62,12 @@ class MapInteractions {
   /// or Ctrl, tilts the map.
   final bool tilt;
 
+  /// The keyboard moves the map while it has the focus (after a click into
+  /// it, or with the Tab key): the arrows pan, `+` and `-` zoom, Shift with
+  /// the arrows turns and tilts. Keys typed into a text field are left
+  /// alone.
+  final bool keyboard;
+
   @override
   bool operator ==(Object other) =>
       other is MapInteractions &&
@@ -68,11 +76,19 @@ class MapInteractions {
       other.scrollZoom == scrollZoom &&
       other.doubleTapZoom == doubleTapZoom &&
       other.rotate == rotate &&
-      other.tilt == tilt;
+      other.tilt == tilt &&
+      other.keyboard == keyboard;
 
   @override
-  int get hashCode =>
-      Object.hash(drag, pinchZoom, scrollZoom, doubleTapZoom, rotate, tilt);
+  int get hashCode => Object.hash(
+    drag,
+    pinchZoom,
+    scrollZoom,
+    doubleTapZoom,
+    rotate,
+    tilt,
+    keyboard,
+  );
 }
 
 /// Turns pointer input into camera moves on a [MapController].
@@ -177,6 +193,10 @@ class _MapGesturesState extends State<MapGestures> {
     _trackpad = false;
     _buttons = event.buttons;
     _downAt = event.localPosition;
+    // A click into the map gives it the keyboard.
+    if (widget.enabled && _on.keyboard && !_focus.hasFocus) {
+      _focus.requestFocus();
+    }
     if (event.kind == PointerDeviceKind.mouse) {
       // One mouse is not down twice: the earlier press lost its release.
       if (_mouseDown.isNotEmpty) _dropLostPointers();
@@ -341,7 +361,70 @@ class _MapGesturesState extends State<MapGestures> {
   void dispose() {
     _controller.gestureActive = false;
     _takeMenu(false);
+    _focus.dispose();
     super.dispose();
+  }
+
+  /// The focus of the map, for the keyboard.
+  final FocusNode _focus = FocusNode(debugLabel: 'GpuMap');
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (!widget.enabled || !_on.keyboard) return KeyEventResult.ignored;
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final view = _controller.viewport;
+    if (view == null) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final camera = _controller.camera;
+    const quick = Duration(milliseconds: 200);
+    if (HardwareKeyboard.instance.isShiftPressed) {
+      final turn = switch (key) {
+        LogicalKeyboardKey.arrowLeft => -15.0,
+        LogicalKeyboardKey.arrowRight => 15.0,
+        _ => 0.0,
+      };
+      final tilt = switch (key) {
+        LogicalKeyboardKey.arrowUp => 10.0,
+        LogicalKeyboardKey.arrowDown => -10.0,
+        _ => 0.0,
+      };
+      if (turn != 0 && _on.rotate) {
+        _controller.animateTo(bearing: camera.bearing + turn, duration: quick);
+        return KeyEventResult.handled;
+      }
+      if (tilt != 0 && _on.tilt) {
+        _controller.animateTo(pitch: camera.pitch + tilt, duration: quick);
+        return KeyEventResult.handled;
+      }
+    }
+    final pan = switch (key) {
+      LogicalKeyboardKey.arrowLeft => const Offset(-100, 0),
+      LogicalKeyboardKey.arrowRight => const Offset(100, 0),
+      LogicalKeyboardKey.arrowUp => const Offset(0, -100),
+      LogicalKeyboardKey.arrowDown => const Offset(0, 100),
+      _ => null,
+    };
+    if (pan != null && _on.drag) {
+      final target = view.screenToLatLng(view.centerOnScreen + pan);
+      if (target == null) return KeyEventResult.ignored;
+      _controller
+        ..followMode = MapFollowMode.none
+        ..animateTo(center: target, duration: quick);
+      return KeyEventResult.handled;
+    }
+    final zoom = switch (key) {
+      LogicalKeyboardKey.equal ||
+      LogicalKeyboardKey.add ||
+      LogicalKeyboardKey.numpadAdd => 1.0,
+      LogicalKeyboardKey.minus || LogicalKeyboardKey.numpadSubtract => -1.0,
+      _ => 0.0,
+    };
+    if (zoom != 0 && (_on.scrollZoom || _on.pinchZoom)) {
+      _controller.animateTo(zoom: camera.zoom + zoom, duration: quick);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   void _onPointerSignal(PointerSignalEvent event) {
@@ -373,6 +456,20 @@ class _MapGesturesState extends State<MapGestures> {
     final enabled = widget.enabled;
     final child = widget.child;
     final onHover = widget.onHover;
+    return Focus(
+      focusNode: _focus,
+      onKeyEvent: _onKey,
+      child: _gestures(onTap, onLongPress, enabled, child, onHover),
+    );
+  }
+
+  Widget _gestures(
+    ValueChanged<Offset>? onTap,
+    ValueChanged<Offset>? onLongPress,
+    bool enabled,
+    Widget? child,
+    ValueChanged<Offset?>? onHover,
+  ) {
     return MouseRegion(
       opaque: false,
       cursor: widget.cursor,
