@@ -76,6 +76,7 @@ class GpuMap extends StatefulWidget {
     this.backgroundColor,
     this.spaceColor = const Color(0xFF0B1220),
     this.showAttribution = true,
+    this.attributionBuilder,
     this.onTap,
     this.onLongPress,
     this.onCameraChanged,
@@ -159,6 +160,13 @@ class GpuMap extends StatefulWidget {
   /// corner. Most tile providers, OpenStreetMap included, require them:
   /// when you turn this off, show the credits elsewhere in your app.
   final bool showAttribution;
+
+  /// Draws the credits of the layers instead of the map's own credit line:
+  /// a widget for the map's stack (a `Positioned`), given the credits.
+  /// Called also when there are none. Most tile providers, OpenStreetMap
+  /// included, require their credits to be visible.
+  final Widget Function(BuildContext context, List<String> credits)?
+  attributionBuilder;
 
   /// Called when the map is tapped, with the tapped location. Null when the
   /// tap was above the horizon.
@@ -978,7 +986,9 @@ class _GpuMapState extends State<GpuMap>
                 ),
                 ...widget.children,
                 ?_dragPreview,
-                if (widget.showAttribution && attributions.isNotEmpty)
+                if (widget.attributionBuilder case final build?)
+                  build(context, attributions.toList())
+                else if (widget.showAttribution && attributions.isNotEmpty)
                   MapAttribution(attributions.join(' · ')),
               ],
             ),

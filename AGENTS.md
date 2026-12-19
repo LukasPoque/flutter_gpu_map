@@ -68,7 +68,7 @@ State: version 0.1.1.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 573 tests, no GPU and no network needed |
+| Tests | `test/`, 582 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -138,6 +138,7 @@ Where things are, by task:
 | Task | Start in |
 | --- | --- |
 | Widget parameters, scene setup, frame loop, attribution | `lib/src/widgets/gpu_map.dart` |
+| Compass, scale bar, zoom buttons, credit line | `lib/src/widgets/map_controls.dart`, `map_attribution.dart` |
 | Gestures | `lib/src/widgets/map_gestures.dart` |
 | Camera math, hit-testing, tile cover | `lib/src/camera/map_viewport.dart` |
 | Animations, `flyTo`, drag and zoom anchors | `lib/src/camera/map_controller.dart` |
@@ -231,7 +232,8 @@ tilted, gestures, the attribution line, and a globe when zoomed out.
 | `sky` | `MapSky()` | The sky above the horizon; null for none. See 4.12. |
 | `backgroundColor` | from the first layer | Color behind the map. |
 | `spaceColor` | `0xFF0B1220` | Color around the globe. |
-| `showAttribution` | true | The credit line in the bottom right corner. |
+| `showAttribution` | true | The credit line in the bottom right corner; a button that opens it on narrow maps. |
+| `attributionBuilder` | null | Draws the credits instead, given their list. |
 | `onTap`, `onLongPress` | | Report the place (`LatLng?`, null above the horizon). Layers have an `onTap` of their own that reports what was hit (4.15, 4.18). |
 | `onCameraChanged` | | Called on every camera move. |
 | `onCameraIdle` | | Called when the camera has come to rest: the gesture, its momentum or the animation is over. The moment to load data for `controller.visibleBounds`. |
@@ -830,12 +832,29 @@ What a renderer can use:
 | `surface` | A `MapGroundSurface`, when the layer is the ground. |
 | `cutouts`, `honorsCutouts`, `host.cutoutsAbove`, `host.hasCuttableBelow` | Areas a layer claims, and whether a layer gives way inside the areas of later layers. |
 
-### 4.11 Attribution
+### 4.11 Attribution and controls
 
 OpenStreetMap data must be credited. `GpuMap` shows the attribution of its
 layers in the bottom right corner; credits that are wider than the map go on
-in a further line (`widgets/map_attribution.dart`). With
-`showAttribution: false` the app has to show it elsewhere.
+in a further line (`widgets/map_attribution.dart`). On a map 640 pixels wide
+or narrower (`MapAttribution.compactWidth`) the line is a small round "i"
+button that opens and closes the credits, as MapLibre does. With
+`showAttribution: false` the app has to show it elsewhere;
+`attributionBuilder` gets the list of credits and draws them its own way.
+
+**Controls.** The package does not draw controls of its own look. It gives the logic and
+the app builds every visual, in Material, Cupertino or anything else
+(`widgets/map_controls.dart`):
+
+| Widget | The builder gets |
+| --- | --- |
+| `MapCompass` | `bearing` (degrees clockwise from north) and `resetNorth` (animates to north, keeps the tilt). `hideWhenNorth` draws nothing while north is up. |
+| `MapScaleBar` | A list of `MapScale` (`width` in pixels, `meters`, `label`): a round distance (1, 2 or 5 times a power of ten) no longer than `maxWidth`, at the middle of the view. `units`: `MapScaleUnits.metric` (default), `imperial`, `nautical`, `both` (two bars). |
+| `MapZoomButtons` | `MapZoomActions`: `zoomIn`, `zoomOut` (one level, animated, around the middle of the view or of the padding), `canZoomIn`, `canZoomOut`, `zoom`. |
+
+Each rebuilds when the camera changes. Put them in `GpuMap.children`
+(returning a `Positioned`) or anywhere below the map: they find the
+controller with `GpuMap.controllerOf`.
 
 ### 4.12 Sky
 

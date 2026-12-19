@@ -15,7 +15,10 @@ void main() {
         key: mapKey,
         width: width,
         height: 200,
-        child: Stack(fit: StackFit.expand, children: [MapAttribution(text)]),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [MapAttribution(text, compact: false)],
+        ),
       ),
     ),
   );
@@ -80,7 +83,7 @@ void main() {
                   behavior: HitTestBehavior.opaque,
                   onTap: () => taps++,
                 ),
-                const MapAttribution(long),
+                const MapAttribution(long, compact: false),
               ],
             ),
           ),

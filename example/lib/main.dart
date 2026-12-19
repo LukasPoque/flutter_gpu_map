@@ -1036,6 +1036,7 @@ class _MapPageState extends State<MapPage> {
             ? [?_coveredArea]
             : [
                 ?_coveredArea,
+                const _ScaleBar(),
                 MapMarker(
                   position: _redPin,
                   alignment: Alignment.bottomCenter,
@@ -1170,20 +1171,38 @@ class _MapPageState extends State<MapPage> {
                             tooltip: 'Light or dark map',
                             onPressed: () => setState(() => _dark = !_dark),
                           ),
-                          _MapButton(
-                            icon: Icons.explore_outlined,
-                            tooltip: 'North up',
-                            onPressed: () => _controller.animateTo(bearing: 0),
+                          // The package's controls give the logic; the
+                          // example draws them in its own buttons.
+                          MapCompass(
+                            builder: (context, bearing, resetNorth) =>
+                                _MapButton(
+                                  icon: Icons.navigation,
+                                  tooltip: 'North up',
+                                  turns: -bearing / 360,
+                                  onPressed: resetNorth,
+                                ),
                           ),
-                          _MapButton(
-                            icon: Icons.add,
-                            tooltip: 'Zoom in',
-                            onPressed: () => _controller.zoomSmoothlyBy(1),
-                          ),
-                          _MapButton(
-                            icon: Icons.remove,
-                            tooltip: 'Zoom out',
-                            onPressed: () => _controller.zoomSmoothlyBy(-1),
+                          MapZoomButtons(
+                            builder: (context, zoom) => Column(
+                              mainAxisSize: MainAxisSize.min,
+                              spacing: 8,
+                              children: [
+                                _MapButton(
+                                  icon: Icons.add,
+                                  tooltip: 'Zoom in',
+                                  onPressed: zoom.canZoomIn
+                                      ? zoom.zoomIn
+                                      : null,
+                                ),
+                                _MapButton(
+                                  icon: Icons.remove,
+                                  tooltip: 'Zoom out',
+                                  onPressed: zoom.canZoomOut
+                                      ? zoom.zoomOut
+                                      : null,
+                                ),
+                              ],
+                            ),
                           ),
                         ],
                       ),
@@ -1306,11 +1325,15 @@ class _MapButton extends StatelessWidget {
     required this.icon,
     required this.tooltip,
     required this.onPressed,
+    this.turns = 0,
   });
 
   final IconData icon;
   final String tooltip;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
+
+  /// How far the icon is turned, in whole turns clockwise.
+  final double turns;
 
   @override
   Widget build(BuildContext context) {
@@ -1318,7 +1341,49 @@ class _MapButton extends StatelessWidget {
       heroTag: tooltip,
       tooltip: tooltip,
       onPressed: onPressed,
-      child: Icon(icon),
+      child: Transform.rotate(
+        angle: turns * 2 * math.pi,
+        child: Opacity(opacity: onPressed == null ? 0.4 : 1, child: Icon(icon)),
+      ),
+    );
+  }
+}
+
+/// The scale of the map in the bottom left corner, drawn from the
+/// package's [MapScaleBar].
+class _ScaleBar extends StatelessWidget {
+  const _ScaleBar();
+
+  @override
+  Widget build(BuildContext context) {
+    const line = BorderSide(color: Color(0xCC000000), width: 1.5);
+    return MapScaleBar(
+      units: MapScaleUnits.both,
+      builder: (context, scales) => Positioned(
+        left: 12,
+        bottom: 12,
+        child: IgnorePointer(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 2,
+            children: [
+              for (final scale in scales)
+                Container(
+                  width: scale.width,
+                  padding: const EdgeInsets.only(left: 3),
+                  decoration: const BoxDecoration(
+                    color: Color(0x99FFFFFF),
+                    border: Border(left: line, right: line, bottom: line),
+                  ),
+                  child: Text(
+                    scale.label,
+                    style: const TextStyle(fontSize: 10, color: Colors.black),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

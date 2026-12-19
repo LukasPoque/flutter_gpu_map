@@ -403,6 +403,49 @@ final shops = controller
     .whereType<MapFeatureHit>();
 ```
 
+### Controls
+
+The package gives the logic of a compass, a scale bar, and zoom buttons. You
+draw them in the style of your app:
+
+```dart
+GpuMap(
+  children: [
+    MapCompass(
+      builder: (context, bearing, resetNorth) => Positioned(
+        top: 16,
+        right: 16,
+        child: IconButton(
+          onPressed: resetNorth,
+          icon: Transform.rotate(
+            angle: -bearing * pi / 180,
+            child: const Icon(Icons.navigation),
+          ),
+        ),
+      ),
+    ),
+    MapScaleBar(
+      units: MapScaleUnits.metric,
+      builder: (context, scales) => Positioned(
+        left: 16,
+        bottom: 16,
+        child: SizedBox(width: scales.first.width, child: Text(scales.first.label)),
+      ),
+    ),
+    MapZoomButtons(
+      builder: (context, zoom) => Positioned(
+        right: 16,
+        bottom: 48,
+        child: Column(children: [
+          IconButton(onPressed: zoom.canZoomIn ? zoom.zoomIn : null, icon: const Icon(Icons.add)),
+          IconButton(onPressed: zoom.canZoomOut ? zoom.zoomOut : null, icon: const Icon(Icons.remove)),
+        ]),
+      ),
+    ),
+  ],
+)
+```
+
 ### Camera limits and events
 
 ```dart
@@ -465,7 +508,9 @@ cache.policy = MapCachePolicy.cacheOnly;
 
 - You must show the attribution for OpenStreetMap data. The widget shows the
   attribution of its layers in the bottom right corner. A long attribution
-  continues on a second line.
+  continues on a second line. On a narrow map, a small button opens the
+  attribution.
+- To show the attribution in your own style, use `attributionBuilder`.
 - If you set `showAttribution: false`, show the attribution in a different
   location.
 - Obey the terms of each data service. Many tile servers do not permit bulk

@@ -1,5 +1,13 @@
 ## Unreleased
 
+* Controls without a look of their own: `MapCompass` (the bearing and a way
+  back to north), `MapScaleBar` (a round distance and its length, in
+  `MapScaleUnits.metric`, `imperial`, `nautical` or `both`) and
+  `MapZoomButtons` (zoom in and out, and whether the limits are reached).
+  Each takes a builder; the app draws them in its own style.
+* The credit line becomes a small round button on maps 640 pixels wide or
+  narrower, which opens and closes the credits. `GpuMap.attributionBuilder`
+  draws the credits in an app's own way.
 * Dragging markers: `MapMarker(draggable: true)` follows the finger and
   reports `onDragStart`, `onDrag` and `onDragEnd`; a `MapPin` with
   `draggable: true` is dragged with a picture of it under the finger and
