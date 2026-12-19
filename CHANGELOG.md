@@ -113,6 +113,25 @@
 * Errors of tile requests no longer show the query of the address, where
   keys are: before, a failed request of a source with a key in its address
   (`RasterSources.thunderforest`, for example) printed the key in the log.
+* PMTiles: `VectorTileSource.pmtiles` and `RasterTileSource.pmtiles` show
+  the tiles of a PMTiles archive (version 3). `PMTilesArchive.url` reads an
+  archive on a server in parts, with HTTP range requests through the map's
+  client and cache; `PMTilesArchive.file` (not on the web),
+  `PMTilesArchive.asset` and `PMTilesArchive.bytes` read one on the device.
+  The zoom levels and the credit line come from the archive. Gzip is read;
+  an archive with brotli or zstd compression, or of the wrong kind for its
+  source, shows nothing and says why once in the log. `PMTilesReader` opens
+  an archive for its header and metadata. A MapLibre style document can
+  name an archive as `pmtiles://<url>`.
+* `RasterTileSource.memory` takes a function that reads image tiles, as
+  `VectorTileSource.memory` does for vector tiles: for MBTiles files, for
+  example, as the README shows. Gzipped tiles from such a function are
+  unpacked.
+* `MapCache` keeps a part of a file that is asked for with a `Range` header
+  as an entry of its own: the range follows the address in its key, after
+  a `#`. Before, a stored answer for the whole file answered a request for
+  a part of it. A region download (`cache.download`) fetches the parts of a
+  PMTiles archive on a server that the region needs.
 
 ## 0.1.1
 

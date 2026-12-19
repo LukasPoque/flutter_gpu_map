@@ -44,6 +44,8 @@ What it draws:
 | Vector maps | OpenStreetMap vector tiles (OpenMapTiles and Shortbread schemas), styled in Dart or from MapLibre style JSON, with labels, icons, road shields and fill patterns |
 | 2.5D | Buildings extruded from the vector data |
 | Image maps | XYZ / TMS / TileJSON raster tiles, WMS and WMTS in Web Mercator: OSM, OpenTopoMap, CyclOSM, trail overlays, satellite images, traffic, any server |
+| Image maps | XYZ / TMS / TileJSON raster tiles: OSM, OpenTopoMap, CyclOSM, trail overlays, any server |
+| Tile archives | PMTiles archives on a server (read in parts), in a file, an asset or memory; MBTiles and other stores through a function of the app |
 | Terrain | Real ground heights from elevation tiles; every layer follows the ground |
 | Hillshade, contours | Shaded relief and contour lines with their heights, traced from elevation tiles |
 | 3D Tiles | OGC 3D Tiles 1.0 and 1.1, Cesium ion assets, Google's Photorealistic 3D Tiles, point clouds; a later tileset replaces the earlier ones where it stands |
@@ -109,7 +111,8 @@ lib/src/
                               the base classes MapLayerRenderer, MapLayerHost
   render/                     renderers of vector, raster and contour layers,
                               material loading, isolate worker, globe parameters
-  tiles/                      tile sources, fetcher, gunzip, ready-made raster sources
+  tiles/                      tile sources, fetcher, gunzip, ready-made raster sources,
+                              PMTiles reader
   mvt/                        protobuf reader and Mapbox Vector Tile decoder
   style/                      MapStyle, style layers, filters, zoom values,
                               themes, ready-made styles, MapLibre style JSON, sprites
@@ -157,6 +160,7 @@ Where things are, by task:
 | Vector tile lifecycle on the GPU | `lib/src/render/vector_tile_renderer.dart` |
 | Raster and hillshade tiles | `lib/src/render/raster_tile_renderer.dart`, `image_tile_layer.dart` |
 | WMS and WMTS requests, error reports of servers | `lib/src/tiles/ogc_services.dart`, `RasterTileSource.wms` / `.wmts` in `tile_source.dart` |
+| PMTiles archives | `lib/src/tiles/pmtiles.dart`, `_resolveArchive` in `tile_fetcher.dart` |
 | Styles in Dart | `lib/src/style/style_layer.dart`, `map_styles.dart`, `map_theme.dart` |
 | MapLibre style JSON | `lib/src/style/style_json.dart` |
 | Labels | `lib/src/labels/` |
@@ -926,6 +930,18 @@ OpenStreetMap Foundation's among them, do not allow bulk downloads. Google
 does not allow keeping its 3D Tiles beyond what their headers say: leave it
 out with `shouldCache`, or set `honorServerExpiry`.
 
+**PMTiles archives.** An archive on a server (4.19) is read in parts, with
+a `Range` header. The cache keeps each part as an entry of its own: the
+range follows the address in its key, after a `#`
+(`https://example.com/map.pmtiles#bytes=0-16383`), so no part answers for
+another one or for the whole file, and the reader is answered offline as
+it was online. A region download opens the archive through the region and
+fetches, for every tile of the region in the zoom levels and bounds of the
+archive, the leaf directories and the bytes of the tile: the same parts
+the map asks for later. An archive in a file, an asset or memory needs no
+download. To have all of an archive offline, download the file with the
+app and show it with `PMTilesArchive.file`.
+
 ### 4.10 Markers and custom layers
 
 ```dart
@@ -1593,6 +1609,61 @@ A raster layer does not load a tile again while it is in view: traffic
 shows the state of the moment its tiles were loaded. Traffic does not
 belong in the cache.
 
+### 4.19 Tile archives: PMTiles and MBTiles
+
+[PMTiles](https://docs.protomaps.com/pmtiles/) is one file that holds a
+whole tile set. A map reads only the parts it shows, with HTTP range
+requests, so a file host or a cloud bucket is the whole server.
+
+```dart
+const archive = PMTilesArchive.url('https://example.com/planet.pmtiles');
+
+GpuMap(
+  layers: [
+    VectorTileLayer(
+      style: MapStyles.openMapTiles(source: const VectorTileSource.pmtiles(archive)),
+    ),
+    RasterTileLayer(
+      source: RasterTileSource.pmtiles(PMTilesArchive.asset('assets/relief.pmtiles')),
+      opacity: 0.5,
+    ),
+  ],
+)
+```
+
+| Archive | |
+| --- | --- |
+| `PMTilesArchive.url(url, headers: ...)` | On a server that answers range requests (and, for the web, allows other origins). Requests go through the map's client, so the map's cache keeps them (4.9). |
+| `PMTilesArchive.file(path)` | A file on the device, read in parts. Not on the web. |
+| `PMTilesArchive.asset(name)` | An asset of the app, read into memory as a whole. |
+| `PMTilesArchive.bytes(bytes)` | An archive in memory. Compared by identity. |
+
+The zoom levels of the source come from the archive's header, the credit
+line from its metadata (`attribution`) unless the source has one. Tiles
+outside the archive's bounds and zoom levels are not looked up.
+`RasterTileSource.pmtiles` takes a `tileSize`, which an archive does not
+state (256 unless given). A style document names an archive as MapLibre's
+PMTiles protocol does: `"url": "pmtiles://https://example.com/map.pmtiles"`,
+for vector and raster sources.
+
+`PMTilesReader.open(archive)` opens an archive to see what it holds before
+it is shown: `header` (tile type, compression, zoom levels, bounds,
+center) and `metadata` (`name`, `attribution`, `vector_layers`, ...).
+
+Archives version 3, with directories and tiles compressed with gzip or not
+at all, are read. One with brotli or zstd compression, or with tiles that
+do not fit the source (images for a `VectorTileSource`), shows nothing and
+says why once in the log; `pmtiles convert` writes such an archive again
+with gzip.
+
+**MBTiles and other stores.** An MBTiles file is an SQLite database, and
+the package has no SQLite in it. `VectorTileSource.memory` and
+`RasterTileSource.memory` take a function that reads a tile; the README
+shows one for MBTiles with the `sqlite3` package. The function returns the
+bytes of the tile or null; gzipped tiles (as MBTiles keeps vector tiles)
+are unpacked by the map. MBTiles counts rows from the south: the row of
+`TileId(z, x, y)` is `2^z - 1 - y`.
+
 ## 5. How it works
 
 ### 5.1 Coordinates
@@ -1868,6 +1939,10 @@ sprites, elevation, a walk of 3D tilesets down to `detail`) and fetches them
 through a client that tags the region. On the web the built-in file store is
 a stub; the default is memory.
 
+A request with a `Range` header (a part of a PMTiles archive) is stored
+under its key with the range after a `#`, and its answer `206 Partial
+Content` is kept like a `200`; `content-range` is among the kept headers.
+
 ### 5.11 Sky
 
 `_updateSky` in `gpu_map.dart` runs every frame. The built-in sky is
@@ -2050,6 +2125,44 @@ offset; a patterned line carries its sprite rectangle in `color` and its
 opacity where other lines carry their dashes. The material has seven
 varyings of its own besides the seven of the engine; GLES 3 guarantees
 fifteen.
+### 5.18 PMTiles archives
+
+`tiles/pmtiles.dart` reads version 3 of the
+[specification](https://github.com/protomaps/PMTiles/blob/main/spec/v3/spec.md),
+written from it, not ported:
+
+* `PMTilesHeader.parse` reads the 127 bytes of the header. Numbers of 64
+  bits are put together from two 32-bit halves with `+` and `*`, because
+  on the web an int is a double (exact to 2^53) and `<<` and `|` work on 32
+  bits. Varints are read the same way.
+* `pmtilesTileId` gives a tile's id: the tiles of all zoom levels above,
+  then its place on the Hilbert curve of its level. Up to zoom 26, where
+  ids still fit 53 bits.
+* `PMTilesDirectory.decode` reads a directory (count, delta-coded ids, run
+  lengths, lengths, offsets with 0 for "right after the one before"), and
+  `find` gives the entry of a tile: the last one with an id not above it,
+  if its run covers the tile or it points to a leaf directory.
+* `PMTilesReader` opens an archive with one read of its first 16 KiB
+  (header, root directory, and the metadata when it lies there too), then
+  walks from the root through up to three levels of leaf directories to the
+  tile. Leaf directories are kept, 64 at most, the least recently used
+  going first; a read of a directory or a tile that is under way is shared,
+  so the tiles of a run and a tile asked for twice cost one request.
+* The bytes come from `_HttpRanges` (range requests, with `Accept-Encoding:
+  identity` on native platforms: some servers, GitHub Pages among them,
+  send a part of the gzipped file otherwise, which cannot be unpacked
+  alone; browsers do this by themselves), `_MemoryRanges` (bytes and
+  assets) or `_FileRanges` (`pmtiles_file_io.dart`, one read at a time; a
+  stub on the web). A server that ignores ranges and sends the whole file is
+  asked nothing more. An `ETag` that changes between the parts means the
+  file was replaced: the reader reads the new header and directories and
+  asks again.
+
+`TileFetcher.resolve` opens the archive of a source with its own client
+(the map's cache when there is one), checks that it fits the source
+(`pmtilesProblem`) and resolves to a `ResolvedTileSource` with the archive;
+`fetch` reads tiles from the open reader. An archive that cannot be shown
+resolves to a source without tiles and is reported once.
 
 ## 6. Developing
 
@@ -2111,6 +2224,10 @@ slicing, the layers made from shapes), lines (offsets, patterns,
 gradients, colors per point, trims, great circles, GeoJSON sources of style
 documents; `lines_test.dart`), clusters and markers, the feature
 query, taps, gesture switches, camera bounds and the idle event. `tooling_test.dart`
+slicing, the layers made from shapes), clusters and markers, the feature
+query, taps, gesture switches, camera bounds and the idle event, PMTiles
+archives (with an archive writer in `pmtiles_test.dart`, written from the
+specification, and a server of ranges). `tooling_test.dart`
 tests the scripts in `tool/`.
 
 Practice:
@@ -2173,6 +2290,7 @@ command line at every `&`.
 | `flat` | `1`: no globe |
 | `download` | `1`: save the first view for offline use |
 | `offline` | `1`: start with saved data only |
+| `pmtiles` | `demo`: Florence from the Protomaps basemap, the sample archive of the PMTiles specification (ODbL); or the URL of an archive. Shown instead of the base map; the camera goes to it without `lat` and `lng` |
 
 ```sh
 cd example
@@ -2509,6 +2627,15 @@ shortest complete example, and the store tests in
 * **Cache:** files on every platform but the web, where the built-in cache
   is in memory and gone with the page. A region download reads the layers
   the package knows; for custom layers pass their URLs.
+* **PMTiles:** version 3 only; brotli and zstd compression and MapLibre
+  Vector Tiles (MLT) are not read. Elevation (`ElevationSource`, terrain,
+  hillshade, contours) cannot come from an archive. An asset is read into
+  memory as a whole, and each layer opens its archive for itself. An
+  archive replaced at the same address while parts of the old one are in
+  the map's cache gives errors for the parts that are not (the cache
+  answers with the old header): give a new version a new address, or set
+  `maxAge`. The tile size of a raster archive is not read from its
+  metadata.
 * **Not verified by hand:** pinch, twist and two-finger tilt (scripts
   cannot send them; the controller and the gesture switches are tested in
   widget tests), live drag on the globe.

@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../geo/tile_id.dart';
 import 'ogc_services.dart';
+import 'pmtiles.dart';
 
 /// Makes the bytes of a tile without a server: see
 /// [VectorTileSource.memory]. Returns null for a tile with nothing in it.
@@ -34,11 +35,15 @@ abstract class TileSource {
     this.headers = const {},
     this.subdomains = const [],
     this.provider,
+    this.archive,
   });
 
   /// Makes the tiles of a source that has no server; null for a source that
   /// downloads them.
   final TileProvider? provider;
+
+  /// The PMTiles archive the tiles are read from; null for other sources.
+  final PMTilesArchive? archive;
 
   /// The TileJSON URL, or null for a source made from a URL template.
   final String? tileJsonUrl;
@@ -74,6 +79,7 @@ abstract class TileSource {
       other.maxZoom == maxZoom &&
       other.attribution == attribution &&
       other.provider == provider &&
+      other.archive == archive &&
       mapEquals(other.headers, headers) &&
       listEquals(other.subdomains, subdomains);
 
@@ -85,6 +91,7 @@ abstract class TileSource {
     minZoom,
     maxZoom,
     attribution,
+    archive,
   );
 }
 
@@ -109,15 +116,34 @@ class VectorTileSource extends TileSource {
     super.subdomains,
   }) : super(tileJsonUrl: null, urlTemplate: urlTemplate);
 
-  /// Tiles that [provider] makes in memory, in the Mapbox Vector Tile
-  /// format: for data of your own. `MapData` is such a source, made from
-  /// GeoJSON or from features.
+  /// Tiles that [provider] makes in memory or reads, in the Mapbox Vector
+  /// Tile format: for data of your own, or from an MBTiles file or a
+  /// database (see the README for an MBTiles reader). Gzipped tiles are
+  /// unpacked. `MapData` is such a source, made from GeoJSON or from
+  /// features.
   const VectorTileSource.memory(
     TileProvider provider, {
     super.minZoom = 0,
     super.maxZoom = 14,
     super.attribution,
   }) : super(tileJsonUrl: null, urlTemplate: null, provider: provider);
+
+  /// Tiles read from a [PMTiles](https://docs.protomaps.com/pmtiles/)
+  /// archive: one file on a server, read in parts, or on the device. See
+  /// [PMTilesArchive]. The zoom levels come from the archive, and so does
+  /// the credit line unless [attribution] is given. [headers] are sent
+  /// with every request to the server.
+  const VectorTileSource.pmtiles(
+    PMTilesArchive archive, {
+    super.attribution,
+    super.headers,
+  }) : super(
+         tileJsonUrl: null,
+         urlTemplate: null,
+         minZoom: 0,
+         maxZoom: 14,
+         archive: archive,
+       );
 }
 
 /// Where raster tiles (PNG, JPEG or WebP images) are downloaded from.
@@ -264,6 +290,36 @@ class RasterTileSource extends TileSource {
     List<String> subdomains,
   }) = _WmtsTileSource;
 
+  /// Tiles that [provider] reads or makes, as PNG, JPEG or WebP images:
+  /// from an MBTiles file, a database, or memory. Return null for a tile
+  /// that has no image. See the README for an MBTiles reader.
+  const RasterTileSource.memory(
+    TileProvider provider, {
+    super.minZoom = 0,
+    super.maxZoom = 19,
+    this.tileSize = 256,
+    super.attribution,
+  }) : super(tileJsonUrl: null, urlTemplate: null, provider: provider);
+
+  /// Images read from a [PMTiles](https://docs.protomaps.com/pmtiles/)
+  /// archive: one file on a server, read in parts, or on the device. See
+  /// [PMTilesArchive]. The zoom levels come from the archive, and so does
+  /// the credit line unless [attribution] is given. [tileSize] is not in
+  /// the archive: 256 for classic tiles, 512 for tiles cut on the vector
+  /// grid. [headers] are sent with every request to the server.
+  const RasterTileSource.pmtiles(
+    PMTilesArchive archive, {
+    this.tileSize = 256,
+    super.attribution,
+    super.headers,
+  }) : super(
+         tileJsonUrl: null,
+         urlTemplate: null,
+         minZoom: 0,
+         maxZoom: 19,
+         archive: archive,
+       );
+
   const RasterTileSource._({
     required super.tileJsonUrl,
     required super.urlTemplate,
@@ -273,6 +329,8 @@ class RasterTileSource extends TileSource {
     super.attribution,
     super.headers,
     super.subdomains,
+    super.provider,
+    super.archive,
   });
 
   /// The side of a tile on screen at its own zoom level, in logical pixels:
@@ -297,6 +355,8 @@ class RasterTileSource extends TileSource {
     attribution: attribution ?? this.attribution,
     headers: headers == null ? this.headers : {...this.headers, ...headers},
     subdomains: subdomains,
+    provider: provider,
+    archive: archive,
   );
 
   @override

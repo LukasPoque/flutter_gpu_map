@@ -82,6 +82,7 @@ More start parameters:
 | `ui=0` | Shows the map without the buttons, for recordings. |
 | `haze=10,25` | Where the map fades into the sky and where it ends, in camera distances (5 and 9 without it). |
 | `base=wms` | The ground from a WMS server: the free OpenStreetMap WMS of [terrestris](https://terrestris.de/en/products/free-osm-wms/), one GetMap image per tile in EPSG:3857 (`RasterTileSource.wms`). It is free up to a scale of about 1:25 000, so the app asks for zoom 14 at most and enlarges it closer in. |
+| `pmtiles=demo` | A PMTiles archive instead of the base map: Florence from the Protomaps basemap, the sample archive of the PMTiles specification (ODbL, © OpenStreetMap contributors). `pmtiles=<url>` shows another archive: its header tells images from vector tiles, and the layers it lists pick the style. The camera goes to the archive unless `lat` and `lng` are given. |
 
 A tap shows what was hit: on the vector map the style layer and the name
 of the road, building or place; on the app's own data the line, area or

@@ -18,6 +18,7 @@ import '../layers/tiles3d_layer.dart';
 import '../layers/vector_tile_layer.dart';
 import '../terrain/map_terrain.dart';
 import '../tiles/ogc_services.dart';
+import '../tiles/pmtiles.dart';
 import '../tiles/tile_fetcher.dart';
 import '../tiles/tile_source.dart';
 import '../tiles3d/cesium_ion.dart';
@@ -389,10 +390,23 @@ class _Downloader implements MapDownload {
   static String _describe(Object error) => switch (error) {
     http.ClientException() => '${error.message} (${_shown(error.uri)})',
     TileFetchException() => '${error.message} (${_shown(error.uri)})',
+    PMTilesException() => error.message,
     _ => '$error',
   };
 
   static String _shown(Uri? uri) => uri == null ? '' : MapCache.defaultKey(uri);
+
+  /// Does [work], twice more when it fails.
+  Future<T> _retry<T>(Future<T> Function() work) async {
+    for (var attempt = 0; ; attempt++) {
+      try {
+        return await work();
+      } on Exception {
+        if (attempt >= 2 || _cancelled) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 300 << attempt));
+      }
+    }
+  }
 
   /// Downloads [uri], twice more when it fails. A file that is not there
   /// counts as done: there is nothing to have. So does a tile outside the
@@ -401,34 +415,27 @@ class _Downloader implements MapDownload {
     Uri uri, {
     Map<String, String> headers = const {},
     bool optional = true,
-  }) async {
-    for (var attempt = 0; ; attempt++) {
-      try {
-        final response = await _client.get(uri, headers: headers);
-        final status = response.statusCode;
-        final bytes = response.bodyBytes;
-        // OGC services report errors in a document, WMS servers with the
-        // status 200.
-        final report = isExceptionReport(bytes);
-        final code = report ? exceptionCode(bytes) : null;
-        if (optional && code == 'TileOutOfRange') return Uint8List(0);
-        if (report) {
-          throw http.ClientException(
-            'the server reports ${code ?? 'an error'}',
-            uri,
-          );
-        }
-        if (status == 200 || (optional && (status == 204 || status == 404))) {
-          _bytes += bytes.length;
-          return bytes;
-        }
-        throw http.ClientException('HTTP $status', uri);
-      } on Exception {
-        if (attempt >= 2 || _cancelled) rethrow;
-        await Future<void>.delayed(Duration(milliseconds: 300 << attempt));
-      }
+  }) => _retry(() async {
+    final response = await _client.get(uri, headers: headers);
+    final status = response.statusCode;
+    final bytes = response.bodyBytes;
+    // OGC services report errors in a document, WMS servers with the
+    // status 200.
+    final report = isExceptionReport(bytes);
+    final code = report ? exceptionCode(bytes) : null;
+    if (optional && code == 'TileOutOfRange') return Uint8List(0);
+    if (report) {
+      throw http.ClientException(
+        'the server reports ${code ?? 'an error'}',
+        uri,
+      );
     }
-  }
+    if (status == 200 || (optional && (status == 204 || status == 404))) {
+      _bytes += bytes.length;
+      return bytes;
+    }
+    throw http.ClientException('HTTP $status', uri);
+  });
 
   void addUrl(Uri uri, {bool optional = false}) =>
       _add(() => _get(uri, optional: optional));
@@ -441,10 +448,23 @@ class _Downloader implements MapDownload {
     int tileSize = 512,
     bool elevation = false,
   }) {
-    // Made in memory: nothing to download.
+    // Made in memory, or an archive on the device: nothing to download.
     if (source.provider != null) return;
+    if (source.archive case final archive? when !archive.isRemote) return;
     _add(() async {
       final resolved = await _fetcher.resolve(source);
+      // A PMTiles archive on a server: the parts of it that the map reads
+      // for the region, as it reads them, so that they are found again.
+      final PMTilesReader? reader;
+      if (source.archive == null) {
+        reader = null;
+      } else if (resolved.archive == null) {
+        throw PMTilesException(
+          '${source.archive} cannot be shown: see the log',
+        );
+      } else {
+        reader = await _fetcher.archiveOf(resolved);
+      }
       final zooms = _region.tileZooms(
         sourceMinZoom: resolved.minZoom,
         sourceMaxZoom: resolved.maxZoom,
@@ -455,8 +475,17 @@ class _Downloader implements MapDownload {
           : zooms.min;
       for (var z = first; z <= zooms.max; z++) {
         for (final tile in _region.tiles(z)) {
-          final uri = resolved.urlFor(tile, highDpi: highDpi);
-          if (!_add(() => _get(uri, headers: resolved.headers))) return;
+          final bool added;
+          if (reader case final archive?) {
+            if (!pmtilesMayHold(archive, tile)) continue;
+            added = _add(() async {
+              _bytes += await _retry(() => fetchPMTile(archive, tile));
+            });
+          } else {
+            final uri = resolved.urlFor(tile, highDpi: highDpi);
+            added = _add(() => _get(uri, headers: resolved.headers));
+          }
+          if (!added) return;
         }
       }
     });

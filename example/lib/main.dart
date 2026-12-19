@@ -530,6 +530,16 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   /// of the system. Null uses the font of the platform.
   String? _font;
 
+  /// A PMTiles archive in place of the base map (`&pmtiles=demo`, or the
+  /// address of an archive): its layer, made once the archive's header
+  /// says what it holds.
+  MapLayer? _archiveLayer;
+
+  /// Florence from the Protomaps basemap, the sample archive of the PMTiles
+  /// specification (ODbL, © OpenStreetMap contributors).
+  static const _demoArchive =
+      'https://pmtiles.io/protomaps(vector)ODbL_firenze.pmtiles';
+
   static SkySource _sunsetSky(Scene scene) => GradientSkySource(
     zenithColor: Vector3(0.04, 0.07, 0.22),
     horizonColor: Vector3(0.95, 0.42, 0.16),
@@ -699,7 +709,187 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         bearing: number('bearing') ?? start.bearing,
       ),
     );
+    // &pmtiles=demo, or &pmtiles=https://example.com/map.pmtiles
+    if (query['pmtiles'] case final url?) {
+      _loadArchive(
+        url == 'demo' ? _demoArchive : url,
+        fit: lat == null || lng == null,
+      );
+    }
   }
+
+  /// Shows the PMTiles archive at [url] instead of the base map: its header
+  /// tells images from vector tiles, and with [fit] where to look.
+  Future<void> _loadArchive(String url, {required bool fit}) async {
+    final archive = PMTilesArchive.url(url);
+    try {
+      final reader = await PMTilesReader.open(archive);
+      final header = reader.header;
+      final metadata = reader.metadata;
+      await reader.close();
+      final MapLayer layer = header.tileType.isImage
+          ? RasterTileLayer(
+              source: RasterTileSource.pmtiles(
+                archive,
+                // Not in the header; some archives name it in their
+                // metadata.
+                tileSize: int.tryParse('${metadata['tileSize']}') ?? 256,
+              ),
+            )
+          : VectorTileLayer(
+              onTap: _onFeatureTap,
+              style: _archiveStyle(VectorTileSource.pmtiles(archive), metadata),
+            );
+      debugPrint(
+        'PMTiles: ${metadata['name'] ?? url}, ${header.tileType.name}, '
+        'zoom ${header.minZoom} to ${header.maxZoom}',
+      );
+      if (!mounted) return;
+      setState(() => _archiveLayer = layer);
+      if (fit) _controller.fitBounds(header.bounds);
+    } on Exception catch (error) {
+      debugPrint('Could not open the archive $url: $error');
+    }
+  }
+
+  /// A style for a vector archive, picked by the layers its metadata lists:
+  /// the ready-made ones for the OpenMapTiles and Shortbread schemas, one
+  /// for the Protomaps basemap, and areas, lines and dots of every layer
+  /// for anything else.
+  static MapStyle _archiveStyle(
+    VectorTileSource source,
+    Map<String, Object?> metadata,
+  ) {
+    final layers = [
+      for (final layer in metadata['vector_layers'] as List? ?? const [])
+        if (layer case {'id': final String id}) id,
+    ];
+    if (layers.contains('transportation')) {
+      return MapStyles.openMapTiles(source: source);
+    }
+    if (layers.contains('streets')) return MapStyles.shortbread(source: source);
+    if (layers.contains('earth') && layers.contains('roads')) {
+      return _protomapsStyle(source);
+    }
+    return MapStyle(
+      source: source,
+      name: 'archive',
+      layers: [
+        for (final layer in layers) ...[
+          FillStyle(
+            id: '$layer areas',
+            sourceLayer: layer,
+            filter: const Filter.geometry(GeometryType.polygon),
+            color: const ZoomColor(Color(0x332B6CB0)),
+          ),
+          LineStyle(
+            id: '$layer lines',
+            sourceLayer: layer,
+            filter: const Filter.geometry(GeometryType.lineString),
+            color: const ZoomColor(Color(0xFF2B6CB0)),
+            width: const ZoomDouble(1.5),
+          ),
+          CircleStyle(
+            id: '$layer points',
+            sourceLayer: layer,
+            filter: const Filter.geometry(GeometryType.point),
+            radius: const ZoomDouble(3),
+            color: const ZoomColor(Color(0xFFD7301F)),
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// A small style for the schema of the Protomaps basemap.
+  static MapStyle _protomapsStyle(VectorTileSource source) => MapStyle(
+    source: source,
+    name: 'protomaps',
+    background: const Color(0xFFE2DFDA),
+    layers: const [
+      FillStyle(
+        id: 'earth',
+        sourceLayer: 'earth',
+        color: ZoomColor(Color(0xFFE2DFDA)),
+      ),
+      FillStyle(
+        id: 'green',
+        sourceLayer: 'landuse',
+        filter: Filter.isIn('kind', [
+          'park',
+          'garden',
+          'grass',
+          'forest',
+          'wood',
+          'nature_reserve',
+          'cemetery',
+          'golf_course',
+          'playground',
+          'pitch',
+        ]),
+        color: ZoomColor(Color(0xFFCFE6C2)),
+      ),
+      FillStyle(
+        id: 'water',
+        sourceLayer: 'water',
+        color: ZoomColor(Color(0xFF9FD0E3)),
+      ),
+      LineStyle(
+        id: 'paths',
+        sourceLayer: 'roads',
+        filter: Filter.eq('kind', 'path'),
+        minZoom: 14,
+        color: ZoomColor(Color(0xFFB5ADA2)),
+        width: ZoomDouble.stops([(14, 0.5), (18, 2)]),
+        dash: [2, 1],
+      ),
+      LineStyle(
+        id: 'minor roads',
+        sourceLayer: 'roads',
+        filter: Filter.isIn('kind', ['minor_road', 'other']),
+        minZoom: 12,
+        color: ZoomColor(Color(0xFFFFFFFF)),
+        width: ZoomDouble.stops([(12, 0.5), (18, 10)], base: 1.6),
+      ),
+      LineStyle(
+        id: 'major roads',
+        sourceLayer: 'roads',
+        filter: Filter.isIn('kind', ['medium_road', 'major_road']),
+        color: ZoomColor(Color(0xFFFFF3C4)),
+        width: ZoomDouble.stops([(8, 0.5), (18, 16)], base: 1.6),
+      ),
+      LineStyle(
+        id: 'highways',
+        sourceLayer: 'roads',
+        filter: Filter.eq('kind', 'highway'),
+        color: ZoomColor(Color(0xFFF7C873)),
+        width: ZoomDouble.stops([(5, 0.5), (18, 20)], base: 1.6),
+      ),
+      ExtrusionStyle(
+        id: 'buildings',
+        sourceLayer: 'buildings',
+        minZoom: 14,
+        color: ZoomColor(Color(0xFFD5CFC6)),
+        heightProperty: 'height',
+        baseProperty: 'min_height',
+      ),
+      SymbolStyle(
+        id: 'street names',
+        sourceLayer: 'roads',
+        minZoom: 14,
+        textProperties: ['name'],
+        placement: SymbolPlacement.line,
+        size: ZoomDouble(12),
+        color: ZoomColor(Color(0xFF555555)),
+      ),
+      SymbolStyle(
+        id: 'places',
+        sourceLayer: 'places',
+        textProperties: ['name'],
+        fontWeight: 600,
+      ),
+    ],
+  );
 
   Future<void> _openCache({bool downloadView = false}) async {
     final cache = await MapCache.open(
@@ -1047,6 +1237,8 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   List<MapLayer> get _layers => [
     if (_photorealistic)
       ...[]
+    else if (_archiveLayer case final archive?)
+      archive
     else if (_base.source case final source?) ...[
       RasterTileLayer(source: source),
       if (_demo != Demo.flat) VectorTileLayer(style: _buildingsOnly),

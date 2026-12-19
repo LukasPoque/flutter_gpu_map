@@ -115,6 +115,15 @@ This code shows a full interactive map. The map data comes from
   marker, or one of your shapes.
 - You can keep the camera in an area and select the permitted gestures.
 
+### Tile archives
+
+- The widget reads vector tiles and image tiles from PMTiles archives. An
+  archive can be on a server, in a file, in an asset, or in memory.
+- The widget reads only the parts of an archive on a server that it shows.
+  A static file host is sufficient.
+- You can read MBTiles files and other tile stores with a function of your
+  application.
+
 ### Cache and offline use
 
 - A cache keeps all map data that the widget downloads.
@@ -378,6 +387,76 @@ frequently. Do not keep it in the cache.
 
 The error messages of tile requests do not show the query of the address.
 The cache does not keep the `key`, `apiKey`, and `token` parameters.
+### Tile archives: PMTiles and MBTiles
+
+Show a [PMTiles](https://docs.protomaps.com/pmtiles/) archive (version 3):
+
+```dart
+const archive = PMTilesArchive.url('https://example.com/planet.pmtiles');
+
+GpuMap(
+  layers: [
+    VectorTileLayer(
+      style: MapStyles.openMapTiles(
+        source: const VectorTileSource.pmtiles(archive),
+      ),
+    ),
+  ],
+)
+```
+
+- The server must answer HTTP range requests. For the web, the server must
+  also permit requests from other origins (CORS).
+- `PMTilesArchive.file(path)` reads a file on the device. This is not
+  available on the web.
+- `PMTilesArchive.asset(name)` reads an asset of your application.
+  `PMTilesArchive.bytes(bytes)` reads an archive in memory.
+- `RasterTileSource.pmtiles(archive)` shows an archive of images.
+- The zoom levels and the attribution come from the archive.
+- Use an archive with gzip compression or no compression. The widget does
+  not read brotli or zstd compression.
+- `PMTilesReader.open(archive)` gives the header and the metadata of an
+  archive. Use it to find the type of the tiles and the area of the archive.
+- In a MapLibre style document, write the address of an archive as
+  `pmtiles://https://example.com/map.pmtiles`.
+
+An MBTiles file is an SQLite database. The package does not include SQLite.
+Read the tiles with a function, for example with the
+[sqlite3](https://pub.dev/packages/sqlite3) package:
+
+```dart
+import 'package:sqlite3/sqlite3.dart';
+
+final database = sqlite3.open(path, mode: OpenMode.readOnly);
+final statement = database.prepare(
+  'SELECT tile_data FROM tiles '
+  'WHERE zoom_level = ? AND tile_column = ? AND tile_row = ?',
+);
+
+Future<Uint8List?> readTile(TileId tile) async {
+  // MBTiles counts the rows from the south.
+  final row = (1 << tile.z) - 1 - tile.y;
+  final rows = statement.select([tile.z, tile.x, row]);
+  return rows.isEmpty ? null : rows.first['tile_data'] as Uint8List;
+}
+
+GpuMap(
+  layers: [
+    VectorTileLayer(
+      style: MapStyles.openMapTiles(
+        source: VectorTileSource.memory(readTile, maxZoom: 14),
+      ),
+    ),
+  ],
+)
+```
+
+- MBTiles files keep vector tiles with gzip compression. The widget
+  decompresses them.
+- Use `RasterTileSource.memory(readTile)` for an MBTiles file with images.
+- Set `maxZoom` to the `maxzoom` value in the `metadata` table of the file.
+- Keep the function and the source in a field. Then the map does not load
+  the tiles again.
 
 ### Sky
 
@@ -717,6 +796,10 @@ await download.done;
 // Use only the data in the cache.
 cache.policy = MapCachePolicy.cacheOnly;
 ```
+
+For a PMTiles archive on a server, the download gets the parts of the
+archive that the region needs. To use all of an archive without a network
+connection, download the file and use `PMTilesArchive.file`.
 
 ## Attribution and terms of use
 

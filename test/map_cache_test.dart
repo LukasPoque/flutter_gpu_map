@@ -460,6 +460,60 @@ void main() {
       expect((await aging.client.get(wms)).body, 'image');
     });
 
+    test('parts of one file are kept apart, by their range', () async {
+      final file = Uint8List.fromList(List.generate(100, (i) => i));
+      final requests = <http.BaseRequest>[];
+      final server = MockClient((request) async {
+        requests.add(request);
+        final range = request.headers['range'];
+        if (range == null) return http.Response.bytes(file, 200);
+        final match = RegExp(r'^bytes=(\d+)-(\d+)$').firstMatch(range)!;
+        final start = int.parse(match[1]!), end = int.parse(match[2]!);
+        return http.Response.bytes(
+          file.sublist(start, end + 1),
+          206,
+          headers: {'content-range': 'bytes $start-$end/100', 'etag': '"v1"'},
+        );
+      });
+      final cache = MapCache(httpClient: server);
+      final url = Uri.parse('https://example.com/map.pmtiles?key=SECRET');
+      Future<http.Response> part(int start, int end) =>
+          cache.client.get(url, headers: {'Range': 'bytes=$start-$end'});
+
+      expect((await part(0, 9)).bodyBytes, file.sublist(0, 10));
+      expect((await part(10, 19)).bodyBytes, file.sublist(10, 20));
+      // A part does not answer for the whole file.
+      final whole = await cache.client.get(url);
+      expect(whole.statusCode, 200);
+      expect(whole.bodyBytes, file);
+      expect(requests, hasLength(3));
+
+      // From the store, each part with its own bytes and status.
+      final again = await part(10, 19);
+      expect(again.statusCode, 206);
+      expect(again.bodyBytes, file.sublist(10, 20));
+      expect(again.headers['content-range'], 'bytes 10-19/100');
+      expect((await part(0, 9)).bodyBytes, file.sublist(0, 10));
+      expect(requests, hasLength(3));
+      expect(cache.stats.failures, 0);
+
+      // Nor does the whole file answer for a part.
+      expect((await part(20, 29)).bodyBytes, file.sublist(20, 30));
+      expect(requests, hasLength(4));
+
+      cache.policy = MapCachePolicy.cacheOnly;
+      expect((await part(20, 29)).bodyBytes, file.sublist(20, 30));
+      expect((await part(30, 39)).statusCode, 504);
+      expect(requests, hasLength(4));
+      // Stored without the key.
+      final store = cache.store as MemoryCacheStore;
+      expect(store.length, 4);
+      expect(
+        await store.read('https://example.com/map.pmtiles#bytes=10-19'),
+        isNotNull,
+      );
+    });
+
     test('what servers say about their answers can be kept to', () async {
       final server = Server()
         ..headers = {'cache-control': 'private, max-age=3600'};

@@ -14,6 +14,7 @@ import '../layers/raster_tile_layer.dart';
 import '../layers/vector_tile_layer.dart';
 import '../mvt/vector_tile.dart';
 import '../terrain/map_terrain.dart';
+import '../tiles/pmtiles.dart';
 import '../tiles/tile_source.dart';
 import '../widgets/map_sky.dart';
 import 'css_color.dart';
@@ -611,7 +612,15 @@ class _StyleReader {
     final tileSize = (source['tileSize'] as num?)?.toInt() ?? 512;
     final attribution = source['attribution'] as String?;
     final template = _template(id, source);
-    final tiles = template == null
+    final archive = _archive(source);
+    final tiles = archive != null
+        ? RasterTileSource.pmtiles(
+            archive,
+            tileSize: tileSize,
+            attribution: attribution,
+            headers: headers,
+          )
+        : template == null
         ? RasterTileSource.tileJson(
             _resolve(source['url'] as String),
             tileSize: tileSize,
@@ -642,6 +651,9 @@ class _StyleReader {
       'terrarium' => ElevationEncoding.terrarium,
       final other => throw _Unsupported('its heights are stored as "$other"'),
     };
+    if (_archive(source) != null) {
+      throw _Unsupported('its heights are in a PMTiles archive');
+    }
     final attribution = source['attribution'] as String?;
     final template = _template(id, source);
     return template == null
@@ -941,6 +953,13 @@ class _StyleReader {
   VectorTileSource _vectorSource(String id, Map<String, Object?> description) {
     final attribution = description['attribution'] as String?;
     final url = description['url'];
+    if (_archive(description) case final archive?) {
+      return VectorTileSource.pmtiles(
+        archive,
+        attribution: attribution,
+        headers: headers,
+      );
+    }
     if (url is String) {
       return VectorTileSource.tileJson(
         _resolve(url),
@@ -959,6 +978,15 @@ class _StyleReader {
       );
     }
     throw FormatException('Source "$id" has neither "url" nor "tiles".');
+  }
+
+  /// The PMTiles archive of [source]: its `url` with the `pmtiles://`
+  /// prefix of MapLibre's PMTiles protocol, or null.
+  PMTilesArchive? _archive(Map<String, Object?> source) {
+    const prefix = 'pmtiles://';
+    final url = source['url'];
+    if (url is! String || !url.startsWith(prefix)) return null;
+    return PMTilesArchive.url(_resolve(url.substring(prefix.length)));
   }
 
   String _resolve(String url) {

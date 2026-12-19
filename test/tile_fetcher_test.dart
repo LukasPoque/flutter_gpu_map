@@ -115,6 +115,66 @@ void main() {
     expect('$failed', isNot(contains('SECRET')));
   });
 
+  group('tiles that a function reads', () {
+    // What a reader of an MBTiles file gives back: vector tiles gzipped.
+    final plain = Uint8List.fromList([0x1a, 0x02, 0x08, 0x01]);
+    Future<Uint8List?> read(TileId tile) async => switch (tile) {
+      TileId(z: 1) => Uint8List.fromList(gzip.encode(plain)),
+      TileId(z: 2) => plain,
+      _ => null,
+    };
+
+    test('vector tiles are unpacked when they are gzipped', () async {
+      final fetcher = TileFetcher(
+        client: MockClient((_) async => fail('no request expected')),
+      );
+      final source = await fetcher.resolve(
+        VectorTileSource.memory(read, maxZoom: 2, attribution: '<b>Own</b>'),
+      );
+      expect(source.maxZoom, 2);
+      expect(source.attribution, 'Own');
+      expect(await fetcher.fetch(source, const TileId(1, 0, 0)), plain);
+      expect(await fetcher.fetch(source, const TileId(2, 0, 0)), plain);
+      expect(await fetcher.fetch(source, const TileId(3, 0, 0)), isNull);
+    });
+
+    test('image tiles too, and copies keep the function', () async {
+      final png = Uint8List.fromList([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+      Future<Uint8List?> images(TileId tile) async => png;
+      final source = RasterTileSource.memory(
+        images,
+        minZoom: 1,
+        maxZoom: 9,
+        tileSize: 512,
+        attribution: 'Own',
+      );
+      expect(source.provider, images);
+      expect(source.tileSize, 512);
+      expect(
+        source,
+        RasterTileSource.memory(
+          images,
+          minZoom: 1,
+          maxZoom: 9,
+          tileSize: 512,
+          attribution: 'Own',
+        ),
+      );
+      expect(source, isNot(RasterTileSource.memory(images, maxZoom: 9)));
+      final copy = source.copyWith(maxZoom: 8);
+      expect(copy.provider, images);
+      expect(copy.maxZoom, 8);
+      expect(copy.tileSize, 512);
+
+      final fetcher = TileFetcher(
+        client: MockClient((_) async => fail('no request expected')),
+      );
+      final resolved = await fetcher.resolve(copy);
+      expect((resolved.minZoom, resolved.maxZoom), (1, 8));
+      expect(await fetcher.fetch(resolved, const TileId(3, 1, 1)), png);
+    });
+  });
+
   test('ready-made styles are memoized', () {
     expect(identical(MapStyles.openFreeMap(), MapStyles.openFreeMap()), isTrue);
     expect(

@@ -147,6 +147,8 @@ class MapCache {
 
   /// The name an answer is stored under: by default the address without
   /// the parts that differ from one visit to the next (see [defaultKey]).
+  /// A part of a file, asked for with a `Range` header (PMTiles archives are
+  /// read so), is stored under this name with the range after a `#`.
   final String Function(Uri uri) keyOf;
 
   /// What happened to the requests so far.
@@ -218,14 +220,26 @@ class MapCache {
     await store.close();
   }
 
-  // The headers worth keeping: what tells the kind and age of an answer.
+  // The headers worth keeping: what tells the kind and age of an answer,
+  // and which part of a file it is.
   static const _keptHeaders = {
     'content-type',
+    'content-range',
     'etag',
     'last-modified',
     'cache-control',
     'expires',
   };
+
+  /// The name the answer to [request] is stored under: [keyOf] its address,
+  /// and for a part of a file (a `Range` header, as PMTiles archives are
+  /// read with) the range after a `#`, so that each part is an entry of its
+  /// own and none answers for another or for the whole file.
+  String _keyOf(http.BaseRequest request) {
+    final key = keyOf(request.url);
+    final range = request.headers['range'];
+    return range == null ? key : '$key#${range.replaceAll(' ', '')}';
+  }
 
   bool _isFresh(MapCacheEntry entry) {
     var limit = maxAge;
@@ -273,9 +287,12 @@ class MapCache {
       await store.write(key, entry, region: region);
       return (entry, null);
     }
-    // Worth keeping: data, and "there is nothing here". Not an error that
-    // a WMS server reports with the status 200.
-    if (!const {200, 204, 404}.contains(response.statusCode) ||
+    // Worth keeping: data, a part of it when a part was asked for, and
+    // "there is nothing here". Not an error that a WMS server reports with
+    // the status 200.
+    final partial =
+        response.statusCode == 206 && request.headers.containsKey('range');
+    if ((!partial && !const {200, 204, 404}.contains(response.statusCode)) ||
         isExceptionReport(response.bodyBytes)) {
       return (null, response);
     }
@@ -307,7 +324,7 @@ class MapCache {
     if (request.method != 'GET' || !(shouldCache?.call(request.url) ?? true)) {
       return _inner.send(request);
     }
-    final key = keyOf(request.url);
+    final key = _keyOf(request);
     final known = await store.read(key);
     // A download for a region fills the store, whatever the map does.
     final policy = region == null ? this.policy : MapCachePolicy.cacheFirst;

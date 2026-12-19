@@ -52,6 +52,14 @@ export 'src/style/style_json.dart';
 export 'src/style/style_layer.dart' hide sameLayersButTrims;
 export 'src/style/zoom_value.dart';
 export 'src/terrain/map_terrain.dart';
+export 'src/tiles/pmtiles.dart'
+    show
+        PMTilesArchive,
+        PMTilesCompression,
+        PMTilesException,
+        PMTilesHeader,
+        PMTilesReader,
+        PMTilesTileType;
 export 'src/tiles/raster_sources.dart';
 export 'src/tiles3d/cutout.dart' show MapCutout, MapCutoutFloor;
 export 'src/tiles/tile_source.dart';
