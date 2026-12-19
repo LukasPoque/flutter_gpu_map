@@ -127,6 +127,15 @@ class TileFetcher {
   // What was said about archives that cannot be shown: said once.
   static final _reported = <String>{};
 
+  /// [headers] with a `User-Agent`, where the platform lets us set one.
+  static Map<String, String> withUserAgent(Map<String, String> headers) {
+    if (kIsWeb) return headers;
+    for (final name in headers.keys) {
+      if (name.toLowerCase() == 'user-agent') return headers;
+    }
+    return {...headers, 'User-Agent': defaultUserAgent};
+  }
+
   /// Reads the TileJSON of [source], or wraps its URL template, or opens
   /// its PMTiles archive.
   Future<ResolvedTileSource> resolve(TileSource source) async {
@@ -328,6 +337,10 @@ class TileFetcher {
     if (_ownsClient) _client.close();
   }
 }
+
+/// A credit line as styles and TileJSON documents give it, often with HTML
+/// links, as plain text for the map's attribution.
+String? attributionText(String? html) => _plainText(html);
 
 final _tags = RegExp('<[^>]*>');
 

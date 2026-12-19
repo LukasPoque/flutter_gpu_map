@@ -5,10 +5,12 @@ import 'package:http/http.dart' as http;
 
 import '../camera/map_camera.dart';
 import '../data/map_data.dart';
+import '../geo/image_corners.dart';
 import '../geo/lat_lng.dart';
 import '../layers/data_layer.dart';
 import '../layers/heatmap_layer.dart';
 import '../layers/hillshade_layer.dart';
+import '../layers/image_overlay_layer.dart';
 import '../layers/map_layer.dart';
 import '../layers/raster_tile_layer.dart';
 import '../layers/vector_tile_layer.dart';
@@ -45,9 +47,9 @@ import 'zoom_value.dart';
 ///
 /// [loadDocument] reads a style as a whole instead: every vector source,
 /// `geojson` sources as data of the app's own (`DataLayer`), `raster` and
-/// `hillshade` layers, and the terrain, sky and camera the style names.
-/// `line-gradient` and `line-trim-offset` are read, as in MapLibre, from
-/// layers of GeoJSON sources with `lineMetrics`.
+/// `hillshade` layers, pictures of `image` sources, and the terrain, sky
+/// and camera the style names. `line-gradient` and `line-trim-offset` are
+/// read, as in MapLibre, from layers of GeoJSON sources with `lineMetrics`.
 ///
 /// What is not read: expressions that compute with feature properties.
 /// Those are replaced by their default, and reported to
@@ -229,9 +231,10 @@ abstract final class MapStyleJson {
 /// them.
 ///
 /// Where [MapStyleJson.load] gives the [MapStyle] of one vector source,
-/// this also has the `raster` and `hillshade` layers of the style and the
-/// layers of further vector sources, each as a map layer of its own, in
-/// the order the style draws them:
+/// this also has the `raster` and `hillshade` layers of the style, its
+/// `image` sources as `ImageOverlayLayer`s, and the layers of further
+/// vector sources, each as a map layer of its own, in the order the style
+/// draws them:
 ///
 /// ```dart
 /// GpuMap(
@@ -520,7 +523,9 @@ class _StyleReader {
           runSource = sourceId;
           run.addAll(layers);
         } else if (type == 'raster') {
-          final raster = _rasterLayer(layer, sourceId, source);
+          final raster = source['type'] == 'image'
+              ? _imageLayer(layer, sourceId, source)
+              : _rasterLayer(layer, sourceId, source);
           flush();
           out.add(raster);
         } else if (type == 'hillshade') {
@@ -606,6 +611,9 @@ class _StyleReader {
     String id,
     Map<String, Object?> source,
   ) {
+    if (source['type'] == 'video') {
+      throw _Unsupported('its source "$id" is a video');
+    }
     if (source['type'] != 'raster') {
       throw _Unsupported('its source "$id" has no image tiles');
     }
@@ -639,6 +647,45 @@ class _StyleReader {
     return RasterTileLayer(
       source: tiles,
       opacity: (opacity?.at(12) ?? 1).clamp(0.0, 1.0),
+    );
+  }
+
+  /// A `raster` layer on an `image` source: one picture on four corners,
+  /// which the source lists as `[lng, lat]` from the top left clockwise.
+  ImageOverlayLayer _imageLayer(
+    Map<String, Object?> layer,
+    String id,
+    Map<String, Object?> source,
+  ) {
+    final url = source['url'];
+    if (url is! String || url.isEmpty) {
+      throw FormatException('Source "$id" has no "url".');
+    }
+    final corners = switch (source['coordinates']) {
+      [final a, final b, final c, final d] => [
+        for (final corner in [a, b, c, d])
+          if (corner case [final num lng, final num lat, ...])
+            LatLng(lat.toDouble(), lng.toDouble()),
+      ],
+      _ => const <LatLng>[],
+    };
+    if (corners.length != 4) {
+      throw FormatException(
+        'Source "$id" does not give four corners as [lng, lat].',
+      );
+    }
+    final opacity = _zoomDouble(_map(layer['paint'])['raster-opacity']);
+    return ImageOverlayLayer.url(
+      _resolve(url),
+      corners: ImageCorners(
+        topLeft: corners[0],
+        topRight: corners[1],
+        bottomRight: corners[2],
+        bottomLeft: corners[3],
+      ),
+      headers: headers,
+      opacity: (opacity?.at(12) ?? 1).clamp(0.0, 1.0),
+      attribution: source['attribution'] as String?,
     );
   }
 

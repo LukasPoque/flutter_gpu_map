@@ -55,6 +55,8 @@ What it draws:
 | Hit testing | What a tap hits on a 3D model: the place, the feature and its properties (BIM elements, buildings) |
 | Cache, offline | A cache for everything the map downloads, and region downloads for offline use |
 | Own data | GeoJSON, lines and areas of the app, drawn like a vector map; lines with gradients, colors per point, trims and great circles; markers on the GPU with clusters |
+| Own data | GeoJSON, lines and areas of the app, drawn like a vector map; markers on the GPU with clusters |
+| Image overlays | One picture on four corners of the map: a scanned map, a floor plan, a drone photo, turned and skewed in perspective |
 | Taps | What a tap hits on a vector map, on own data and on markers, with the feature's properties |
 | Camera limits | An area the camera stays in, gestures that can be turned off one by one, an event when the camera rests |
 | Custom layers | Your own flutter_scene nodes on the map |
@@ -106,7 +108,8 @@ lib/flutter_gpu_map.dart      the public API: export list only
 lib/src/
   widgets/                    GpuMap, MapGestures, MapMarker
   camera/                     MapCamera, MapController, MapViewport, MapGlobe
-  geo/                        LatLng, LatLngBounds, TileId, WebMercator
+  geo/                        LatLng, LatLngBounds, TileId, WebMercator,
+                              ImageCorners
   layers/                     the layer descriptions (MapLayer subclasses) and
                               the base classes MapLayerRenderer, MapLayerHost
   render/                     renderers of vector, raster and contour layers,
@@ -116,7 +119,8 @@ lib/src/
   mvt/                        protobuf reader and Mapbox Vector Tile decoder
   style/                      MapStyle, style layers, filters, zoom values,
                               themes, ready-made styles, MapLibre style JSON, sprites
-  geometry/                   tile mesh builder, line mesher, earcut, terrain draping
+  geometry/                   tile mesh builder, line mesher, earcut, terrain draping,
+                              the perspective map of image overlays
   labels/                     label atlas, placement, GPU label sets
   terrain/                    elevation tiles, terrain provider and mesh,
                               hillshade, contour tracing
@@ -152,6 +156,7 @@ Where things are, by task:
 | Features of 3D models, hit testing | `lib/src/tiles3d/tile_features.dart`, `hitTest` in `tiles3d_renderer.dart` |
 | Own data: features, GeoJSON, tiles in memory | `lib/src/data/`, `lib/src/mvt/vector_tile_writer.dart`, `lib/src/layers/data_layer.dart` |
 | Markers and clusters | `lib/src/layers/marker_layer.dart`, `lib/src/data/clustering.dart` |
+| A picture on four corners | `lib/src/layers/image_overlay_layer.dart`, `render/image_overlay_renderer.dart`, `geometry/image_quad.dart` |
 | What a tap hits on a vector layer | `lib/src/geometry/feature_query.dart`, `hitTest` in `vector_tile_renderer.dart` |
 | Gesture switches, camera bounds, idle event | `map_gestures.dart`, `map_controller.dart`, `_checkIdle` in `gpu_map.dart` |
 | Vector tile → triangles | `lib/src/geometry/tile_builder.dart`, `line_mesher.dart` |
@@ -917,7 +922,8 @@ await cache.removeRegion('innsbruck');
 Tiles are counted in the zoom levels of the camera and fetched in the levels
 each source has. For vector layers the sprites come along; `sources` and
 `urls` add tile sets and single files. A download stops adding requests at
-`limit` (100 000 by default).
+`limit` (100 000 by default). The picture of an `ImageOverlayLayer.url`
+that lies on the region comes along too.
 
 **Stores.** `MapCache.open()` keeps files in the app's support folder (via
 `path_provider`). `MapCache(store: FileCacheStore(path))` puts them
@@ -1177,6 +1183,7 @@ map layers, in the order the style draws them:
 | A `raster` layer | A `RasterTileLayer` (source, tile size, `raster-opacity`) |
 | A `hillshade` layer | A `HillshadeLayer` (colors, strength, light direction) |
 | A `heatmap` layer | A `HeatmapLayer` |
+| A `raster` layer on an `image` source | An `ImageOverlayLayer.url` (the source's `url` and four `coordinates`, `raster-opacity`, attribution) |
 | `terrain` | `MapStyleDocument.terrain` |
 | `sky` (`sky-color`, `horizon-color`) | `MapStyleDocument.sky` |
 | `center`, `zoom`, `bearing`, `pitch` | `MapStyleDocument.camera` |
@@ -1664,6 +1671,62 @@ bytes of the tile or null; gzipped tiles (as MBTiles keeps vector tiles)
 are unpacked by the map. MBTiles counts rows from the south: the row of
 `TileId(z, x, y)` is `2^z - 1 - y`.
 
+### 4.19 A picture on four corners
+
+`ImageOverlayLayer` lays one picture on the map: a scanned historic map, a
+floor plan, a drone photo, a weather chart. Its corners go on four places,
+from the top left one clockwise, as the `coordinates` of an `image` source
+of a MapLibre style:
+
+```dart
+GpuMap(
+  layers: [
+    const VectorTileLayer(),
+    ImageOverlayLayer(
+      image: const AssetImage('assets/plan.png'),   // any ImageProvider
+      corners: const ImageCorners(
+        topLeft: LatLng(52.5230, 13.3590),
+        topRight: LatLng(52.5290, 13.3880),
+        bottomRight: LatLng(52.5120, 13.3900),
+        bottomLeft: LatLng(52.5095, 13.3700),
+      ),
+      opacity: 0.8,
+    ),
+  ],
+)
+
+// North up, on a rectangle:
+ImageOverlayLayer(image: plan, corners: ImageCorners.bounds(bounds))
+
+// Downloaded through the map's HTTP client: cached, and saved by
+// MapCache.download when it lies on the region.
+ImageOverlayLayer.url(
+  'https://example.com/plan.png',
+  corners: corners,
+  headers: {'Authorization': '...'},
+  attribution: 'City archive',
+)
+```
+
+Any four places that make a convex shape will do: the picture can be
+turned, stretched, mirrored and skewed. It is mapped with a perspective
+transform (a homography), so straight lines of the picture stay straight on
+the map, as on a photograph of a sheet lying on the ground; two flat
+triangles would bend it along their diagonal. Corners that do not make a
+convex shape (one inside the others, crossing edges, three in a line) are
+reported once with `debugPrint` and nothing is drawn. Corners on both
+sides of the antimeridian are joined the short way.
+
+The picture lies on the ground like an image tile: on the terrain, bent
+with the globe, fading into the haze of the sky, and in the order of the
+layer list: over the ground of the layers before it, under that of the
+layers after it, and under all labels. `maxSize` (4096) is the longest side
+a picture is kept at; a larger one is scaled down when it is read, since a
+GPU texture has a limit and a picture of 4096 by 4096 pixels already takes
+about 90 MB. Of an animated picture the first frame is shown. A new
+picture fades in over a quarter second; a changed picture replaces the old
+one when it is there.
+
 ## 5. How it works
 
 ### 5.1 Coordinates
@@ -1816,6 +1879,25 @@ parser, and only a code of up to 64 plain characters gets into a message.
 `TileFetcher.fetch` makes it a `TileFetchException`, or no tile for
 `TileOutOfRange`; `MapCache` does not store a report (`isExceptionReport`)
 and prefers an old entry to it; region downloads count it as failed.
+An image overlay (`ImageOverlayLayer`) is drawn by
+`ImageOverlayRenderer` with `raster.fmat` too, on the tiles of the view
+that the picture lies on: the 16×16 quad of the raster tiles
+(`groundQuadMesh`), or on terrain the terrain's own cover and its grids, so
+that the picture lies on the triangles of the ground. `ImageQuad`
+(`geometry/image_quad.dart`, pure and tested without a GPU) projects the
+corners to Mercator, joins them the short way across the antimeridian,
+checks that they are convex, and works out the `Homography` from the
+picture to the map on corners scaled to size 1 (a room and a country give
+numbers of one size). For each tile it finds whether the picture lies on
+it (in which copy of the world; the boxes, then the edges of the picture
+as separating lines) and the perspective map from the tile's uv to the
+picture: the inverse homography times the tile's place, scaled so that its
+largest number is 1, which keeps it exact in 32-bit floats down to zoom 24
+(a test checks it). `raster.fmat` takes the three rows of that matrix
+(`image_u`, `image_v`, `image_w`; the identity for image tiles), carries
+`(X, Y, W)` as a varying, which is linear across every triangle, and
+divides per pixel. With `clip_image` it discards what lies beyond the
+picture or where `W` is not positive.
 
 `ContourRenderer` downloads elevation tiles, traces the lines
 (`traceContours` in `terrain/contours.dart`), builds a line mesh for
@@ -2106,7 +2188,7 @@ committed or published.
 | `flat.fmat` | Fills and lines of a vector tile, contour lines |
 | `extrusion.fmat` | Buildings |
 | `label.fmat` | Labels and icons |
-| `raster.fmat` | Image tiles, hillshade |
+| `raster.fmat` | Image tiles, hillshade, image overlays |
 | `terrain.fmat` | The bare ground of a map with terrain |
 | `points.fmat` | Point clouds (one quad per point) |
 | `tiles3d.fmat` | Unlit textured 3D Tiles that bend with the globe (sRGB to linear in the shader) |
@@ -2228,6 +2310,10 @@ slicing, the layers made from shapes), clusters and markers, the feature
 query, taps, gesture switches, camera bounds and the idle event, PMTiles
 archives (with an archive writer in `pmtiles_test.dart`, written from the
 specification, and a server of ranges). `tooling_test.dart`
+slicing, the layers made from shapes), clusters and markers, the feature
+query, taps, gesture switches, camera bounds and the idle event, image
+overlays (the perspective map, its corners, the tiles a picture lies on,
+its precision in 32-bit floats). `tooling_test.dart`
 tests the scripts in `tool/`.
 
 Practice:
@@ -2265,6 +2351,7 @@ command line at every `&`.
 | `shapes` | `1`: a route, an area with a hole and named places of the app's own |
 | `lines` | `1`: lines of every kind over Berlin: a gradient, colors per point, two routes side by side (offsets), arrows (a pattern), a trim that moves, and flights along great circles (zoom out) |
 | `markers` | A number: that many markers on the GPU over Berlin; `cluster=0` shows them all |
+| `image` | `1`: a plan painted by the app, on four skewed corners around the place the map starts at |
 | `bounds` | `1`: keeps the camera over Berlin |
 | `padding` | `left,top,right,bottom` in pixels, e.g. `0,0,0,300`: a panel covers that part, the camera center moves to the middle of the rest |
 | `gestures` | `flat`: no turning and tilting |
@@ -2614,6 +2701,11 @@ shortest complete example, and the store tests in
   terrain with steep slopes a tap near a building's foot can miss it. No
   buildings are hit while the map is a globe. Circles are tested where
   they lie on the ground.
+* **Image overlays:** one picture per layer, held whole in GPU memory up
+  to `maxSize`, not cut into a pyramid of tiles: a scan larger than that is
+  scaled down. Its edges are not smoothed. The corners must make a convex
+  shape. Taps do not report the picture. Of a style document's sources,
+  `image` is read; `video` and `canvas` are not.
 * **Camera bounds** keep the center inside, not the edges of the view; use
   `minZoom` against zooming out of the area.
 * **WMS and WMTS:** only Web Mercator (EPSG:3857, the

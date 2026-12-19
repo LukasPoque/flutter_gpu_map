@@ -68,6 +68,7 @@ More start parameters:
 | `shapes=1` | Data of the app's own: a route (`PolylineLayer`), an area with a hole (`PolygonLayer`) and named places from GeoJSON (`DataLayer`). |
 | `lines=1` | Lines of every kind over Berlin: a boulevard from green to red (`gradient`), a ride colored by its speed (`pointColors`), two routes side by side on one street (`offset`), a street of arrows (`pattern`), a tour whose travelled part disappears behind a dot (`trim`), and flights along great circles (`geodesic`; zoom out). |
 | `markers=5000` | That many markers on the GPU over Berlin (`MarkerLayer`), in clusters; `cluster=0` shows every one. |
+| `image=1` | A floor plan the app paints, laid on four skewed corners around the place the map starts at (`ImageOverlayLayer`). With `terrain=1` it lies on the mountains. |
 | `bounds=1` | The camera stays over Berlin (`cameraBounds`). |
 | `padding=0,0,0,300` | A panel covers the lower 300 pixels; the camera center is in the middle of the rest (`GpuMap.padding`). Left, top, right, bottom. |
 | `gestures=flat` | No turning and tilting (`MapInteractions`). |

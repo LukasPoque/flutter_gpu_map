@@ -9,9 +9,11 @@ import 'package:http/http.dart' as http;
 import '../geo/lat_lng.dart';
 import '../geo/tile_id.dart';
 import '../geo/web_mercator.dart';
+import '../geometry/image_quad.dart';
 import '../layers/contour_layer.dart';
 import '../layers/heatmap_layer.dart';
 import '../layers/hillshade_layer.dart';
+import '../layers/image_overlay_layer.dart';
 import '../layers/map_layer.dart';
 import '../layers/raster_tile_layer.dart';
 import '../layers/tiles3d_layer.dart';
@@ -201,9 +203,10 @@ extension MapCacheDownloads on MapCache {
   /// ```
   ///
   /// Of the [layers], `VectorTileLayer` (tiles and sprites),
-  /// `RasterTileLayer`, `HillshadeLayer`, `ContourLayer` and `Tiles3DLayer`
-  /// are read; others are left out. [sources] and [urls] add tile sets and
-  /// single files of your own (a style document, a font).
+  /// `RasterTileLayer`, `HillshadeLayer`, `ContourLayer`, `Tiles3DLayer` and
+  /// `ImageOverlayLayer` (its picture, when it comes from an address and
+  /// lies on the region) are read; others are left out. [sources] and [urls]
+  /// add tile sets and single files of your own (a style document, a font).
   ///
   /// A 3D tileset has no zoom levels: [detail] says how fine its tiles
   /// have to be, as their error in meters. Two meters is enough for a view
@@ -261,6 +264,8 @@ extension MapCacheDownloads on MapCache {
           downloader.addSource(layer.source, elevation: true);
         case Tiles3DLayer():
           downloader.addTileset(layer);
+        case ImageOverlayLayer():
+          downloader.addImage(layer);
       }
     }
     if (terrain != null) downloader.addSource(terrain.source, elevation: true);
@@ -489,6 +494,36 @@ class _Downloader implements MapDownload {
         }
       }
     });
+  }
+
+  /// The picture of an image overlay from an address, when it lies on the
+  /// region. A picture of the app's own needs no download.
+  void addImage(ImageOverlayLayer layer) {
+    final url = layer.url;
+    final quad = ImageQuad.fromCorners(layer.corners);
+    if (url == null || quad == null) return;
+    final bounds = _region.bounds;
+    double x(double lng) =>
+        WebMercator.xFromLng(LatLng(0, lng).wrapped.longitude);
+    final west = x(bounds.west);
+    var east = x(bounds.east);
+    // Across the antimeridian.
+    if (east < west) east += 1;
+    if (!quad.touches(
+      west,
+      WebMercator.yFromLat(bounds.north),
+      east,
+      WebMercator.yFromLat(bounds.south),
+    )) {
+      return;
+    }
+    _add(
+      () => _get(
+        Uri.parse(url),
+        headers: TileFetcher.withUserAgent(layer.headers),
+        optional: false,
+      ),
+    );
   }
 
   /// Whether [tile] may lie over the region: whether the circle around

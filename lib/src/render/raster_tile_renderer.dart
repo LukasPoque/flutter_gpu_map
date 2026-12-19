@@ -40,6 +40,45 @@ import 'image_tile_layer.dart';
 double rasterZoomOffset(int tileSize) =>
     math.log(WebMercator.tileSize / tileSize) / math.ln2 + 0.5;
 
+/// A square of side 1 on the ground around the origin, with `uv` running
+/// from the north-west corner: what an image is drawn on over one tile
+/// where there is no terrain. It is a grid of small squares rather than one
+/// large one, so that it can bend with the globe.
+MeshGeometry groundQuadMesh() {
+  const cells = 16;
+  const side = cells + 1;
+  final positions = Float32List(side * side * 3);
+  final normals = Float32List(side * side * 3);
+  final uvs = Float32List(side * side * 2);
+  for (var j = 0; j < side; j++) {
+    for (var i = 0; i < side; i++) {
+      final v = j * side + i;
+      positions[v * 3] = i / cells - 0.5;
+      positions[v * 3 + 2] = 0.5 - j / cells;
+      normals[v * 3 + 1] = 1;
+      uvs[v * 2] = i / cells;
+      uvs[v * 2 + 1] = j / cells;
+    }
+  }
+  final indices = <int>[];
+  for (var j = 0; j < cells; j++) {
+    for (var i = 0; i < cells; i++) {
+      final v = j * side + i;
+      indices
+        ..addAll([v, v + 1, v + side + 1])
+        ..addAll([v, v + side + 1, v + side]);
+    }
+  }
+  return MeshGeometry.fromArrays(
+    positions: positions,
+    normals: normals,
+    texCoords: uvs,
+    indices: indices,
+    bounds: Aabb3.minMax(Vector3(-0.5, -0.01, -0.5), Vector3(0.5, 0.01, 0.5)),
+    retainCpuData: false,
+  );
+}
+
 /// One tile's image and the state of its download.
 class _RasterTile {
   _RasterTile(this.id);
@@ -319,7 +358,7 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
           ..grid = grid
           ..hasMesh = true
           ..node.mesh = Mesh(
-            grid == null ? _quad ??= _unitQuad() : terrain!.meshFor(grid),
+            grid == null ? _quad ??= groundQuadMesh() : terrain!.meshFor(grid),
             slot.material,
           );
       }
@@ -515,44 +554,6 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
   void _release(_Slot slot) {
     slot.node.visible = false;
     _freeSlots.add(slot);
-  }
-
-  /// A square of side 1 on the ground around the origin, with `uv` running
-  /// from the north-west corner. It is a grid of small squares rather than
-  /// one large one, so that it can bend with the globe.
-  static MeshGeometry _unitQuad() {
-    const cells = 16;
-    const side = cells + 1;
-    final positions = Float32List(side * side * 3);
-    final normals = Float32List(side * side * 3);
-    final uvs = Float32List(side * side * 2);
-    for (var j = 0; j < side; j++) {
-      for (var i = 0; i < side; i++) {
-        final v = j * side + i;
-        positions[v * 3] = i / cells - 0.5;
-        positions[v * 3 + 2] = 0.5 - j / cells;
-        normals[v * 3 + 1] = 1;
-        uvs[v * 2] = i / cells;
-        uvs[v * 2 + 1] = j / cells;
-      }
-    }
-    final indices = <int>[];
-    for (var j = 0; j < cells; j++) {
-      for (var i = 0; i < cells; i++) {
-        final v = j * side + i;
-        indices
-          ..addAll([v, v + 1, v + side + 1])
-          ..addAll([v, v + side + 1, v + side]);
-      }
-    }
-    return MeshGeometry.fromArrays(
-      positions: positions,
-      normals: normals,
-      texCoords: uvs,
-      indices: indices,
-      bounds: Aabb3.minMax(Vector3(-0.5, -0.01, -0.5), Vector3(0.5, 0.01, 0.5)),
-      retainCpuData: false,
-    );
   }
 
   void _evict() {

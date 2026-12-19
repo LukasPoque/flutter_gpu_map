@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/scheduler.dart' show Ticker;
@@ -436,6 +437,129 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   /// Place and street names on Google's 3D model (`&labels=0` for none).
   bool _labels = true;
 
+  /// A picture lying on the map by its four corners (`&image=1`): a plan
+  /// the app paints itself, turned and skewed, around the place the map
+  /// starts at. Null until it is painted.
+  ImageOverlayLayer? _plan;
+
+  /// Paints the plan and lays it around [center], about 400 pixels wide at
+  /// [zoom].
+  Future<void> _paintPlan(LatLng center, double zoom) async {
+    final bytes = await _planPicture();
+    final width = 400 * WebMercator.metersPerPixel(center.latitude, zoom);
+    // Turned by 15 degrees and wider at the top than at the bottom; the
+    // corners in widths east and north of the center.
+    const turn = 15 * math.pi / 180;
+    LatLng at(double east, double north) {
+      final x = (east * math.cos(turn) + north * math.sin(turn)) * width;
+      final y = (north * math.cos(turn) - east * math.sin(turn)) * width;
+      return LatLng(
+        center.latitude + y / 111320,
+        center.longitude +
+            x / (111320 * math.cos(center.latitude * math.pi / 180)),
+      );
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _plan = ImageOverlayLayer(
+        image: MemoryImage(bytes),
+        corners: ImageCorners(
+          topLeft: at(-0.55, 0.42),
+          topRight: at(0.55, 0.42),
+          bottomRight: at(0.40, -0.40),
+          bottomLeft: at(-0.40, -0.40),
+        ),
+        opacity: 0.85,
+        attribution: 'Plan: flutter_gpu_map example',
+      );
+    });
+  }
+
+  /// A floor plan on a grid, painted in code: its straight walls and grid
+  /// lines show that a skewed picture keeps its lines straight on the map.
+  static Future<Uint8List> _planPicture() async {
+    const width = 1024, height = 768;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    canvas.drawRect(
+      const Rect.fromLTWH(0, 0, 1024, 768),
+      Paint()..color = const Color(0xFFF6F0DC),
+    );
+    final grid = Paint()
+      ..color = const Color(0xFF9DB7D5)
+      ..strokeWidth = 2;
+    for (var x = 0; x <= width; x += 64) {
+      canvas.drawLine(Offset(x.toDouble(), 0), Offset(x.toDouble(), 768), grid);
+    }
+    for (var y = 0; y <= height; y += 64) {
+      canvas.drawLine(
+        Offset(0, y.toDouble()),
+        Offset(1024, y.toDouble()),
+        grid,
+      );
+    }
+    final wall = Paint()
+      ..color = const Color(0xFF2B2B2B)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 14;
+    canvas
+      ..drawRect(const Rect.fromLTRB(128, 128, 896, 640), wall)
+      ..drawLine(const Offset(512, 128), const Offset(512, 448), wall)
+      ..drawLine(const Offset(128, 448), const Offset(704, 448), wall)
+      ..drawLine(const Offset(704, 448), const Offset(704, 640), wall)
+      ..drawRect(
+        const Rect.fromLTRB(560, 176, 848, 400),
+        Paint()..color = const Color(0x55D84315),
+      );
+    // A border, so the edges of the picture show.
+    canvas.drawRect(
+      const Rect.fromLTRB(8, 8, 1016, 760),
+      Paint()
+        ..color = const Color(0xFFD84315)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 16,
+    );
+    for (final (text, at) in const [
+      ('Hall', Offset(220, 260)),
+      ('Archive', Offset(600, 260)),
+      ('Reading room', Offset(240, 520)),
+      ('Stairs', Offset(740, 520)),
+    ]) {
+      TextPainter(
+          text: TextSpan(
+            text: text,
+            style: const TextStyle(
+              color: Color(0xFF1F2A44),
+              fontSize: 44,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )
+        ..layout()
+        ..paint(canvas, at);
+    }
+    // An arrow at the top, to see which way the picture lies.
+    canvas.drawPath(
+      Path()
+        ..moveTo(960, 40)
+        ..lineTo(990, 110)
+        ..lineTo(930, 110)
+        ..close(),
+      Paint()..color = const Color(0xFFD84315),
+    );
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(width, height);
+    picture.dispose();
+    try {
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      return data!.buffer.asUint8List();
+    } finally {
+      image.dispose();
+    }
+  }
+
   /// A style read as a whole (`&document=demo`, or the address of a style):
   /// image tiles, hillshade, circles, a heatmap, terrain and sky, all from
   /// one style document.
@@ -709,6 +833,9 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         bearing: number('bearing') ?? start.bearing,
       ),
     );
+    if (query['image'] == '1') {
+      _paintPlan(_controller.camera.center, _controller.camera.zoom);
+    }
     // &pmtiles=demo, or &pmtiles=https://example.com/map.pmtiles
     if (query['pmtiles'] case final url?) {
       _loadArchive(
@@ -1260,6 +1387,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
                     fontFamily: _font,
                   )),
       ),
+    if (_plan case final plan? when !_photorealistic) plan,
     if (_heat && !_photorealistic)
       const HeatmapLayer(
         source: _planet,

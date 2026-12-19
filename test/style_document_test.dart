@@ -257,6 +257,121 @@ void main() {
     expect(warnings.join('\n'), contains('The terrain is not drawn'));
   });
 
+  test('an image source becomes a picture on its four corners', () {
+    final warnings = <String>[];
+    final document = MapStyleJson.parseDocument(
+      {
+        'version': 8,
+        'sources': {
+          ..._sources,
+          'plan': {
+            'type': 'image',
+            'url': 'images/plan.png',
+            // Top left, top right, bottom right, bottom left; [lng, lat].
+            'coordinates': [
+              [13.359, 52.523],
+              [13.388, 52.529],
+              [13.390, 52.512],
+              [13.370, 52.5095],
+            ],
+            'attribution': '<a href="https://example.com">City archive</a>',
+          },
+        },
+        'layers': [
+          _fill('water', 'streets'),
+          {
+            'id': 'plan',
+            'type': 'raster',
+            'source': 'plan',
+            'paint': {'raster-opacity': 0.7},
+          },
+          _fill('more-water', 'streets'),
+        ],
+      },
+      baseUri: Uri.parse('https://styles.example.com/test/style.json'),
+      headers: const {'Authorization': 'Bearer abc'},
+      onWarning: warnings.add,
+    );
+    expect(warnings, hasLength(1)); // the source drawn in two goes
+    expect(document.layers.map((l) => l.runtimeType), [
+      VectorTileLayer,
+      ImageOverlayLayer,
+      VectorTileLayer,
+    ]);
+    final plan = document.layers[1] as ImageOverlayLayer;
+    expect(plan.url, 'https://styles.example.com/test/images/plan.png');
+    expect(plan.image, isNull);
+    expect(
+      plan.corners,
+      const ImageCorners(
+        topLeft: LatLng(52.523, 13.359),
+        topRight: LatLng(52.529, 13.388),
+        bottomRight: LatLng(52.512, 13.390),
+        bottomLeft: LatLng(52.5095, 13.370),
+      ),
+    );
+    expect(plan.opacity, 0.7);
+    expect(plan.headers, {'Authorization': 'Bearer abc'});
+    expect(plan.attribution, contains('City archive'));
+  });
+
+  test('an image source without a picture or four corners is reported', () {
+    final warnings = <String>[];
+    final document = MapStyleJson.parseDocument({
+      'version': 8,
+      'sources': {
+        'no-url': {
+          'type': 'image',
+          'coordinates': [
+            [0, 1],
+            [1, 1],
+            [1, 0],
+            [0, 0],
+          ],
+        },
+        'three-corners': {
+          'type': 'image',
+          'url': 'https://example.com/a.png',
+          'coordinates': [
+            [0, 1],
+            [1, 1],
+            [1, 0],
+          ],
+        },
+        'not-numbers': {
+          'type': 'image',
+          'url': 'https://example.com/a.png',
+          'coordinates': [
+            [0, 1],
+            [1, 1],
+            [1, 0],
+            ['west', 'south'],
+          ],
+        },
+        'film': {
+          'type': 'video',
+          'urls': ['https://example.com/a.mp4'],
+          'coordinates': [
+            [0, 1],
+            [1, 1],
+            [1, 0],
+            [0, 0],
+          ],
+        },
+      },
+      'layers': [
+        for (final source in ['no-url', 'three-corners', 'not-numbers', 'film'])
+          {'id': source, 'type': 'raster', 'source': source},
+      ],
+    }, onWarning: warnings.add);
+    expect(document.layers, isEmpty);
+    expect(warnings, hasLength(4));
+    expect(warnings[0], contains('"url"'));
+    expect(warnings[1], contains('four'));
+    expect(warnings[2], contains('four'));
+    expect(warnings[3], contains('video'));
+  });
+
   test('heights in an unknown encoding are not drawn', () {
     final warnings = <String>[];
     final document = MapStyleJson.parseDocument({

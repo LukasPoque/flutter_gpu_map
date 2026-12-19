@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/painting.dart' show MemoryImage;
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 import 'package:flutter_gpu_map/src/tiles/tile_fetcher.dart';
 import 'package:flutter_gpu_map/src/tiles3d/ecef.dart';
@@ -909,6 +910,85 @@ void main() {
       expect(download.errors, isEmpty);
       // Asked once each, not again.
       expect(asked, region.tileCount(11) + region.tileCount(12));
+    });
+
+    test('takes the picture of an image overlay that lies in it', () async {
+      final server = Server();
+      final cache = MapCache(httpClient: server.client);
+      final download = cache.download(
+        'berlin',
+        region,
+        layers: [
+          const ImageOverlayLayer.url(
+            'https://images.example.com/plan.png?key=SECRET',
+            headers: {'X-Archive': 'yes'},
+            corners: ImageCorners(
+              topLeft: LatLng(52.523, 13.359),
+              topRight: LatLng(52.529, 13.388),
+              bottomRight: LatLng(52.512, 13.390),
+              bottomLeft: LatLng(52.5095, 13.370),
+            ),
+          ),
+          // Elsewhere: not needed for this region.
+          const ImageOverlayLayer.url(
+            'https://images.example.com/paris.png',
+            corners: ImageCorners.bounds(
+              LatLngBounds(
+                southwest: LatLng(48.85, 2.33),
+                northeast: LatLng(48.87, 2.36),
+              ),
+            ),
+          ),
+          // A picture of the app itself: nothing to download.
+          ImageOverlayLayer(
+            image: MemoryImage(Uint8List(8)),
+            corners: const ImageCorners.bounds(
+              LatLngBounds(
+                southwest: LatLng(52.5, 13.3),
+                northeast: LatLng(52.51, 13.31),
+              ),
+            ),
+          ),
+        ],
+      );
+      final result = await download.done;
+      expect(result.failed, 0);
+      expect(result.total, 1);
+      final request = server.requests.single;
+      expect(request.url.path, '/plan.png');
+      expect(request.headers['X-Archive'], 'yes');
+      expect(request.headers['User-Agent'], 'flutter_gpu_map');
+
+      // Offline the map finds it.
+      cache.policy = MapCachePolicy.cacheOnly;
+      final offline = await cache.client.get(
+        Uri.parse('https://images.example.com/plan.png?key=SECRET'),
+      );
+      expect(offline.statusCode, 200);
+      expect(server.requests, hasLength(1));
+    });
+
+    test('a picture that is not there counts as failed', () async {
+      final server = Server()..status = 404;
+      final cache = MapCache(httpClient: server.client);
+      final download = cache.download(
+        'berlin',
+        region,
+        layers: const [
+          ImageOverlayLayer.url(
+            'https://images.example.com/gone.png',
+            corners: ImageCorners.bounds(
+              LatLngBounds(
+                southwest: LatLng(52.5, 13.3),
+                northeast: LatLng(52.51, 13.31),
+              ),
+            ),
+          ),
+        ],
+      );
+      final result = await download.done;
+      expect(result.failed, 1);
+      expect(download.errors.single, contains('HTTP 404'));
     });
 
     test('takes elevation tiles a level deeper', () async {

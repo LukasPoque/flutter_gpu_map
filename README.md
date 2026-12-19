@@ -111,6 +111,8 @@ This code shows a full interactive map. The map data comes from
   the globe, or hide the part that the user travelled.
 - A marker layer draws thousands of markers. It can collect adjacent
   markers into clusters.
+- An image overlay puts one picture on the map at four corners, for example
+  a scanned map or a floor plan.
 - A tap gives the feature at that position: a road, a building, a label, a
   marker, or one of your shapes.
 - You can keep the camera in an area and select the permitted gestures.
@@ -573,6 +575,32 @@ DataLayer(
 `offset`, and `trim`. It also has `pattern`, the name of an image in the
 sprite sheet. Gradients, colors for each point, and trims need lines of
 your own data. Lines from a tile server do not have them.
+### Image overlay
+
+Put one picture on the map, for example a scanned map or a floor plan. Give
+the four positions for the corners of the picture. The picture can turn and
+skew. Straight lines in the picture stay straight on the map.
+
+```dart
+ImageOverlayLayer(
+  image: const AssetImage('assets/plan.png'),
+  corners: const ImageCorners(
+    topLeft: LatLng(52.5230, 13.3590),
+    topRight: LatLng(52.5290, 13.3880),
+    bottomRight: LatLng(52.5120, 13.3900),
+    bottomLeft: LatLng(52.5095, 13.3700),
+  ),
+  opacity: 0.8,
+)
+```
+
+The corners must make a convex shape. For a picture with north at the top,
+use `ImageCorners.bounds(bounds)`.
+
+Use `ImageOverlayLayer.url(url, corners: corners)` to download the picture
+through the cache of the map. A region download then also saves the
+picture. A style document with an `image` source also gives an
+`ImageOverlayLayer`.
 
 ### Markers
 

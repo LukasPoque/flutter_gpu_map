@@ -132,6 +132,18 @@
   a `#`. Before, a stored answer for the whole file answered a request for
   a part of it. A region download (`cache.download`) fetches the parts of a
   PMTiles archive on a server that the region needs.
+* `ImageOverlayLayer`: one picture on the map, placed by its four corners
+  (`ImageCorners`, or `ImageCorners.bounds` for a rectangle): a scanned
+  historic map, a floor plan, a drone photo. Any four corners that make a
+  convex shape will do; the picture is mapped with a perspective transform,
+  so the lines of a turned or skewed picture stay straight. It lies on the
+  terrain, bends with the globe and fades into the haze like image tiles.
+  The picture is an `ImageProvider` (asset, file, memory, network), or a
+  file from an address (`ImageOverlayLayer.url`) that is downloaded through
+  the map's cache and saved by `MapCache.download` for offline use.
+* `MapStyleJson.loadDocument` and `parseDocument` read `image` sources (a
+  `raster` layer on a picture with four `coordinates`) as
+  `ImageOverlayLayer`s.
 
 ## 0.1.1
 

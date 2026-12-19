@@ -23,6 +23,7 @@ export 'src/camera/map_viewport.dart'
 export 'src/data/clustering.dart' show MapClustering;
 export 'src/data/map_data.dart';
 export 'src/data/map_feature.dart';
+export 'src/geo/image_corners.dart';
 export 'src/geo/lat_lng.dart';
 export 'src/geo/tile_id.dart';
 export 'src/geo/web_mercator.dart';
@@ -31,6 +32,7 @@ export 'src/layers/data_layer.dart';
 export 'src/layers/heatmap_layer.dart';
 export 'src/layers/hillshade_layer.dart' show HillshadeLayer;
 export 'src/layers/map_event.dart' hide RenderTracker;
+export 'src/layers/image_overlay_layer.dart';
 export 'src/layers/map_hit.dart';
 export 'src/layers/user_location_layer.dart';
 export 'src/geometry/puck_mesh.dart' show UserLocationStyle;
