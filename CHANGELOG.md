@@ -144,6 +144,14 @@
 * `MapStyleJson.loadDocument` and `parseDocument` read `image` sources (a
   `raster` layer on a picture with four `coordinates`) as
   `ImageOverlayLayer`s.
+* Clusters carry totals of a property of their points:
+  `MapClustering(totals: {'seats': ClusterTotal.sum('seats')})`, with
+  `ClusterTotal.sum`, `min`, `max`, `count` and `mean`. They are properties
+  of the cluster, so style layers filter and label clusters by them, and a
+  tap on a cluster finds them in `MapFeatureHit.properties` (also in
+  `MarkerLayer.onClusterTap`). Only numbers count; a cluster where no point
+  has one gets no total. A mean is that of all the points, also for a
+  cluster made of clusters. `MapPin.properties` gives markers the values.
 
 ## 0.1.1
 

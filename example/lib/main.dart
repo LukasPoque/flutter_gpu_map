@@ -306,12 +306,22 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   });
 
   /// Markers drawn on the GPU (`&markers=5000`): that many of them spread
-  /// over Berlin, gathered into clusters unless `&cluster=0`.
+  /// over Berlin, gathered into clusters unless `&cluster=0`. Each place
+  /// has a number of seats; a cluster adds them up.
   List<MapPin> _markers = const [];
   bool _cluster = true;
 
+  static const _clustering = MapClustering(
+    totals: {
+      'seats': ClusterTotal.sum('seats'),
+      'most': ClusterTotal.max('seats'),
+    },
+  );
+
   static List<MapPin> _randomMarkers(int count, {bool draggable = false}) {
     final random = math.Random(1);
+    // A random of its own, so the places stay where they were.
+    final seats = math.Random(2);
     // Around a few centers, as places of a city are.
     const centers = [
       LatLng(52.5200, 13.4050),
@@ -338,6 +348,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
               : const MarkerIcon.pin(),
           label: i % 50 == 0 ? 'Place $i' : null,
           data: i,
+          properties: {'seats': 4 + seats.nextInt(120)},
         ),
       // One that is easy to find: on the Brandenburg Gate.
       if (count > 0)
@@ -1273,6 +1284,28 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     debugPrint('Features: $total in view; $top');
   }
 
+  /// A tap on a cluster of markers: says how many places it holds and
+  /// what their seats add up to, then zooms in as the layer does without
+  /// this callback.
+  void _onClusterTap(MapFeatureHit cluster) {
+    debugPrint('Cluster: $cluster');
+    final seats = cluster.properties['seats'];
+    final most = cluster.properties['most'];
+    setState(() {
+      _cacheStatus =
+          '${cluster.pointCount} places'
+          '${seats == null ? '' : ' · $seats seats, up to $most in one'}';
+    });
+    final layer = cluster.layer;
+    final id = cluster.clusterId;
+    if (layer is MarkerLayer && id != null) {
+      _controller.animateTo(
+        center: cluster.position,
+        zoom: layer.data.clusterExpansionZoom(id),
+      );
+    }
+  }
+
   /// A tap on a model: says where it was hit and what the model knows
   /// about the feature there.
   void _onModelTap(Tiles3DHit hit) {
@@ -1544,11 +1577,16 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     if (_markers.isNotEmpty && !_photorealistic)
       MarkerLayer(
         markers: _markers,
-        cluster: _cluster ? const MapClustering() : null,
+        cluster: _cluster ? _clustering : null,
         fontFamily: _font,
         onMarkerTap: (marker) {
           debugPrint('Marker: ${marker.data}');
-          setState(() => _cacheStatus = 'Marker ${marker.data}');
+          final seats = marker.properties['seats'];
+          setState(
+            () => _cacheStatus =
+                'Marker ${marker.data}'
+                '${seats == null ? '' : ' · $seats seats'}',
+          );
         },
         onMarkerDragEnd: (marker, position) {
           debugPrint('Dropped: ${marker.data} at $position');
@@ -1561,12 +1599,14 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
                         icon: m.icon,
                         label: m.label,
                         data: m.data,
+                        properties: m.properties,
                         draggable: true,
                       )
                     : m,
             ];
           });
         },
+        onClusterTap: _onClusterTap,
       ),
     if (_hillshade && !_photorealistic) const HillshadeLayer(),
     if (_here case final here?) UserLocationLayer(location: here),

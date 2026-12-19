@@ -20,7 +20,8 @@ export 'src/camera/map_controller.dart';
 export 'src/camera/map_globe.dart';
 export 'src/camera/map_viewport.dart'
     show MapGroundSurface, MapViewport, ViewportTerrain;
-export 'src/data/clustering.dart' show MapClustering;
+export 'src/data/clustering.dart'
+    show ClusterTotal, ClusterTotalKind, MapClustering;
 export 'src/data/map_data.dart';
 export 'src/data/map_feature.dart';
 export 'src/geo/image_corners.dart';

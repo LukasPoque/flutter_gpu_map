@@ -69,6 +69,7 @@ More start parameters:
 | `lines=1` | Lines of every kind over Berlin: a boulevard from green to red (`gradient`), a ride colored by its speed (`pointColors`), two routes side by side on one street (`offset`), a street of arrows (`pattern`), a tour whose travelled part disappears behind a dot (`trim`), and flights along great circles (`geodesic`; zoom out). |
 | `markers=5000` | That many markers on the GPU over Berlin (`MarkerLayer`), in clusters; `cluster=0` shows every one. |
 | `image=1` | A floor plan the app paints, laid on four skewed corners around the place the map starts at (`ImageOverlayLayer`). With `terrain=1` it lies on the mountains. |
+| `markers=5000` | That many markers on the GPU over Berlin (`MarkerLayer`), in clusters; `cluster=0` shows every one. Every place has a number of seats; a tap on a cluster shows their sum and the most in one place (`ClusterTotal`). |
 | `bounds=1` | The camera stays over Berlin (`cameraBounds`). |
 | `padding=0,0,0,300` | A panel covers the lower 300 pixels; the camera center is in the middle of the rest (`GpuMap.padding`). Left, top, right, bottom. |
 | `gestures=flat` | No turning and tilting (`MapInteractions`). |
@@ -89,7 +90,8 @@ A tap shows what was hit: on the vector map the style layer and the name
 of the road, building or place; on the app's own data the line, area or
 marker; in the 3D Tiles mode where a model was hit and, when the model
 tells its features apart, the properties of the feature. A tap on a
-cluster zooms in.
+cluster zooms in; on a cluster of markers it first shows how many places
+and seats the cluster holds.
 
 ## Keys
 

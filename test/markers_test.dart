@@ -121,6 +121,148 @@ void main() {
       expect(clusters.at(0).length, lessThan(12));
     });
 
+    test('clusters total the numbers of their points', () {
+      // Three points together down to zoom 5, a fourth that joins them at
+      // zoom 1.
+      final d = 30 * pixel(5);
+      final clusters = ClusterIndex(
+        Float64List.fromList([0.5, 0.5 + d, 0.5, 0.53]),
+        Float64List.fromList([0.5, 0.5, 0.5 + d / 4, 0.5]),
+        const MapClustering(
+          radius: 40,
+          maxZoom: 10,
+          totals: {
+            'seats': ClusterTotal.sum('seats'),
+            'fewest': ClusterTotal.min('seats'),
+            'most': ClusterTotal.max('seats'),
+            'rated': ClusterTotal.count('rating'),
+            'rating': ClusterTotal.mean('rating'),
+            'nothing': ClusterTotal.sum('missing'),
+          },
+        ),
+        properties: [
+          {'seats': 12, 'rating': 4.5},
+          // A text, a flag and what is not a finite number count for
+          // nothing.
+          {'seats': 30, 'rating': 'good', 'missing': '12'},
+          {'seats': 8.5, 'rating': double.nan, 'missing': true},
+          {'seats': 1000, 'rating': 1, 'missing': double.infinity},
+        ],
+      );
+      final three = clusters.at(5).firstWhere((n) => n.isCluster);
+      expect(three.count, 3);
+      // A total no point has a number for is left out.
+      expect(clusters.totalsOf(three), {
+        'seats': 50.5,
+        'fewest': 8.5,
+        'most': 30,
+        'rated': 1,
+        'rating': 4.5,
+      });
+      // Points have no totals, only clusters.
+      final alone = clusters.at(5).firstWhere((n) => !n.isCluster);
+      expect(clusters.totalsOf(alone), isEmpty);
+      // All four together.
+      final all = clusters.at(0).single;
+      expect(clusters.totalsOf(all), {
+        'seats': 1050.5,
+        'fewest': 8.5,
+        'most': 1000,
+        'rated': 2,
+        'rating': 2.75,
+      });
+      // Without totals, nothing is kept.
+      final plain = index([(0.5, 0.5), (0.5 + d, 0.5)]);
+      expect(plain.at(0).single.stats, isNull);
+      expect(plain.totalsOf(plain.at(0).single), isEmpty);
+    });
+
+    test('totals of clusters of clusters are those of the points', () {
+      final d = 10 * pixel(8);
+      // Two clusters at zoom 8, of three and of two points, which become
+      // one at zoom 2.
+      final clusters = ClusterIndex(
+        Float64List.fromList([
+          0.2,
+          0.2 + d,
+          0.2 + 2 * d,
+          0.2 + 200 * d,
+          0.2 + 201 * d,
+        ]),
+        Float64List.fromList([0.2, 0.2, 0.2, 0.2, 0.2]),
+        const MapClustering(
+          radius: 40,
+          maxZoom: 10,
+          totals: {
+            'sum': ClusterTotal.sum('v'),
+            'mean': ClusterTotal.mean('v'),
+            'count': ClusterTotal.count('v'),
+            'min': ClusterTotal.min('v'),
+            'max': ClusterTotal.max('v'),
+          },
+        ),
+        properties: [
+          {'v': 0},
+          {'v': 0},
+          {'v': 0},
+          {'v': 10},
+          {'v': 10},
+        ],
+      );
+      final at8 = clusters.at(8);
+      expect(at8.map((n) => n.count).toList()..sort(), [2, 3]);
+      final top = clusters.at(2).single;
+      expect(top.children!.every((n) => n.isCluster), isTrue);
+      final totals = clusters.totalsOf(top);
+      // The mean of the points, not the mean of the two means (5).
+      expect(totals['mean'], 4);
+      expect(totals['sum'], 20);
+      // Sums of whole numbers stay whole.
+      expect(totals['sum'], isA<int>());
+      expect(totals['count'], 5);
+      expect(totals['min'], 0);
+      expect(totals['max'], 10);
+    });
+
+    test('settings with totals compare by value', () {
+      const seats = MapClustering(totals: {'n': ClusterTotal.sum('seats')});
+      final again = MapClustering(totals: {'n': ClusterTotal.sum('seats')});
+      expect(again, seats);
+      expect(again.hashCode, seats.hashCode);
+      expect(seats, isNot(const MapClustering()));
+      expect(
+        seats,
+        isNot(const MapClustering(totals: {'n': ClusterTotal.max('seats')})),
+      );
+      expect(
+        seats,
+        isNot(const MapClustering(totals: {'m': ClusterTotal.sum('seats')})),
+      );
+      expect(
+        seats,
+        isNot(const MapClustering(totals: {'n': ClusterTotal.sum('rooms')})),
+      );
+      expect(const ClusterTotal.mean('rating').kind, ClusterTotalKind.mean);
+      expect(const ClusterTotal.mean('rating').property, 'rating');
+      expect(ClusterTotal.count('rating'), const ClusterTotal.count('rating'));
+      expect(
+        ClusterTotal.count('rating').hashCode,
+        const ClusterTotal.count('rating').hashCode,
+      );
+      expect('${const ClusterTotal.min('seats')}', contains('min'));
+      // The data fits the settings to its zoom and keeps the totals.
+      final data = MapData(
+        const [],
+        maxZoom: 10,
+        cluster: const MapClustering(
+          maxZoom: 16,
+          totals: {'n': ClusterTotal.sum('seats')},
+        ),
+      );
+      expect(data.cluster!.maxZoom, 9);
+      expect(data.cluster!.totals, {'n': const ClusterTotal.sum('seats')});
+    });
+
     test('counts as short texts', () {
       expect(abbreviateCount(7), '7');
       expect(abbreviateCount(999), '999');
@@ -170,6 +312,77 @@ void main() {
       expect(points.every((f) => f['cluster'] == null), isTrue);
       expect(points.first['name'], startsWith('Shop'));
       expect(data.featureOf(points.first.properties)!.type, GeometryType.point);
+    });
+
+    test('tiles give clusters their totals, for styles and taps', () async {
+      final shops = MapData(
+        [
+          for (var i = 0; i < 40; i++)
+            MapFeature.point(
+              LatLng(52.52 + (i % 8) * 0.0002, 13.405 + (i ~/ 8) * 0.0002),
+              properties: {'seats': i, if (i.isEven) 'price': i / 2 + 1},
+            ),
+          // A point of two places: each counts.
+          const MapFeature.points(
+            [LatLng(52.5201, 13.4051), LatLng(52.5202, 13.4052)],
+            properties: {'seats': 100},
+          ),
+        ],
+        cluster: const MapClustering(
+          radius: 60,
+          maxZoom: 13,
+          totals: {
+            'seats': ClusterTotal.sum('seats'),
+            'cheapest': ClusterTotal.min('price'),
+            'priced': ClusterTotal.count('price'),
+            'nothing': ClusterTotal.max('none'),
+            // The properties of the cluster itself are not given away.
+            'point_count': ClusterTotal.sum('seats'),
+          },
+        ),
+      );
+      final id = tileOf(center, 10);
+      final bytes = (await shops.tile(id))!;
+      final cluster = MvtTile.decode(bytes).layers['']!.features.single;
+      expect(cluster['cluster'], isTrue);
+      expect(cluster['point_count'], 42);
+      // 0 + 1 + ... + 39, and the two places of 100.
+      expect(cluster['seats'], 780 + 200);
+      expect(cluster['cheapest'], 1);
+      expect(cluster['priced'], 20);
+      expect(cluster.properties.containsKey('nothing'), isFalse);
+
+      // A style filters and labels clusters by their totals.
+      final style = MapStyle(
+        name: 'shops',
+        source: shops.source,
+        background: const ui.Color(0x00000000),
+        layers: const [
+          SymbolStyle(
+            id: 'few',
+            filter: Filter.lt('seats', 500),
+            textProperties: ['seats'],
+          ),
+          SymbolStyle(
+            id: 'many',
+            filter: Filter.gte('seats', 500),
+            textProperties: ['seats'],
+          ),
+        ],
+      );
+      final mesh = buildTileMesh(
+        TileBuildJob(bytes: bytes, tile: id, styleZoom: 10, style: style),
+      );
+      expect(mesh.labels.single.text, '980');
+      expect(style.layers[mesh.labels.single.styleIndex].id, 'many');
+
+      // Close in, the points keep their own properties and get no totals.
+      final near = MvtTile.decode(
+        (await shops.tile(tileOf(center, 16)))!,
+      ).layers['']!;
+      final point = near.features.firstWhere((f) => f['seats'] == 0);
+      expect(point['cheapest'], isNull);
+      expect(point['price'], 1);
     });
 
     test('clusters end before the deepest zoom of the data', () {
@@ -233,6 +446,54 @@ void main() {
       expect(features[2].properties['icon'], 'marker-0');
       expect(layer.markerOf(features[0])!.data, 'a');
       expect(layer.data.cluster, const MapClustering());
+    });
+
+    testWidgets('properties of markers make the totals of their clusters', (
+      tester,
+    ) async {
+      final layer = MarkerLayer(
+        markers: const [
+          MapPin(
+            position: LatLng(52.52, 13.40),
+            // The names the layer uses stay its own.
+            properties: {'seats': 12, 'label': 'not shown', 'icon': 'x'},
+          ),
+          MapPin(
+            position: LatLng(52.5201, 13.4001),
+            label: 'Cafe',
+            properties: {'seats': 30},
+          ),
+        ],
+        cluster: const MapClustering(
+          totals: {
+            'seats': ClusterTotal.sum('seats'),
+            'most': ClusterTotal.max('seats'),
+          },
+        ),
+      );
+      final features = layer.data.features;
+      expect(features[0].properties['seats'], 12);
+      expect(features[0].properties['icon'], 'marker-0');
+      expect(features[0].properties.containsKey('label'), isFalse);
+      expect(features[1].properties['label'], 'Cafe');
+
+      // What a tap on the cluster gives: the properties of its feature.
+      final id = tileOf(const LatLng(52.52, 13.40), 10);
+      final bytes = await tester.runAsync(() => layer.data.tile(id));
+      final cluster = MvtTile.decode(bytes!).layers['']!.features.single;
+      expect(cluster['point_count'], 2);
+      expect(cluster['seats'], 42);
+      expect(cluster['most'], 30);
+
+      // Markers compare their properties too.
+      expect(
+        const MapPin(position: LatLng(1, 2), properties: {'seats': 1}),
+        isNot(const MapPin(position: LatLng(1, 2))),
+      );
+      expect(
+        MapPin(position: const LatLng(1, 2), properties: {'seats': 1}),
+        const MapPin(position: LatLng(1, 2), properties: {'seats': 1}),
+      );
     });
 
     testWidgets('a layer built again from equal markers is the same', (

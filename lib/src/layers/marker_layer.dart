@@ -1,6 +1,6 @@
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter/widgets.dart';
 
 import '../data/clustering.dart';
@@ -151,6 +151,7 @@ class MapPin {
     this.label,
     this.data,
     this.draggable = false,
+    this.properties = const {},
   });
 
   /// Where the marker is.
@@ -170,6 +171,12 @@ class MapPin {
   /// `MarkerLayer.onMarkerDragEnd`.
   final bool draggable;
 
+  /// Properties of the marker's feature: numbers here make the totals of
+  /// the clusters the marker falls into (see `MapClustering.totals`), and
+  /// a tap on the marker finds them in `MapFeatureHit.properties`. The
+  /// names `icon`, `anchor`, `label` and `sort` are used by the layer.
+  final Map<String, Object?> properties;
+
   @override
   bool operator ==(Object other) =>
       other is MapPin &&
@@ -177,7 +184,8 @@ class MapPin {
       other.icon == icon &&
       other.label == label &&
       other.data == data &&
-      other.draggable == draggable;
+      other.draggable == draggable &&
+      mapEquals(other.properties, properties);
 
   @override
   int get hashCode => Object.hash(position, icon, label, draggable);
@@ -251,8 +259,9 @@ class MarkerLayer extends VectorTileLayer {
   final void Function(MapPin marker)? onMarkerTap;
 
   /// Called when the user taps a cluster, with its place and
-  /// `MapFeatureHit.pointCount`. Left out, the map zooms in on the cluster
-  /// until it falls apart.
+  /// `MapFeatureHit.pointCount`, and the totals of [MapClustering.totals]
+  /// in `MapFeatureHit.properties`. Left out, the map zooms in on the
+  /// cluster until it falls apart.
   final void Function(MapFeatureHit cluster)? onClusterTap;
 
   /// Called when the user starts to drag a marker that is
@@ -384,6 +393,9 @@ class _MarkerCache {
     return built;
   }
 
+  // The properties of a marker's feature that the layer's style reads.
+  static const _reserved = {'icon', 'anchor', 'label', 'sort'};
+
   static (MapData, MapStyle) _build(MarkerLayer layer) {
     final icons = <MarkerIcon>[];
     final features = <MapFeature>[];
@@ -398,6 +410,8 @@ class _MarkerCache {
         MapFeature.point(
           marker.position,
           properties: {
+            for (final entry in marker.properties.entries)
+              if (!_reserved.contains(entry.key)) entry.key: entry.value,
             'icon': 'marker-$icon',
             'anchor': marker.icon.anchor.name,
             'label': ?marker.label,

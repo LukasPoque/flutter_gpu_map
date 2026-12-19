@@ -1415,6 +1415,41 @@ with `handlesDrags`, and the layer that was hit returns a `MapLayerDrag`
 (`alignment` bottom center, moved by `offset`) and keeps `margin` from the
 edges of the map, leaving its place if it has to; it is not shown while the
 place is out of view. Its look, pointer tail included, is the app's.
+**Totals.** `MapClustering.totals` gives every cluster totals of a
+property of its points, as further properties under the names given:
+
+```dart
+MarkerLayer(
+  markers: [
+    for (final shop in shops)
+      MapPin(position: shop.position, properties: {'seats': shop.seats}),
+  ],
+  cluster: const MapClustering(
+    totals: {
+      'seats': ClusterTotal.sum('seats'),     // also .min, .max, .count, .mean
+      'worst': ClusterTotal.max('severity'),
+    },
+  ),
+  onClusterTap: (cluster) => print(cluster.properties['seats']),
+)
+
+// Own data: label the bubbles with the total, pick their look by it.
+SymbolStyle(id: 'busy', filter: Filter.gte('seats', 500), textProperties: ['seats'])
+```
+
+Only numbers count: a point without the property, or with a text, a flag,
+NaN or infinity in it, is left out of the totals of that property, and a
+cluster where no point has a number for it gets no such property (test it
+with `Filter.has`). `count` is how many points have a number there, the
+points a `sum` or `mean` of that property is made of. A `sum` of whole
+numbers is whole, `min` and `max` are the values as given, `mean` is a
+fraction: the mean of all the points of the cluster, also when it was made
+of smaller clusters. Points shown alone keep their own properties and get
+no totals. A total cannot take the name of a property every cluster has
+(`cluster`, `point_count`, ...); those win. `MapPin.properties` are the
+properties of a marker's feature, without the names its layer uses
+(`icon`, `anchor`, `label`, `sort`); `MapClustering` and `MapPin` compare
+them by value.
 
 ### 4.18 What a tap hits on the map
 
@@ -2143,6 +2178,16 @@ children, from which the expansion zoom and the leaves follow. Tiles of
 zoom z are cut from the nodes of zoom z, beyond the last cluster zoom from
 the points themselves.
 
+For `MapClustering.totals`, `MapData` hands the index the properties of
+each point, and every cluster keeps one `ClusterStats` per property the
+totals read: how many points have a number there, their sum, the least and
+the greatest. A cluster made of clusters adds up the stats of its parts
+and the values of the points that join it, so every total is that of the
+points (a mean is the sum over the count, never a mean of means), and the
+work is done once per cluster, not once per point and zoom.
+`ClusterIndex.totalsOf` turns the stats into the totals, which
+`clusterFeatures` writes before the properties every cluster has.
+
 Markers are labels. `MarkerLayer` paints its distinct icons and three
 sizes of cluster bubbles into a sprite sheet (`SpriteSheet.paint`,
 synchronously) and makes symbol layers with `allowOverlap`. The label
@@ -2352,6 +2397,7 @@ command line at every `&`.
 | `lines` | `1`: lines of every kind over Berlin: a gradient, colors per point, two routes side by side (offsets), arrows (a pattern), a trim that moves, and flights along great circles (zoom out) |
 | `markers` | A number: that many markers on the GPU over Berlin; `cluster=0` shows them all |
 | `image` | `1`: a plan painted by the app, on four skewed corners around the place the map starts at |
+| `markers` | A number: that many markers on the GPU over Berlin; `cluster=0` shows them all. Every place has seats; a tap on a cluster shows their sum and the most in one place (`ClusterTotal`), then zooms in |
 | `bounds` | `1`: keeps the camera over Berlin |
 | `padding` | `left,top,right,bottom` in pixels, e.g. `0,0,0,300`: a panel covers that part, the camera center moves to the middle of the rest |
 | `gestures` | `flat`: no turning and tilting |
@@ -2695,6 +2741,11 @@ shortest complete example, and the store tests in
 * **Markers:** upright pictures without rotation; they do not make room
   for the labels of other layers (each layer places its own labels). The
   clusters of a `MapData` are computed when its first tile is asked for.
+  Totals of clusters are sums, minimums, maximums, counts and means of
+  one property; MapLibre's `clusterProperties` can compute with
+  expressions. A label shows a total as it is, a mean with all its digits.
+  `MapStyleJson` does not read GeoJSON sources, so neither their
+  `cluster` nor their `clusterProperties`.
 * **Taps on vector layers:** a label of a line or an area is matched to its
   feature by its text, so of two streets of one name in a tile the first
   is reported. Buildings are flat-roofed prisms on a flat ground; on

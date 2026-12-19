@@ -113,6 +113,7 @@ This code shows a full interactive map. The map data comes from
   markers into clusters.
 - An image overlay puts one picture on the map at four corners, for example
   a scanned map or a floor plan.
+  A cluster can give totals, for example the sum of a value of its markers.
 - A tap gives the feature at that position: a road, a building, a label, a
   marker, or one of your shapes.
 - You can keep the camera in an area and select the permitted gestures.
@@ -618,6 +619,29 @@ MarkerLayer(
 ```
 
 A tap on a cluster zooms in until the cluster divides.
+
+A cluster can give totals of the values of its markers. Put the values in
+`properties` of each marker. Then name the totals in `MapClustering`:
+
+```dart
+MarkerLayer(
+  markers: [
+    for (final shop in shops)
+      MapPin(position: shop.position, properties: {'seats': shop.seats}),
+  ],
+  cluster: const MapClustering(
+    totals: {
+      'seats': ClusterTotal.sum('seats'),
+      'most': ClusterTotal.max('seats'),
+    },
+  ),
+  onClusterTap: (cluster) => print(cluster.properties['seats']),
+)
+```
+
+The totals are `sum`, `min`, `max`, `count`, and `mean`. A total uses only
+numbers. If no marker of a cluster has a number, the cluster does not get
+that total. If you set `onClusterTap`, the map does not zoom in.
 
 Use `MapMarker` for a small number of markers that are widgets:
 

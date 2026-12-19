@@ -119,6 +119,9 @@ class MapData {
       Float64List.fromList(xs),
       Float64List.fromList(ys),
       options,
+      properties: options.totals.isEmpty
+          ? null
+          : [for (final i in owner) _projected[i].properties],
     );
   }();
 
