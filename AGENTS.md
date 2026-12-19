@@ -43,7 +43,7 @@ What it draws:
 | --- | --- |
 | Vector maps | OpenStreetMap vector tiles (OpenMapTiles and Shortbread schemas), styled in Dart or from MapLibre style JSON, with labels, icons, road shields and fill patterns |
 | 2.5D | Buildings extruded from the vector data |
-| Image maps | XYZ / TMS / TileJSON raster tiles: OSM, OpenTopoMap, CyclOSM, trail overlays, any server |
+| Image maps | XYZ / TMS / TileJSON raster tiles, WMS and WMTS in Web Mercator: OSM, OpenTopoMap, CyclOSM, trail overlays, satellite images, traffic, any server |
 | Terrain | Real ground heights from elevation tiles; every layer follows the ground |
 | Hillshade, contours | Shaded relief and contour lines with their heights, traced from elevation tiles |
 | 3D Tiles | OGC 3D Tiles 1.0 and 1.1, Cesium ion assets, Google's Photorealistic 3D Tiles, point clouds; a later tileset replaces the earlier ones where it stands |
@@ -156,6 +156,7 @@ Where things are, by task:
 | Great circles, progress along own lines | `lib/src/data/geodesy.dart`, `data/data_tiles.dart` |
 | Vector tile lifecycle on the GPU | `lib/src/render/vector_tile_renderer.dart` |
 | Raster and hillshade tiles | `lib/src/render/raster_tile_renderer.dart`, `image_tile_layer.dart` |
+| WMS and WMTS requests, error reports of servers | `lib/src/tiles/ogc_services.dart`, `RasterTileSource.wms` / `.wmts` in `tile_source.dart` |
 | Styles in Dart | `lib/src/style/style_layer.dart`, `map_styles.dart`, `map_theme.dart` |
 | MapLibre style JSON | `lib/src/style/style_json.dart` |
 | Labels | `lib/src/labels/` |
@@ -555,6 +556,8 @@ const GpuMap(layers: [RasterTileLayer(source: RasterSources.openTopoMap)])
 | `RasterSources.waymarkedTrails(TrailKind.hiking)` | Signposted routes, transparent: `hiking`, `cycling`, `mtb`, `riding`, `skating`, `slopes`. |
 | `RasterSources.thunderforest(apiKey: ...)` | OpenCycleMap, Outdoors, Transport and more. Needs a key. |
 | `RasterTileSource.xyz('https://.../{z}/{x}/{y}.png')` | Any XYZ or TMS server; also `RasterTileSource.tileJson`. |
+| `RasterTileSource.wms('https://.../wms', layers: [...])` | A WMS server, one GetMap image per tile in EPSG:3857. |
+| `RasterTileSource.wmts('https://.../wmts', layer: '...')` | A WMTS layer on the Web Mercator tile matrix set. |
 
 Layers draw in list order, bottom first. An overlay goes after the map it
 belongs on, and vector buildings can stand on an image map:
@@ -583,6 +586,94 @@ RasterSources.osm.copyWith(headers: {'User-Agent': 'com.example.myapp'})
 URL templates understand `{z}`, `{x}`, `{y}`, `{-y}` (TMS rows), `{s}`
 (`subdomains`) and `{r}` (`@2x` on dense screens). `tileSize` is 256 for
 classic tiles and 512 for tiles cut on the vector grid.
+
+`{bbox-epsg-3857}` is the bounding box of the tile in Web Mercator meters,
+`minx,miny,maxx,maxy`, as MapLibre has it for WMS servers. It works in
+every template, also in the raster sources of a style document.
+
+**WMS.** `RasterTileSource.wms` asks a WMS server for one GetMap image per
+map tile, in EPSG:3857, with the bounding box of the tile:
+
+```dart
+const RasterTileSource.wms(
+  'https://ows.terrestris.de/osm/service',
+  layers: ['OSM-WMS'],
+  maxZoom: 14, // Free up to a scale of about 1:25 000.
+  attribution:
+      '© OpenStreetMap contributors, © Natural Earth Data, '
+      '© GEBCO Bathymetric Compilation Group 2019, © terrestris',
+)
+```
+
+| Parameter | Default | |
+| --- | --- | --- |
+| `layers` | | The layers, drawn in this order. |
+| `styles` | `[]` | One style per layer; empty for the default styles. |
+| `format` | `image/png` | `image/jpeg` for photos. |
+| `transparent` | true | Transparent where there is no data, to lie on another map. |
+| `version` | `1.3.0` | `1.1.1` names the projection with `SRS` instead of `CRS`. EPSG:3857 has its axes east, north in both, so the box is the same. |
+| `parameters` | `{}` | More query parameters (`TIME`, `DPI`, a vendor parameter). One with the name of a parameter the source sets (in any case) replaces it, which is also the way out for a server that knows Web Mercator only as `EPSG:900913`. |
+| `tileSize` | 256 | The side of a tile in logical pixels, and `WIDTH` and `HEIGHT` of the images. |
+| `minZoom`, `maxZoom` | 0, 19 | A WMS draws any scale; raise `maxZoom` for sharp images closer in. |
+
+The query of the address is kept (a `map` parameter, a key), except for
+the parameters the source sets itself, so the address of a GetCapabilities
+or GetMap request can be pasted as it is.
+
+**WMTS.** `RasterTileSource.wmts` takes tiles of a WMTS layer whose tile
+matrix set is Web Mercator: `GoogleMapsCompatible` or another name for the
+same grid (`EPSG:3857`, `WebMercatorQuad`, `PM`), in which tile matrix `z`
+has `2^z` × `2^z` tiles, row 0 in the north. An address with
+`{TileMatrix}`, `{TileRow}` or `{TileCol}` is a RESTful template (the
+`ResourceURL` of the capabilities, placeholders in any case); `{Style}`,
+`{TileMatrixSet}` and `{Layer}` in it are filled in too. Any other address
+gets GetTile requests in key-value pairs (KVP).
+
+```dart
+// RESTful: EOxCloudless, Sentinel-2 images of 2016 (see 4.19).
+const RasterTileSource.wmts(
+  'https://tiles.maps.eox.at/wmts/1.0.0/{Layer}/{Style}/{TileMatrixSet}/'
+  '{TileMatrix}/{TileRow}/{TileCol}.jpg',
+  layer: 's2cloudless_3857',
+  tileMatrixSet: 'g',
+  maxZoom: 18,
+)
+
+// KVP, with tile matrices named after their set.
+const RasterTileSource.wmts(
+  'https://tiles.example.com/wmts',
+  layer: 'roads',
+  tileMatrixSet: 'EPSG:3857',
+  tileMatrix: 'EPSG:3857:{z}',
+  format: 'image/jpeg',
+)
+```
+
+| Parameter | Default | |
+| --- | --- | --- |
+| `layer` | | The identifier of the layer. |
+| `style` | `default` | The identifier of the style. |
+| `tileMatrixSet` | `GoogleMapsCompatible` | The identifier of the tile matrix set. |
+| `tileMatrix` | `{z}` | The identifier of the tile matrix of a zoom level, `{z}` for the zoom: `EPSG:3857:{z}` where the server puts the set before it. |
+| `format` | `image/png` | The image format of KVP requests; a RESTful template has it in its address. |
+| `parameters` | `{}` | More query parameters, a dimension such as `TIME` for example. |
+| `tileSize` | 256 | 512 for a set of 512 pixel tiles. |
+| `minZoom`, `maxZoom` | 0, 19 | The tile matrices the server has. |
+
+A tile outside the area of the layer, which a WMTS server answers with the
+exception `TileOutOfRange`, is a tile with nothing in it.
+
+The package reads no GetCapabilities document: the layer, the set and the
+template are copied from it. Other projections than Web Mercator cannot be
+shown (see 8).
+
+**Errors of servers.** WMS servers report errors in an XML document, often
+with the status 200. A tile request that gets a text instead of a tile
+fails with the code of the report, which the map prints once per tile:
+`flutter_gpu_map: TileFetchException: the server reports LayerNotDefined
+(https://example.com/wms)`. Only the code is shown; the text of a report
+may repeat the request with its key. The address in such messages is
+always shown without its query.
 
 Text in image tiles is part of the picture: it turns with the map and is
 sharp only at whole zoom levels.
@@ -1356,6 +1447,152 @@ A custom layer takes part through `MapLayer.handlesTaps` /
 `MapLayer.handlesHover`, `handleHover` and `hoverCursor`, and in
 `renderedFeatures` through `MapLayerRenderer.featuresIn`.
 
+### 4.19 Satellite images and traffic
+
+There are no ready-made sources for satellite images and traffic: their
+providers need keys or have terms an app has to agree to. They are added as
+a `RasterTileLayer` with one of the sources of 4.6. The credit line of the
+map is plain text; a link or a logo that a provider asks for is the app's
+to show. Keys in the `key`, `apiKey` or `token` query parameter are not
+written to the cache (`MapCache.defaultKey`), and no error message shows a
+query. A key can also go in `headers`.
+
+**EOxCloudless (Sentinel-2) by EOX**, without a key, as WMTS:
+
+```dart
+const RasterTileLayer(
+  source: RasterTileSource.wmts(
+    'https://tiles.maps.eox.at/wmts/1.0.0/{Layer}/{Style}/{TileMatrixSet}/'
+    '{TileMatrix}/{TileRow}/{TileCol}.jpg',
+    layer: 's2cloudless_3857',
+    tileMatrixSet: 'g',
+    maxZoom: 18,
+    attribution:
+        'EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH '
+        '(Contains modified Copernicus Sentinel data 2016 & 2017)',
+  ),
+)
+```
+
+* `s2cloudless_3857` is the mosaic of 2016, under CC BY 4.0. EOX's FAQ:
+  "Commercial apps may access the free 2016 endpoint under CC BY 4.0,
+  provided traffic is reasonable."
+* The mosaics of 2018 to 2025 (`s2cloudless-2018_3857` to
+  `s2cloudless-2025_3857`) are under CC BY-NC-SA 4.0: "Using the public
+  WMS/WMTS endpoints for commercial production apps is strictly
+  prohibited." Their credit line names the year: `(Contains modified
+  Copernicus Sentinel data 2025)`.
+* A fair use policy applies, without published limits. The tiles are JPEG,
+  256 pixels, in the sets `g` and `GoogleMapsCompatible`; the server
+  answers up to zoom 18.
+* Sources: <https://cloudless.eox.at/license-non-commercial>,
+  <https://cloudless.eox.at/documentation/faq>, the capabilities at
+  <https://tiles.maps.eox.at/wmts/1.0.0/WMTSCapabilities.xml>.
+
+**Esri World Imagery**, an XYZ service whose rows come before the columns:
+
+```dart
+const RasterTileSource.xyz(
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+  maxZoom: 19,
+  attribution:
+      'Powered by Esri | Source: Esri, Vantor, Earthstar Geographics, '
+      'and the GIS User Community',
+)
+```
+
+* It answers without a token (levels 0 to 23, 256 pixel JPEG), but it is
+  licensed under the Esri Master License Agreement. The summary of the
+  terms: "Use with Esri software and comply with its terms of use. If you do
+  not have Esri software, you must purchase an ArcGIS Online subscription."
+  Esri's keyed static basemap tiles service is for ArcGIS Location
+  Platform: "You need ArcGIS Location Platform to use this service."
+  (<https://developers.arcgis.com/documentation/mapping-and-location-services/mapping/basemaps/introduction-static-basemap-tiles-service/>)
+* The credit: "Powered by Esri" with "Esri" linked to
+  <https://www.esri.com>, and the data attribution of the service (its
+  `copyrightText`, as above).
+* Not for offline use: "This layer is not intended to be used to export
+  tiles for offline", and the terms forbid harvesting tiles. Leave it out
+  of region downloads.
+* Sources: <https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer>,
+  <https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9>,
+  <https://www.esri.com/content/dam/arcgisonline/docs/tou_summary.pdf>,
+  <https://developers.arcgis.com/documentation/esri-and-data-attribution/>.
+
+**MapTiler Satellite**, with a key, through MapTiler's TileJSON (which
+MapTiler recommends over the tile address):
+
+```dart
+const RasterTileSource.tileJson(
+  'https://api.maptiler.com/tiles/satellite-v2/tiles.json?key=YOUR_KEY',
+)
+```
+
+* Without `attribution` the credit line of the TileJSON document is shown.
+* MapTiler's terms ask for "© MapTiler" linked to
+  <https://www.maptiler.com/copyright/>, and on a free account for the
+  MapTiler logo as well.
+* Sources: <https://docs.maptiler.com/schema-raster/satellite/>,
+  <https://docs.maptiler.com/cloud/api/tiles/>,
+  <https://www.maptiler.com/terms/>.
+
+**Traffic from TomTom**, with a key. TomTom recommends its Orbis APIs for
+new work, and the key in a header rather than in the address:
+
+```dart
+RasterTileLayer(
+  source: RasterTileSource.xyz(
+    'https://api.tomtom.com/maps/orbis/traffic/flow/raster/tile/{z}/{x}/{y}'
+    '?apiVersion=2&style=light&tileSize=256',
+    maxZoom: 22,
+    headers: {'TomTom-Api-Key': tomTomKey},
+    attribution: '©TomTom',
+  ),
+)
+```
+
+* `style` is `light` or `dark`. The older Traffic API v1 has
+  `https://api.tomtom.com/traffic/map/4/tile/flow/{style}/{z}/{x}/{y}.png?key=...`
+  with the styles `absolute`, `relative`, `relative0`, `relative0-dark`,
+  `relative-delay` and `reduced-sensitivity`.
+* The terms ask for the copyright text of TomTom's Copyright API
+  (`©TomTom`). Results may only be cached as their cache headers say, and
+  flow tiles say `no-store`: leave TomTom out of the cache
+  (`shouldCache: (uri) => uri.host != 'api.tomtom.com'`) or set
+  `honorServerExpiry`.
+* Sources: <https://docs.tomtom.com/traffic-api/documentation/tomtom-orbis-maps/v2/traffic-flow/raster-flow-tiles>,
+  <https://docs.tomtom.com/traffic-api/documentation/tomtom-maps/v1/traffic-flow/raster-flow-tiles>,
+  <https://docs.tomtom.com/legal/terms-and-conditions>.
+
+**Traffic from HERE**, with a key, from the Traffic Raster Tile API v3:
+
+```dart
+RasterTileLayer(
+  source: RasterTileSource.xyz(
+    'https://traffic.maps.hereapi.com/v3/flow/mc/{z}/{x}/{y}/png?apiKey=$hereKey',
+    tileSize: 512,
+    maxZoom: 20,
+    attribution: '© 2026 HERE',
+  ),
+)
+```
+
+* The images are 512 pixels unless `size=256` is asked for (then
+  `tileSize: 256`). `style` is `explore.day` (the default), `explore.night`
+  or `explore.satellite.day`.
+* HERE asks for `© <year> HERE, <label>`, the label depending on the zoom
+  and the area: see the copyright page. HERE's platform terms allow its
+  content to be layered with that of others: "correct attribution of the
+  HERE Content and non-HERE content must be provided".
+* Sources: <https://docs.here.com/traffic-api/reference/here-traffic-raster-tile-api-v3-gettile>,
+  <https://docs.here.com/traffic-api/docs/traffic-flow>,
+  <https://docs.here.com/traffic-api/docs/required-copyright-notice>,
+  <https://www.here.com/en-gb/terms/here-platform-terms>.
+
+A raster layer does not load a tile again while it is in view: traffic
+shows the state of the moment its tiles were loaded. Traffic does not
+belong in the cache.
+
 ## 5. How it works
 
 ### 5.1 Coordinates
@@ -1484,6 +1721,30 @@ classes.
 decoded image on a quad (a 16×16 grid, so it can bend with the globe and
 drape on terrain). A hillshade tile is an image computed from an elevation
 tile (`terrain/hillshade.dart`).
+
+**WMS and WMTS sources** are URL templates like any other, made when they
+are asked for. `RasterTileSource.wms` and `.wmts` are const redirecting
+factories to two private subclasses in `tile_source.dart`, whose
+`urlTemplate` getter builds the template with `wmsTemplate` /
+`wmtsTemplate` (`tiles/ogc_services.dart`): a const constructor cannot
+join a list or a map into a string. The template holds every parameter, so
+equality and hashing come from `TileSource`, and the fetcher, the cache and
+region downloads need nothing of their own. A WMS template has the request
+in its query and `BBOX={bbox-epsg-3857}`, which `ResolvedTileSource.urlFor`
+fills with `bboxEpsg3857`: the edges are computed as `(x / 2^z - 0.5) ×
+worldSize`, so neighbors share their numbers exactly and the middle of the
+world is 0, and whole numbers are written without `.0` on every platform.
+A RESTful WMTS template has `{TileMatrix}` → `tileMatrix` (with `{z}`),
+`{TileRow}` → `{y}` and `{TileCol}` → `{x}`; a KVP one the same values in
+its query.
+
+An exception report where a tile should be is found by its first bytes
+(`isMarkup`: after a byte order mark and white space, a `<`) and its code
+by a regular expression over its first 4 KiB (`exceptionCode`): no XML
+parser, and only a code of up to 64 plain characters gets into a message.
+`TileFetcher.fetch` makes it a `TileFetchException`, or no tile for
+`TileOutOfRange`; `MapCache` does not store a report (`isExceptionReport`)
+and prefers an old entry to it; region downloads count it as failed.
 
 `ContourRenderer` downloads elevation tiles, traces the lines
 (`traceContours` in `terrain/contours.dart`), builds a line mesh for
@@ -1900,7 +2161,7 @@ command line at every `&`.
 | `features` | `1`: prints how many features of each style layer are drawn, whenever a view is drawn (`renderedFeatures`) |
 | `ui` | `0`: the map without the buttons, for recordings |
 | `lat`, `lng`, `zoom`, `pitch`, `bearing` | The camera |
-| `base` | `vector`, `cyclingVector`, `osm`, `topo`, `cycle`, `humanitarian` |
+| `base` | `vector`, `cyclingVector`, `osm`, `topo`, `cycle`, `humanitarian`, `wms` (the OpenStreetMap WMS of terrestris, `RasterTileSource.wms`) |
 | `trails` | `hiking`, `cycling`, `mtb`, `riding`, `skating`, `slopes` |
 | `theme` | `dark` |
 | `terrain`, `hillshade`, `contours` | `1` |
@@ -2237,6 +2498,14 @@ shortest complete example, and the store tests in
   they lie on the ground.
 * **Camera bounds** keep the center inside, not the edges of the view; use
   `minZoom` against zooming out of the area.
+* **WMS and WMTS:** only Web Mercator (EPSG:3857, the
+  `GoogleMapsCompatible` grid); custom projections are not supported yet.
+  No GetCapabilities document is read. A WMS image has `tileSize` pixels
+  also on dense screens (no `@2x`), and labels that the server draws are
+  cut or repeated at the edges of the tiles, since every tile is a request
+  of its own. A WMS error report shows only its code. A raster layer does
+  not load a tile again while it is in view, so traffic overlays show the
+  state of when their tiles were loaded.
 * **Cache:** files on every platform but the web, where the built-in cache
   is in memory and gone with the page. A region download reads the layers
   the package knows; for custom layers pass their URLs.

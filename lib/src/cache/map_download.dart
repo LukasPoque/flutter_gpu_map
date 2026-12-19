@@ -17,6 +17,7 @@ import '../layers/raster_tile_layer.dart';
 import '../layers/tiles3d_layer.dart';
 import '../layers/vector_tile_layer.dart';
 import '../terrain/map_terrain.dart';
+import '../tiles/ogc_services.dart';
 import '../tiles/tile_fetcher.dart';
 import '../tiles/tile_source.dart';
 import '../tiles3d/cesium_ion.dart';
@@ -394,7 +395,8 @@ class _Downloader implements MapDownload {
   static String _shown(Uri? uri) => uri == null ? '' : MapCache.defaultKey(uri);
 
   /// Downloads [uri], twice more when it fails. A file that is not there
-  /// counts as done: there is nothing to have.
+  /// counts as done: there is nothing to have. So does a tile outside the
+  /// area of a WMTS layer.
   Future<Uint8List> _get(
     Uri uri, {
     Map<String, String> headers = const {},
@@ -404,9 +406,21 @@ class _Downloader implements MapDownload {
       try {
         final response = await _client.get(uri, headers: headers);
         final status = response.statusCode;
+        final bytes = response.bodyBytes;
+        // OGC services report errors in a document, WMS servers with the
+        // status 200.
+        final report = isExceptionReport(bytes);
+        final code = report ? exceptionCode(bytes) : null;
+        if (optional && code == 'TileOutOfRange') return Uint8List(0);
+        if (report) {
+          throw http.ClientException(
+            'the server reports ${code ?? 'an error'}',
+            uri,
+          );
+        }
         if (status == 200 || (optional && (status == 204 || status == 404))) {
-          _bytes += response.bodyBytes.length;
-          return response.bodyBytes;
+          _bytes += bytes.length;
+          return bytes;
         }
         throw http.ClientException('HTTP $status', uri);
       } on Exception {

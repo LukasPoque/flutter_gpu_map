@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
+import 'package:flutter_gpu_map/src/tiles/tile_fetcher.dart';
 import 'package:flutter_gpu_map/src/tiles3d/ecef.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -422,6 +423,43 @@ void main() {
       expect(await cache.size(), 0);
     });
 
+    test('an error report of a server is not kept', () async {
+      final server = Server()
+        ..headers = {'content-type': 'application/vnd.ogc.se_xml'}
+        ..body = (uri) =>
+            '\n  <?xml version="1.0"?>\n<ServiceExceptionReport>'
+            '<ServiceException code="LayerNotDefined"/>'
+            '</ServiceExceptionReport>';
+      final cache = MapCache(httpClient: server.client);
+      final wms = Uri.parse(
+        'https://wms.example.com/wms?REQUEST=GetMap&BBOX=0,0,1,1',
+      );
+      expect((await cache.client.get(wms)).body, contains('LayerNotDefined'));
+      await cache.client.get(wms);
+      expect(server.requests, hasLength(2));
+      expect(await cache.size(), 0);
+      // Other documents are kept, whatever their kind.
+      final report = server.body;
+      server.body = (uri) => '<?xml version="1.0"?><Capabilities/>';
+      final capabilities = Uri.parse('https://wms.example.com/capabilities');
+      await cache.client.get(capabilities);
+      await cache.client.get(capabilities);
+      expect(server.requests, hasLength(3));
+
+      // An old image is better than a report.
+      var now = DateTime(2026, 1, 1);
+      final aging = MapCache(
+        httpClient: server.client,
+        maxAge: const Duration(hours: 1),
+        clock: () => now,
+      );
+      server.body = (uri) => 'image';
+      await aging.client.get(wms);
+      now = DateTime(2026, 2, 1);
+      server.body = report;
+      expect((await aging.client.get(wms)).body, 'image');
+    });
+
     test('what servers say about their answers can be kept to', () async {
       final server = Server()
         ..headers = {'cache-control': 'private, max-age=3600'};
@@ -688,6 +726,135 @@ void main() {
       );
       final tiles = region.tileCount(10) + region.tileCount(11);
       expect(paths.where((p) => p.endsWith('.pbf')), hasLength(tiles));
+    });
+
+    test('takes the tiles of WMS and WMTS layers, for use offline', () async {
+      final server = Server()..headers = {'content-type': 'image/png'};
+      final cache = MapCache(httpClient: server.client);
+      const wms = RasterTileSource.wms(
+        'https://wms.example.com/service?key=SECRET',
+        layers: ['streets'],
+      );
+      const wmts = RasterTileSource.wmts(
+        'https://wmts.example.com/service',
+        layer: 'ortho',
+        format: 'image/jpeg',
+      );
+      final result = await cache
+          .download(
+            'berlin',
+            region,
+            layers: const [
+              RasterTileLayer(source: wms),
+              RasterTileLayer(source: wmts),
+            ],
+          )
+          .done;
+      expect(result.failed, 0);
+
+      // 256 pixel tiles, so one level deeper than the region's zooms.
+      final tiles = region.tileCount(11) + region.tileCount(12);
+      final byHost = <String, List<Uri>>{};
+      for (final request in server.requests) {
+        byHost.putIfAbsent(request.url.host, () => []).add(request.url);
+      }
+      expect(byHost['wms.example.com'], hasLength(tiles));
+      expect(byHost['wmts.example.com'], hasLength(tiles));
+      // Every image of the WMS has a box of its own, with the key.
+      final boxes = byHost['wms.example.com']!.map(
+        (url) => url.queryParameters['BBOX'],
+      );
+      expect(boxes.toSet(), hasLength(tiles));
+      expect(
+        byHost['wms.example.com']!.every(
+          (url) => url.queryParameters['key'] == 'SECRET',
+        ),
+        isTrue,
+      );
+      expect(
+        byHost['wmts.example.com']!
+            .map((url) => url.queryParameters['TILEMATRIX'])
+            .toSet(),
+        {'11', '12'},
+      );
+
+      // Offline the map finds every one of them where it asks for them.
+      cache.policy = MapCachePolicy.cacheOnly;
+      final asked = server.requests.length;
+      final fetcher = TileFetcher(client: cache.client);
+      for (final source in const [wms, wmts]) {
+        final resolved = await fetcher.resolve(source);
+        for (final tile in region.tiles(12)) {
+          expect(await fetcher.fetch(resolved, tile), isNotNull);
+        }
+      }
+      expect(server.requests, hasLength(asked));
+      // The key is sent, not stored.
+      final store = cache.store as MemoryCacheStore;
+      final tile = region.tiles(11).first;
+      final address = (await fetcher.resolve(wms)).urlFor(tile);
+      expect(await store.read(MapCache.defaultKey(address)), isNotNull);
+      expect(MapCache.defaultKey(address), isNot(contains('SECRET')));
+    });
+
+    test('an error report of a server fails, a tile outside the tile '
+        'matrix is nothing to have', () async {
+      final server = Server()
+        ..body = (uri) => uri.host == 'wms.example.com'
+            ? '<?xml version="1.0"?><ServiceExceptionReport version="1.3.0">'
+                  '<ServiceException code="ServerBusy">Try later'
+                  '</ServiceException></ServiceExceptionReport>'
+            : 'png';
+      final cache = MapCache(httpClient: server.client);
+      final busy = cache.download(
+        'berlin',
+        const MapRegion(
+          bounds: LatLngBounds(
+            southwest: LatLng(52.5, 13.3),
+            northeast: LatLng(52.51, 13.31),
+          ),
+          minZoom: 10,
+          maxZoom: 10,
+        ),
+        sources: const [
+          RasterTileSource.wms(
+            'https://wms.example.com/wms?key=SECRET',
+            layers: ['a'],
+          ),
+        ],
+      );
+      final failing = await busy.done;
+      // Every tile failed; finding out about the source did not.
+      expect(failing.failed, greaterThan(0));
+      expect(failing.failed, failing.total - 1);
+      expect(busy.errors.first, contains('ServerBusy'));
+      expect(busy.errors.first, isNot(contains('SECRET')));
+      // Nothing of it is kept.
+      expect(await cache.size(), 0);
+
+      var asked = 0;
+      final limited = MapCache(
+        httpClient: MockClient((_) async {
+          asked++;
+          return http.Response(
+            '<ows:ExceptionReport><ows:Exception exceptionCode='
+            '"TileOutOfRange" locator="TILECOL"/></ows:ExceptionReport>',
+            400,
+          );
+        }),
+      );
+      final download = limited.download(
+        'berlin',
+        region,
+        sources: const [
+          RasterTileSource.wmts('https://wmts.example.com/wmts', layer: 'a'),
+        ],
+      );
+      final result = await download.done;
+      expect(result.failed, 0);
+      expect(download.errors, isEmpty);
+      // Asked once each, not again.
+      expect(asked, region.tileCount(11) + region.tileCount(12));
     });
 
     test('takes elevation tiles a level deeper', () async {

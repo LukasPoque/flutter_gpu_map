@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import '../tiles/ogc_services.dart';
 import 'default_directory.dart';
 import 'file_cache_store.dart';
 import 'map_cache_store.dart';
@@ -272,8 +273,10 @@ class MapCache {
       await store.write(key, entry, region: region);
       return (entry, null);
     }
-    // Worth keeping: data, and "there is nothing here".
-    if (!const {200, 204, 404}.contains(response.statusCode)) {
+    // Worth keeping: data, and "there is nothing here". Not an error that
+    // a WMS server reports with the status 200.
+    if (!const {200, 204, 404}.contains(response.statusCode) ||
+        isExceptionReport(response.bodyBytes)) {
       return (null, response);
     }
     final entry = MapCacheEntry(
@@ -336,7 +339,8 @@ class MapCache {
       final (entry, other) = await _download(request, key, known, region);
       if (entry != null) return _answer(request, entry);
       // An error of the server: better an old answer than none.
-      if (known != null && other!.statusCode >= 500) {
+      if (known != null &&
+          (other!.statusCode >= 500 || isExceptionReport(other.bodyBytes))) {
         stats.hits++;
         return _answer(request, known);
       }

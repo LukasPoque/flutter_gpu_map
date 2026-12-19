@@ -590,10 +590,8 @@ class _StyleReader {
       throw FormatException('Source "$id" has neither "url" nor "tiles".');
     }
     var template = _resolve('${tiles.first}');
-    for (final unknown in const ['{quadkey}', '{bbox-epsg-3857}']) {
-      if (template.contains(unknown)) {
-        throw _Unsupported('its tile addresses use $unknown');
-      }
+    if (template.contains('{quadkey}')) {
+      throw _Unsupported('its tile addresses use {quadkey}');
     }
     // Rows counted from the south.
     if (source['scheme'] == 'tms') {

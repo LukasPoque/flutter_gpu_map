@@ -92,6 +92,27 @@
 * In the tiles of a `MapData`, every piece of a line is a feature of its
   own, with the properties `$start` and `$end` (how far along the line the
   piece runs) and, for colors per point, `$colors`.
+* WMS: `RasterTileSource.wms` shows the layers of a WMS server, one GetMap
+  image per map tile in EPSG:3857 (Web Mercator), with WMS 1.3.0 or 1.1.1.
+* WMTS: `RasterTileSource.wmts` shows a WMTS layer whose tile matrix set is
+  Web Mercator (`GoogleMapsCompatible`), from a RESTful template or with
+  GetTile requests in key-value pairs. `tileMatrix` takes identifiers such
+  as `EPSG:3857:{z}`. A tile outside the area of the layer
+  (`TileOutOfRange`) counts as empty.
+* Tile addresses understand `{bbox-epsg-3857}`, the bounding box of the
+  tile, as MapLibre does. Style documents with such raster sources are no
+  longer left out.
+* A tile request that gets a text instead of a tile, such as the exception
+  report of a WMS server, fails with the code of the report
+  (`LayerNotDefined`, for example). The cache does not keep such reports,
+  and a region download counts them as failed.
+* Region downloads (`cache.download`) take WMS and WMTS layers.
+* The documentation shows how to add satellite images (EOxCloudless,
+  Esri World Imagery, MapTiler) and traffic (TomTom, HERE), with the terms
+  of each.
+* Errors of tile requests no longer show the query of the address, where
+  keys are: before, a failed request of a source with a key in its address
+  (`RasterSources.thunderforest`, for example) printed the key in the log.
 
 ## 0.1.1
 

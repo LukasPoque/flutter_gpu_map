@@ -46,7 +46,8 @@ enum BaseMap {
   osm('OpenStreetMap', RasterSources.osm),
   topo('OpenTopoMap', RasterSources.openTopoMap),
   cycle('CyclOSM', RasterSources.cyclOsm),
-  humanitarian('Humanitarian', RasterSources.osmHumanitarian);
+  humanitarian('Humanitarian', RasterSources.osmHumanitarian),
+  wms('OpenStreetMap WMS (terrestris)', _terrestrisWms);
 
   const BaseMap(this.label, this.source);
 
@@ -55,6 +56,20 @@ enum BaseMap {
   /// The image tiles of this map, or null for the vector map.
   final RasterTileSource? source;
 }
+
+/// The free OpenStreetMap WMS of terrestris, without a key: one GetMap image
+/// per tile, in EPSG:3857 (https://terrestris.de/en/products/free-osm-wms/).
+/// Free up to a scale of about 1:25 000, which zoom 14 is still within;
+/// closer in, the images of zoom 14 are enlarged.
+const _terrestrisWms = RasterTileSource.wms(
+  'https://ows.terrestris.de/osm/service',
+  layers: ['OSM-WMS'],
+  transparent: false,
+  maxZoom: 14,
+  attribution:
+      '© OpenStreetMap contributors, © Natural Earth Data, '
+      '© GEBCO Bathymetric Compilation Group 2019, © terrestris',
+);
 
 const _brandenburgGate = LatLng(52.5163, 13.3777);
 

@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 import '../geo/tile_id.dart';
 import 'gunzip.dart';
+import 'ogc_services.dart';
 import 'tile_source.dart';
 
 /// A [TileSource] with its TileJSON document (if any) read: everything
@@ -56,6 +57,9 @@ class ResolvedTileSource {
     if (subdomains.isNotEmpty) {
       url = url.replaceAll('{s}', subdomains[spread % subdomains.length]);
     }
+    if (url.contains(bboxPlaceholder)) {
+      url = url.replaceAll(bboxPlaceholder, bboxEpsg3857(tile));
+    }
     return Uri.parse(url);
   }
 }
@@ -65,14 +69,25 @@ class TileFetchException implements Exception {
   /// Creates an exception for [uri].
   TileFetchException(this.uri, this.message);
 
-  /// The request that failed.
+  /// The request that failed, keys in its query included: print the
+  /// exception rather than this.
   final Uri uri;
 
   /// What went wrong.
   final String message;
 
+  /// The text of the exception names [uri] without its query and user
+  /// information, where keys and tokens are.
   @override
-  String toString() => 'TileFetchException: $message ($uri)';
+  String toString() {
+    final shown = Uri(
+      scheme: uri.scheme,
+      host: uri.host,
+      port: uri.hasPort ? uri.port : null,
+      path: uri.path,
+    );
+    return 'TileFetchException: $message ($shown)';
+  }
 }
 
 /// Downloads TileJSON documents and tiles.
@@ -126,7 +141,7 @@ class TileFetcher {
       );
     }
     final uri = Uri.parse(source.tileJsonUrl!);
-    final response = await _client.get(uri, headers: headers);
+    final response = await _get(uri, headers);
     if (response.statusCode != 200) {
       throw TileFetchException(uri, 'HTTP ${response.statusCode}');
     }
@@ -156,8 +171,8 @@ class TileFetcher {
   }
 
   /// Downloads [tile]. Returns null when the server has no data there (an
-  /// empty ocean tile, for example). See [ResolvedTileSource.urlFor] for
-  /// [highDpi].
+  /// empty ocean tile, a tile outside the area of a WMTS layer). See
+  /// [ResolvedTileSource.urlFor] for [highDpi].
   Future<Uint8List?> fetch(
     ResolvedTileSource source,
     TileId tile, {
@@ -166,11 +181,24 @@ class TileFetcher {
     final provider = source.provider;
     if (provider != null) return provider(tile);
     final uri = source.urlFor(tile, highDpi: highDpi);
-    final response = await _client.get(uri, headers: source.headers);
+    final response = await _get(uri, source.headers);
+    final bytes = response.bodyBytes;
+    // A text where a tile should be: what OGC services (WMS, WMTS) send to
+    // report an error, WMS servers with the status 200.
+    final text = isMarkup(bytes);
+    final code = text ? exceptionCode(bytes) : null;
+    if (code == 'TileOutOfRange') return null;
     switch (response.statusCode) {
       case 200:
-        final bytes = response.bodyBytes;
         if (bytes.isEmpty) return null;
+        if (text) {
+          throw TileFetchException(
+            uri,
+            code == null
+                ? 'a text instead of a tile'
+                : 'the server reports $code',
+          );
+        }
         // Some servers store tiles gzipped without declaring it.
         if (bytes.length > 2 && bytes[0] == 0x1f && bytes[1] == 0x8b) {
           return gunzip(bytes);
@@ -179,7 +207,20 @@ class TileFetcher {
       case 204 || 404:
         return null;
       default:
-        throw TileFetchException(uri, 'HTTP ${response.statusCode}');
+        throw TileFetchException(
+          uri,
+          'HTTP ${response.statusCode}${code == null ? '' : ' ($code)'}',
+        );
+    }
+  }
+
+  /// Asks for [uri]. A failed connection is a [TileFetchException], whose
+  /// text does not show the keys in the address.
+  Future<http.Response> _get(Uri uri, Map<String, String> headers) async {
+    try {
+      return await _client.get(uri, headers: headers);
+    } on http.ClientException catch (error) {
+      throw TileFetchException(uri, error.message);
     }
   }
 

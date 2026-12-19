@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../geo/tile_id.dart';
+import 'ogc_services.dart';
 
 /// Makes the bytes of a tile without a server: see
 /// [VectorTileSource.memory]. Returns null for a tile with nothing in it.
@@ -19,6 +20,8 @@ typedef TileProvider = Future<Uint8List?> Function(TileId tile);
 /// * `{-y}`: the row counted from the south, for TMS servers.
 /// * `{s}`: one of [subdomains], to spread requests over several hosts.
 /// * `{r}`: `@2x` on high-density screens, nothing otherwise.
+/// * `{bbox-epsg-3857}`: the bounding box of the tile in Web Mercator
+///   meters, `minx,miny,maxx,maxy`, for WMS servers.
 @immutable
 abstract class TileSource {
   /// Const constructor for subclasses.
@@ -150,6 +153,117 @@ class RasterTileSource extends TileSource {
     super.subdomains,
   }) : super(tileJsonUrl: null, urlTemplate: urlTemplate);
 
+  /// Images from a [WMS](https://www.ogc.org/standards/wms/) server: one
+  /// GetMap request per map tile, in EPSG:3857 (Web Mercator), with the
+  /// bounding box of the tile.
+  ///
+  /// ```dart
+  /// const RasterTileSource.wms(
+  ///   'https://maps.example.com/wms',
+  ///   layers: ['roads', 'rivers'],
+  ///   attribution: '© Example',
+  /// )
+  /// ```
+  ///
+  /// [url] is the address of the service, as its capabilities name it. Its
+  /// own query is kept (a key, a `map` parameter), except for parameters
+  /// the source sets itself. The server has to offer the [layers] in
+  /// EPSG:3857; servers that know only other projections cannot be used.
+  ///
+  /// * [styles]: one style per layer; empty (the default) for the default
+  ///   styles.
+  /// * [format]: the image format, `image/png` by default; `image/jpeg`
+  ///   for photos.
+  /// * [transparent]: whether the image is transparent where there is no
+  ///   data (default true), to lie on top of another map.
+  /// * [version]: `1.3.0` (the default) or `1.1.1`, which names the
+  ///   projection with `SRS` instead of `CRS`.
+  /// * [parameters]: more query parameters, such as `TIME` or `DPI`. A
+  ///   parameter of the same name replaces the one the source sets.
+  /// * [tileSize]: the side of a tile in logical pixels and of each image
+  ///   in pixels, 256 by default.
+  /// * [minZoom], [maxZoom]: the zoom levels to ask the server for, 0 to 19
+  ///   by default. A WMS draws any scale: raise [maxZoom] for sharp images
+  ///   closer in.
+  /// * [subdomains]: the values of a `{s}` placeholder in [url].
+  const factory RasterTileSource.wms(
+    String url, {
+    required List<String> layers,
+    List<String> styles,
+    String format,
+    bool transparent,
+    String version,
+    Map<String, String> parameters,
+    int minZoom,
+    int maxZoom,
+    int tileSize,
+    String? attribution,
+    Map<String, String> headers,
+    List<String> subdomains,
+  }) = _WmsTileSource;
+
+  /// Tiles from a [WMTS](https://www.ogc.org/standards/wmts/) server whose
+  /// tile matrix set is Web Mercator: `GoogleMapsCompatible`, or another
+  /// name for the same grid (`EPSG:3857`, `WebMercatorQuad`), where tile
+  /// matrix `z` has `2^z` by `2^z` tiles. Other projections cannot be used.
+  ///
+  /// A [url] with `{TileMatrix}`, `{TileRow}` and `{TileCol}` is a RESTful
+  /// template, as the `ResourceURL` of the capabilities gives it; `{Style}`,
+  /// `{TileMatrixSet}` and `{Layer}` in it are filled in too:
+  ///
+  /// ```dart
+  /// const RasterTileSource.wmts(
+  ///   'https://tiles.example.com/wmts/{Layer}/{Style}/{TileMatrixSet}/'
+  ///   '{TileMatrix}/{TileRow}/{TileCol}.png',
+  ///   layer: 'roads',
+  /// )
+  /// ```
+  ///
+  /// Any other [url] is the address of the service, and the source sends
+  /// GetTile requests in key-value pairs (KVP) to it:
+  ///
+  /// ```dart
+  /// const RasterTileSource.wmts(
+  ///   'https://tiles.example.com/wmts',
+  ///   layer: 'roads',
+  ///   tileMatrixSet: 'EPSG:3857',
+  ///   tileMatrix: 'EPSG:3857:{z}',
+  /// )
+  /// ```
+  ///
+  /// * [layer]: the identifier of the layer.
+  /// * [style]: the identifier of the style, `default` by default.
+  /// * [tileMatrixSet]: the identifier of the tile matrix set,
+  ///   `GoogleMapsCompatible` by default.
+  /// * [tileMatrix]: the identifier of the tile matrix of a zoom level, with
+  ///   `{z}` for the zoom: `{z}` by default, `EPSG:3857:{z}` for servers
+  ///   that put the name of the set before it.
+  /// * [format]: the image format of KVP requests, `image/png` by default.
+  /// * [parameters]: more query parameters, such as a dimension (`TIME`).
+  /// * [tileSize]: the side of a tile, 256 by default; 512 for tile matrix
+  ///   sets of 512 pixel tiles.
+  /// * [minZoom], [maxZoom]: the tile matrices the server has, 0 to 19 by
+  ///   default.
+  /// * [subdomains]: the values of a `{s}` placeholder in [url].
+  ///
+  /// A tile outside the area of the layer (`TileOutOfRange`) counts as a
+  /// tile with nothing in it.
+  const factory RasterTileSource.wmts(
+    String url, {
+    required String layer,
+    String style,
+    String tileMatrixSet,
+    String tileMatrix,
+    String format,
+    Map<String, String> parameters,
+    int minZoom,
+    int maxZoom,
+    int tileSize,
+    String? attribution,
+    Map<String, String> headers,
+    List<String> subdomains,
+  }) = _WmtsTileSource;
+
   const RasterTileSource._({
     required super.tileJsonUrl,
     required super.urlTemplate,
@@ -191,4 +305,84 @@ class RasterTileSource extends TileSource {
 
   @override
   int get hashCode => Object.hash(super.hashCode, tileSize);
+}
+
+// The URL templates of these two hold everything that tells two sources
+// apart, so equality and hashing come from `TileSource`. The templates are
+// made when asked for: a const constructor cannot build strings from lists
+// and maps.
+
+class _WmsTileSource extends RasterTileSource {
+  const _WmsTileSource(
+    this.url, {
+    required this.layers,
+    this.styles = const [],
+    this.format = 'image/png',
+    this.transparent = true,
+    this.version = '1.3.0',
+    this.parameters = const {},
+    super.minZoom = 0,
+    super.maxZoom = 19,
+    super.tileSize = 256,
+    super.attribution,
+    super.headers,
+    super.subdomains,
+  }) : super._(tileJsonUrl: null, urlTemplate: null);
+
+  final String url;
+  final List<String> layers;
+  final List<String> styles;
+  final String format;
+  final bool transparent;
+  final String version;
+  final Map<String, String> parameters;
+
+  @override
+  String get urlTemplate => wmsTemplate(
+    url,
+    layers: layers,
+    styles: styles,
+    format: format,
+    transparent: transparent,
+    version: version,
+    tileSize: tileSize,
+    parameters: parameters,
+  );
+}
+
+class _WmtsTileSource extends RasterTileSource {
+  const _WmtsTileSource(
+    this.url, {
+    required this.layer,
+    this.style = 'default',
+    this.tileMatrixSet = 'GoogleMapsCompatible',
+    this.tileMatrix = '{z}',
+    this.format = 'image/png',
+    this.parameters = const {},
+    super.minZoom = 0,
+    super.maxZoom = 19,
+    super.tileSize = 256,
+    super.attribution,
+    super.headers,
+    super.subdomains,
+  }) : super._(tileJsonUrl: null, urlTemplate: null);
+
+  final String url;
+  final String layer;
+  final String style;
+  final String tileMatrixSet;
+  final String tileMatrix;
+  final String format;
+  final Map<String, String> parameters;
+
+  @override
+  String get urlTemplate => wmtsTemplate(
+    url,
+    layer: layer,
+    style: style,
+    tileMatrixSet: tileMatrixSet,
+    tileMatrix: tileMatrix,
+    format: format,
+    parameters: parameters,
+  );
 }

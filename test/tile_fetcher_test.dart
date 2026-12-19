@@ -86,6 +86,35 @@ void main() {
     );
   });
 
+  test('errors do not show the key of the address', () async {
+    final fetcher = TileFetcher(
+      client: MockClient((_) async => http.Response('', 403)),
+    );
+    final source = await fetcher.resolve(
+      RasterSources.thunderforest(apiKey: 'SECRET'),
+    );
+    final error = await fetcher
+        .fetch(source, const TileId(3, 4, 2))
+        .then<Object?>((_) => null, onError: (Object e) => e);
+    expect(error, isA<TileFetchException>());
+    expect('$error', contains('HTTP 403'));
+    expect('$error', contains('tile.thunderforest.com/cycle/3/4/2.png'));
+    expect('$error', isNot(contains('SECRET')));
+
+    // The same when there is no connection.
+    final offline = TileFetcher(
+      client: MockClient(
+        (request) async =>
+            throw http.ClientException('no connection', request.url),
+      ),
+    );
+    final failed = await offline
+        .fetch(source, const TileId(3, 4, 2))
+        .then<Object?>((_) => null, onError: (Object e) => e);
+    expect('$failed', contains('no connection'));
+    expect('$failed', isNot(contains('SECRET')));
+  });
+
   test('ready-made styles are memoized', () {
     expect(identical(MapStyles.openFreeMap(), MapStyles.openFreeMap()), isTrue);
     expect(

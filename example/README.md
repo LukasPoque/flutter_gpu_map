@@ -9,7 +9,8 @@ the sample tilesets). Zoomed out, the map is a globe; `flat=1` keeps it
 flat.
 
 The layers button switches the ground between the vector map and image maps
-(OpenStreetMap, OpenTopoMap, CyclOSM, Humanitarian) and adds a hiking or
+(OpenStreetMap, OpenTopoMap, CyclOSM, Humanitarian, OpenStreetMap from a
+WMS) and adds a hiking or
 cycling route overlay. The mountain button turns terrain on, the sun button
 hillshade, the waves button contour lines. In the 3D Tiles mode a menu
 offers the free sample tilesets of the 3D Tiles repository: levels of detail,
@@ -80,6 +81,7 @@ More start parameters:
 | `features=1` | Prints how many features of each style layer are drawn, whenever a view is drawn (`renderedFeatures`). |
 | `ui=0` | Shows the map without the buttons, for recordings. |
 | `haze=10,25` | Where the map fades into the sky and where it ends, in camera distances (5 and 9 without it). |
+| `base=wms` | The ground from a WMS server: the free OpenStreetMap WMS of [terrestris](https://terrestris.de/en/products/free-osm-wms/), one GetMap image per tile in EPSG:3857 (`RasterTileSource.wms`). It is free up to a scale of about 1:25 000, so the app asks for zoom 14 at most and enlarges it closer in. |
 
 A tap shows what was hit: on the vector map the style layer and the name
 of the road, building or place; on the app's own data the line, area or

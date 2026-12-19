@@ -66,6 +66,8 @@ This code shows a full interactive map. The map data comes from
 - Labels can use the fonts of your application.
 - A raster layer shows image tiles from OpenStreetMap, OpenTopoMap, CyclOSM,
   or your server.
+- A raster layer also shows maps from WMS and WMTS servers in Web Mercator
+  (EPSG:3857), satellite images, and traffic.
 
 ### Terrain
 
@@ -222,6 +224,160 @@ Use a font of your application for the labels:
 ```dart
 VectorTileLayer(style: MapStyles.openFreeMap(fontFamily: 'Inter'))
 ```
+
+### WMS and WMTS
+
+A raster layer can show the layers of a WMS server. The layer requests one
+image for each tile, in EPSG:3857 (Web Mercator).
+
+```dart
+const RasterTileLayer(
+  source: RasterTileSource.wms(
+    'https://ows.terrestris.de/osm/service',
+    layers: ['OSM-WMS'],
+    maxZoom: 14, // Free up to a scale of approximately 1:25,000.
+    attribution:
+        '© OpenStreetMap contributors, © Natural Earth Data, '
+        '© GEBCO Bathymetric Compilation Group 2019, © terrestris',
+  ),
+)
+```
+
+A raster layer can also show a WMTS layer. The tile matrix set of the layer
+must be Web Mercator (`GoogleMapsCompatible`). Give the RESTful template of
+the layer:
+
+```dart
+const RasterTileSource.wmts(
+  'https://tiles.example.com/wmts/{Layer}/{Style}/{TileMatrixSet}/'
+  '{TileMatrix}/{TileRow}/{TileCol}.png',
+  layer: 'roads',
+)
+```
+
+Or give the address of the service. Then the layer sends GetTile requests
+with key-value pairs (KVP):
+
+```dart
+const RasterTileSource.wmts(
+  'https://tiles.example.com/wmts',
+  layer: 'roads',
+  tileMatrixSet: 'EPSG:3857',
+  tileMatrix: 'EPSG:3857:{z}', // For servers that add a prefix.
+)
+```
+
+The package does not read GetCapabilities documents. Copy the layer, the
+tile matrix set, and the template from the capabilities. Other projections
+are not supported.
+
+### Satellite images and traffic
+
+The package has no ready-made sources for satellite images and traffic. Add
+them as a raster layer. Obey the terms of each provider. The attribution
+line of the map shows only text: if a provider requires a link or a logo,
+add it in your application.
+
+EOxCloudless by EOX (Sentinel-2 satellite images, no key):
+
+```dart
+const RasterTileLayer(
+  source: RasterTileSource.wmts(
+    'https://tiles.maps.eox.at/wmts/1.0.0/{Layer}/{Style}/{TileMatrixSet}/'
+    '{TileMatrix}/{TileRow}/{TileCol}.jpg',
+    layer: 's2cloudless_3857',
+    tileMatrixSet: 'g',
+    maxZoom: 18,
+    attribution:
+        'EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH '
+        '(Contains modified Copernicus Sentinel data 2016 & 2017)',
+  ),
+)
+```
+
+- The 2016 layer (`s2cloudless_3857`) has the CC BY 4.0 license. EOX
+  permits commercial applications if the traffic is reasonable.
+- The layers of 2018 to 2025 (`s2cloudless-2018_3857` and later) have the
+  CC BY-NC-SA 4.0 license. Do not use them in commercial applications.
+- A fair use policy applies. Refer to the
+  [license](https://cloudless.eox.at/license-non-commercial) and the
+  [FAQ](https://cloudless.eox.at/documentation/faq).
+
+Esri World Imagery:
+
+```dart
+const RasterTileSource.xyz(
+  // The row comes before the column.
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+  maxZoom: 19,
+  attribution:
+      'Powered by Esri | Source: Esri, Vantor, Earthstar Geographics, '
+      'and the GIS User Community',
+)
+```
+
+- Esri permits this service with Esri software or with an ArcGIS
+  subscription. Read the
+  [terms of use](https://www.esri.com/content/dam/arcgisonline/docs/tou_summary.pdf)
+  before you use it.
+- Show "Powered by Esri" and the data attribution of the service. Link
+  "Esri" to <https://www.esri.com>.
+- Do not download the tiles for offline use.
+
+MapTiler Satellite (API key necessary):
+
+```dart
+const RasterTileSource.tileJson(
+  'https://api.maptiler.com/tiles/satellite-v2/tiles.json?key=YOUR_KEY',
+)
+```
+
+- Without `attribution`, the layer shows the attribution of the TileJSON
+  document.
+- MapTiler requires "© MapTiler" with a link to
+  <https://www.maptiler.com/copyright/>. A free account must also show the
+  MapTiler logo.
+
+Traffic flow from TomTom (API key necessary):
+
+```dart
+RasterTileSource.xyz(
+  'https://api.tomtom.com/maps/orbis/traffic/flow/raster/tile/{z}/{x}/{y}'
+  '?apiVersion=2&style=light&tileSize=256',
+  maxZoom: 22,
+  headers: {'TomTom-Api-Key': tomTomKey},
+  attribution: '©TomTom',
+)
+```
+
+- Get the copyright text from the TomTom Copyright API.
+- The terms of TomTom permit a cache only as the cache headers of its
+  answers specify. Remove the service from the cache with
+  `shouldCache: (uri) => uri.host != 'api.tomtom.com'`.
+
+Traffic flow from HERE (API key necessary):
+
+```dart
+RasterTileSource.xyz(
+  'https://traffic.maps.hereapi.com/v3/flow/mc/{z}/{x}/{y}/png?apiKey=$hereKey',
+  tileSize: 512,
+  maxZoom: 20,
+  attribution: '© 2026 HERE',
+)
+```
+
+- HERE requires "© <current year> HERE" and a label for the area and the
+  zoom level. Refer to the
+  [copyright notice](https://docs.here.com/traffic-api/docs/required-copyright-notice).
+- HERE permits its traffic over maps of other providers, with the correct
+  attribution of each.
+
+The layer does not load a tile again while the tile is visible. Thus the
+traffic is the traffic at the time when the tile loaded. Traffic changes
+frequently. Do not keep it in the cache.
+
+The error messages of tile requests do not show the query of the address.
+The cache does not keep the `key`, `apiKey`, and `token` parameters.
 
 ### Sky
 
