@@ -49,7 +49,7 @@ export 'src/style/map_theme.dart';
 export 'src/style/sprite_sheet.dart'
     show SpriteImage, SpritePainter, SpriteSheet;
 export 'src/style/style_json.dart';
-export 'src/style/style_layer.dart';
+export 'src/style/style_layer.dart' hide sameLayersButTrims;
 export 'src/style/zoom_value.dart';
 export 'src/terrain/map_terrain.dart';
 export 'src/tiles/raster_sources.dart';

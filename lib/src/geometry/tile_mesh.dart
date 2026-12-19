@@ -22,26 +22,36 @@ class FlatMeshData {
   /// `x, y, z` per vertex; `y` is 0 on a flat map.
   final Float32List positions;
 
-  /// `dx, dz` per vertex, only on terrain: the height the ground gains per
-  /// scene unit east and north on the side a stroke vertex is pushed out to,
-  /// so that the stroke's edges stay on the ground.
+  /// `dx, dz` per vertex, only on terrain and where a line has an offset:
+  /// the height the ground gains per scene unit east and north on the side
+  /// a stroke vertex is pushed out to, so that the stroke's edges stay on
+  /// the ground. On a line with an offset instead the direction a positive
+  /// offset moves the vertex in (see `offsetLine`).
   final Float32List? slopes;
 
   /// `ex, side, ez` per vertex. `(ex, ez)` is the direction a line vertex is
   /// pushed out from the center line, scaled so that multiplying by half the
   /// line width lands on the stroke edge. `side` is -1 or 1 on a stroke's two
-  /// edges, and 0 for fill vertices.
+  /// edges, and 0 for fill vertices; on a patterned line it is 4 more. A
+  /// patterned fill has `side` 2 and the size of one repeat in `ex, ez`.
   final Float32List extrusions;
 
   /// `w0, w1` per vertex: the stroke width in logical pixels at the tile's
   /// style zoom and one zoom level closer. Zero for fills.
   final Float32List widths;
 
-  /// `distance, dash, gap, 0` per vertex: distance along the line in scene
-  /// units, and the dash pattern in multiples of the line width (0 = solid).
+  /// `distance, dash, offset, trim` per vertex: the distance along the line
+  /// in scene units; the dash pattern in multiples of the line width
+  /// (`packDash`, 0 = solid), or the opacity of a patterned line; the
+  /// offset in logical pixels (`packOffsets`, 0 = none); and the trim slot
+  /// and progress along the line (`packTrim`, 0 = not trimmed). A patterned
+  /// fill carries its rectangle in the sprite sheet instead: `u, v, width,
+  /// height`.
   final Float32List lineInfo;
 
-  /// Linear `r, g, b, a` per vertex (straight alpha).
+  /// Linear `r, g, b, a` per vertex (straight alpha). A patterned line
+  /// carries its rectangle in the sprite sheet instead: `u, v, width,
+  /// height`.
   final Float32List colors;
 
   /// Triangle indices, in painting order.

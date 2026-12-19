@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 import 'package:flutter_scene/scene.dart'
@@ -107,7 +108,7 @@ class MapPage extends StatefulWidget {
   State<MapPage> createState() => _MapPageState();
 }
 
-class _MapPageState extends State<MapPage> {
+class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   late final MapController _controller;
   late Demo _demo;
   late BaseMap _base;
@@ -166,6 +167,107 @@ class _MapPageState extends State<MapPage> {
     LatLng(52.51370, 13.37700),
     LatLng(52.51628, 13.37771),
   ];
+
+  /// Lines of every kind (`&lines=1`): a boulevard colored from green to
+  /// red along its length, a ride colored by its speed at every point, two
+  /// routes side by side on one street, a street of arrows, flights along
+  /// great circles (zoom out to see them), and a tour whose travelled part
+  /// disappears behind the traveller.
+  bool _lines = false;
+
+  /// How far along the tour the traveller is, from 0 to 1.
+  double _travelled = 0;
+  Ticker? _travel;
+
+  /// From the Brandenburg Gate along Unter den Linden to Alexanderplatz.
+  static const _boulevard = [
+    LatLng(52.51628, 13.37771),
+    LatLng(52.51700, 13.38900),
+    LatLng(52.51785, 13.39700),
+    LatLng(52.51900, 13.40300),
+    LatLng(52.52190, 13.41320),
+  ];
+
+  /// A ride south along Friedrichstraße, and how fast it went at every
+  /// point: blue slow, red fast.
+  static final _ride = [
+    for (var i = 0; i <= 40; i++)
+      LatLng(52.5255 - i * 0.00055, 13.3884 + 0.0003 * math.sin(i / 4)),
+  ];
+  static final _rideSpeeds = [
+    for (var i = 0; i <= 40; i++)
+      HSVColor.fromAHSV(
+        1,
+        240 * (0.5 + 0.5 * math.sin(i / 5)),
+        0.85,
+        0.95,
+      ).toColor(),
+  ];
+
+  /// Leipziger Straße, which two routes share.
+  static const _sharedStreet = [
+    LatLng(52.50960, 13.37600),
+    LatLng(52.51045, 13.38800),
+    LatLng(52.51090, 13.39600),
+    LatLng(52.51130, 13.40400),
+  ];
+
+  /// Wilhelmstraße, drawn with arrows that point the way.
+  static final _oneWay = MapData([
+    MapFeature.line(const [
+      LatLng(52.50500, 13.38350),
+      LatLng(52.51250, 13.38280),
+      LatLng(52.51600, 13.38120),
+    ]),
+  ]);
+
+  /// The arrow the street of arrows is drawn with, painted here.
+  late final _arrows = SpriteSheet.paint({
+    'arrow': SpritePainter(const Size(14, 8), (canvas, size) {
+      canvas.drawPath(
+        Path()
+          ..moveTo(4, 1.5)
+          ..lineTo(10, size.height / 2)
+          ..lineTo(4, size.height - 1.5),
+        Paint()
+          ..color = const Color(0xFFFFFFFF)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }),
+  });
+
+  /// A tour from Gendarmenmarkt around the Museum Island.
+  static const _tour = [
+    LatLng(52.51370, 13.39250),
+    LatLng(52.51690, 13.39420),
+    LatLng(52.51950, 13.39880),
+    LatLng(52.51830, 13.40580),
+    LatLng(52.51420, 13.40490),
+    LatLng(52.51210, 13.40000),
+  ];
+
+  /// Where on the tour the traveller is at [travelled] of its length.
+  static LatLng _alongTour(double travelled) {
+    final lengths = [
+      for (var i = 1; i < _tour.length; i++) _tour[i - 1].distanceTo(_tour[i]),
+    ];
+    var left = travelled * lengths.fold(0.0, (a, b) => a + b);
+    for (var i = 0; i < lengths.length; i++) {
+      if (left <= lengths[i] || i == lengths.length - 1) {
+        final t = (left / lengths[i]).clamp(0.0, 1.0);
+        final a = _tour[i], b = _tour[i + 1];
+        return LatLng(
+          a.latitude + (b.latitude - a.latitude) * t,
+          a.longitude + (b.longitude - a.longitude) * t,
+        );
+      }
+      left -= lengths[i];
+    }
+    return _tour.last;
+  }
 
   static final _places = MapData.geoJson({
     'type': 'FeatureCollection',
@@ -294,6 +396,22 @@ class _MapPageState extends State<MapPage> {
   /// part of the map, and the camera center moves to the middle of the
   /// rest.
   EdgeInsets? _padding;
+
+  /// The traveller of the tour of `&lines=1`, where its line is trimmed.
+  Widget? get _traveller => _lines && !_photorealistic
+      ? MapMarker(
+          position: _alongTour(_travelled),
+          child: Container(
+            width: 14,
+            height: 14,
+            decoration: BoxDecoration(
+              color: const Color(0xFF00897B),
+              shape: BoxShape.circle,
+              border: Border.all(color: const Color(0xFFFFFFFF), width: 2),
+            ),
+          ),
+        )
+      : null;
 
   Widget? get _coveredArea => switch (_padding) {
     final padding? => _CoveredArea(padding),
@@ -470,6 +588,14 @@ class _MapPageState extends State<MapPage> {
     _heat = query['heat'] == '1';
     _labels = query['labels'] != '0';
     _shapes = query['shapes'] == '1';
+    _lines = query['lines'] == '1';
+    if (_lines) {
+      // Once around the tour every 20 seconds.
+      _travel = createTicker(
+        (elapsed) =>
+            setState(() => _travelled = elapsed.inMilliseconds / 20000 % 1),
+      )..start();
+    }
     _bounded = query['bounds'] == '1';
     final padding = (query['padding'] ?? '')
         .split(',')
@@ -692,6 +818,7 @@ class _MapPageState extends State<MapPage> {
   void dispose() {
     _walk?.cancel();
     _eventSubscription?.cancel();
+    _travel?.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -999,6 +1126,86 @@ class _MapPageState extends State<MapPage> {
         ],
       ),
     ],
+    if (_lines && !_photorealistic) ...[
+      DataLayer(
+        data: _oneWay,
+        images: _arrows,
+        onTap: _onFeatureTap,
+        styles: const [
+          LineStyle(
+            id: 'one-way',
+            color: ZoomColor(Color(0xFF6A1B9A)),
+            width: ZoomDouble(9),
+            cap: LineCap.round,
+          ),
+          LineStyle(
+            id: 'one-way-arrows',
+            color: ZoomColor(Color(0xFFFFFFFF)),
+            width: ZoomDouble(9),
+            pattern: 'arrow',
+          ),
+        ],
+      ),
+      PolylineLayer(
+        onTap: _onFeatureTap,
+        polylines: [
+          // Green at the start, red at the end.
+          const MapPolyline(
+            points: _boulevard,
+            width: 7,
+            borderWidth: 1.5,
+            gradient: [
+              (0, Color(0xFF2E7D32)),
+              (0.5, Color(0xFFFDD835)),
+              (1, Color(0xFFC62828)),
+            ],
+          ),
+          // The speed at every point.
+          MapPolyline(
+            points: _ride,
+            width: 6,
+            borderWidth: 1,
+            pointColors: _rideSpeeds,
+          ),
+          // Two routes on one street, each on its side.
+          const MapPolyline(
+            points: _sharedStreet,
+            color: Color(0xFF1E88E5),
+            width: 4,
+            offset: -3,
+          ),
+          const MapPolyline(
+            points: _sharedStreet,
+            color: Color(0xFFFB8C00),
+            width: 4,
+            offset: 3,
+          ),
+          // Flights the shortest way; the second crosses the antimeridian.
+          const MapPolyline(
+            points: [LatLng(52.3667, 13.5033), LatLng(40.6413, -73.7781)],
+            geodesic: true,
+            color: Color(0xFF6A1B9A),
+            width: 2.5,
+            dash: [2, 1.5],
+          ),
+          const MapPolyline(
+            points: [LatLng(35.5494, 139.7798), LatLng(37.6213, -122.3790)],
+            geodesic: true,
+            color: Color(0xFF6A1B9A),
+            width: 2.5,
+            dash: [2, 1.5],
+          ),
+          // What is travelled disappears.
+          MapPolyline(
+            points: _tour,
+            color: const Color(0xFF00897B),
+            width: 6,
+            borderWidth: 1.5,
+            trim: (0, _travelled),
+          ),
+        ],
+      ),
+    ],
     if (_markers.isNotEmpty && !_photorealistic)
       MarkerLayer(
         markers: _markers,
@@ -1087,9 +1294,10 @@ class _MapPageState extends State<MapPage> {
             : null,
         layers: _document?.layers ?? _layers,
         children: !_ui
-            ? [?_coveredArea]
+            ? [?_coveredArea, ?_traveller]
             : [
                 ?_coveredArea,
+                ?_traveller,
                 const _ScaleBar(),
                 MapMarker(
                   position: _redPin,

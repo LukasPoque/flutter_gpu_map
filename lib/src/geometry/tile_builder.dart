@@ -6,6 +6,7 @@ import '../geo/web_mercator.dart';
 import '../mvt/vector_tile.dart';
 import '../style/css_color.dart';
 import '../style/map_style.dart';
+import '../style/line_trims.dart';
 import '../style/sprite_sheet.dart';
 import '../style/style_layer.dart';
 import '../terrain/terrain_grid.dart';
@@ -13,6 +14,7 @@ import 'buffers.dart';
 import 'earcut.dart';
 import 'feature_query.dart';
 import 'line_mesher.dart';
+import 'line_progress.dart';
 import 'terrain_drape.dart';
 import 'tile_mesh.dart';
 
@@ -173,7 +175,27 @@ class _TileBuilder {
         tileSize,
       );
     }
+    if (draper != null) _enableBeside();
   }
+
+  /// Whether the vertices carry the stream of slopes beside strokes and of
+  /// the directions of offsets: on terrain, and once a line has an offset.
+  bool _beside = false;
+
+  /// Starts the stream of slopes and offset directions, with nothing for
+  /// the vertices before.
+  void _enableBeside() {
+    if (_beside) return;
+    _beside = true;
+    final count = positions.length ~/ 3;
+    while (slopes.length < count * 2) {
+      slopes.add2(0, 0);
+    }
+    lines.beside = slopes;
+  }
+
+  /// The trim slot of every style layer; see [trimSlotsOf].
+  late final List<int> _trimSlots = trimSlotsOf(job.style.layers);
 
   /// Lays geometry on the terrain; null where the ground is level.
   TerrainDraper? draper;
@@ -222,7 +244,7 @@ class _TileBuilder {
       case FillStyle():
         if (job.buildFlat) _buildFill(layer, source);
       case LineStyle():
-        if (job.buildFlat) _buildLine(layer, source);
+        if (job.buildFlat) _buildLine(layer, source, _trimSlots[index]);
       case CircleStyle():
         if (job.buildFlat) _buildCircle(layer, source);
       case ExtrusionStyle():
@@ -242,7 +264,7 @@ class _TileBuilder {
         lineInfo: lineInfo.takeBytes(),
         colors: colors.takeBytes(),
         indices: indices.takeBytes(),
-        slopes: draper == null ? null : slopes.takeBytes(),
+        slopes: _beside ? slopes.takeBytes() : null,
       ),
       extrusion:
           ExtrusionMeshData(
@@ -353,6 +375,7 @@ class _TileBuilder {
     }
     widths.add2(0, 0);
     colors.add4(r, g, b, a);
+    if (_beside) slopes.add2(0, 0);
   }
 
   void _addPolygon(
@@ -399,7 +422,6 @@ class _TileBuilder {
             for (var k = 0; k < piece.length; k += 2) {
               final x = piece[k], z = piece[k + 1];
               _fillVertex(x, draper.heightAt(x, z), z, r, g, b, a, pattern);
-              slopes.add2(0, 0);
             }
             for (var k = 2; k < piece.length ~/ 2; k++) {
               indices.addTriangle(base, base + k - 1, base + k);
@@ -424,7 +446,12 @@ class _TileBuilder {
 
   /// Gives the stroke vertices from [first] on the height of the ground
   /// under their line, and the slope of the ground beside it.
-  void _groundStroke(int first) {
+  ///
+  /// A line with an [offset] (in logical pixels at the style zoom, which
+  /// may be 0 there and grow at the next zoom) keeps the direction of its
+  /// offset instead of a slope: each of its vertices gets the height of the
+  /// ground where it is drawn at the style zoom, and lies level from there.
+  void _groundStroke(int first, {double? offset}) {
     final count = positions.length ~/ 3;
     final draper = this.draper;
     if (draper == null) {
@@ -434,23 +461,56 @@ class _TileBuilder {
       }
       return;
     }
+    final unitsPerPixel = WebMercator.unitsPerPixel(zoom);
     for (var v = first; v < count; v++) {
       final x = positions[v * 3], z = positions[v * 3 + 2];
+      final ex = extrusions[v * 3], ez = extrusions[v * 3 + 2];
+      if (offset != null) {
+        // As the material pushes it out at the style zoom.
+        final reach = math.max(0.5 * widths[v * 2], 0.5) + 1;
+        final mx = slopes[v * 2], mz = slopes[v * 2 + 1];
+        positions[v * 3 + 1] = draper.heightAt(
+          x + (ex * reach + mx * offset) * unitsPerPixel,
+          z + (ez * reach + mz * offset) * unitsPerPixel,
+        );
+        continue;
+      }
       positions[v * 3 + 1] = draper.heightAt(x, z);
-      final (dx, dz) = draper.slopeBeside(
-        x,
-        z,
-        extrusions[v * 3],
-        extrusions[v * 3 + 2],
-      );
-      slopes.add2(dx, dz);
+      final (dx, dz) = draper.slopeBeside(x, z, ex, ez);
+      slopes[v * 2] = dx;
+      slopes[v * 2 + 1] = dz;
     }
   }
 
-  void _buildLine(LineStyle layer, MvtLayer source) {
+  void _buildLine(LineStyle layer, MvtLayer source, int trimSlot) {
     final color = layer.color.at(zoom);
-    final alpha = color.a * layer.opacity.at(zoom).clamp(0.0, 1.0);
-    if (alpha <= 0) return;
+    final opacity = layer.opacity.at(zoom).clamp(0.0, 1.0);
+    LinePattern? pattern;
+    final patternName = layer.pattern;
+    if (patternName != null) {
+      // Nothing is drawn until the pattern's image is there.
+      final image = job.sprites?[patternName];
+      if (image == null || job.spriteWidth <= 0 || job.spriteHeight <= 0) {
+        return;
+      }
+      // Half a pixel inside its rectangle, as for fills.
+      pattern = (
+        u: (image.x + 0.5) / job.spriteWidth,
+        v: (image.y + 0.5) / job.spriteHeight,
+        du: (image.width - 1) / job.spriteWidth,
+        dv: (image.height - 1) / job.spriteHeight,
+      );
+    }
+    // Colors along the line, where the line says how far along it is.
+    final gradient = layer.gradient;
+    final styleStops =
+        pattern == null && gradient != null && gradient.isNotEmpty
+        ? ColorStops.of(gradient)
+        : null;
+    final colorsAlong =
+        pattern == null && (styleStops != null || layer.pointColors);
+    final alpha = pattern == null ? color.a * opacity : opacity;
+    if (opacity <= 0 || (alpha <= 0 && !colorsAlong)) return;
     var w0 = layer.width.at(zoom);
     var w1 = layer.width.at(zoom + 1);
     final gapWidth = layer.gapWidth;
@@ -464,19 +524,58 @@ class _TileBuilder {
     final b = _srgbToLinear(color.b);
     final dash = layer.dash;
     final filter = layer.filter;
-    // Lines just outside the tile still reach into it by half their width.
-    final margin = source.extent ~/ 32;
+    final offset0 = layer.offset.at(zoom);
+    final offset1 = layer.offset.at(zoom + 1);
+    final hasOffset = offset0 != 0 || offset1 != 0;
+    if (hasOffset) _enableBeside();
+    // Lines just outside the tile still reach into it by half their width,
+    // and by their offset (a tile is 512 logical pixels at its own zoom).
+    final margin =
+        source.extent ~/ 32 +
+        (math.max(offset0.abs(), offset1.abs()) * source.extent / 512).ceil();
+    Float64List? styleBreaks;
     for (final feature in source.features) {
       final isPolygon = feature.type == GeometryType.polygon;
       if (!isPolygon && feature.type != GeometryType.lineString) continue;
       if (filter != null && !filter.matches(feature)) continue;
+      // Where along the whole line this piece runs, and its colors.
+      double? start, end;
+      ColorStops? stops;
+      Float64List? breaks;
+      if ((colorsAlong || trimSlot >= 0) && !isPolygon) {
+        start = _number(feature[lineStartProperty]);
+        end = _number(feature[lineEndProperty]);
+        if (start != null && end != null && colorsAlong) {
+          if (layer.pointColors) {
+            final code = feature[lineColorsProperty];
+            stops = code is String ? decodeColorStops(code) : null;
+            breaks = stops?.breaks();
+          }
+          if (stops == null && styleStops != null) {
+            stops = styleStops;
+            breaks = styleBreaks ??= styleStops.breaks();
+          }
+        }
+      }
       for (final path in feature.decodeGeometry()) {
         if (path.length < 4) continue;
         if (!_touchesTile(path, source.extent, margin)) continue;
         final scene = _toScene(path, source.extent);
         final first = positions.length ~/ 3;
+        var line = draper?.densify(scene, closed: isPolygon) ?? scene;
+        Float32List? pointColors;
+        Float64List? progress;
+        if (start != null && end != null) {
+          progress = progressAlong(line, start, end);
+          if (stops != null) {
+            final split = splitAt(line, progress, breaks!);
+            line = split.line;
+            progress = split.progress;
+            pointColors = linearColorsAt(stops, progress, opacity);
+          }
+        }
         lines.addLine(
-          draper?.densify(scene, closed: isPolygon) ?? scene,
+          line,
           closed: isPolygon,
           width0: w0,
           width1: w1,
@@ -488,8 +587,14 @@ class _TileBuilder {
           join: layer.join,
           dash: dash != null && dash.isNotEmpty ? dash[0] : 0,
           gap: dash != null && dash.length > 1 ? dash[1] : 0,
+          offset0: offset0,
+          offset1: offset1,
+          pattern: pattern,
+          pointColors: pointColors,
+          progress: progress,
+          trimSlot: trimSlot,
         );
-        _groundStroke(first);
+        _groundStroke(first, offset: hasOffset ? offset0 : null);
       }
     }
   }

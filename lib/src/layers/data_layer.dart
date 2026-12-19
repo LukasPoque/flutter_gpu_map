@@ -7,6 +7,7 @@ import '../data/map_feature.dart';
 import '../geo/lat_lng.dart';
 import '../style/filter.dart';
 import '../style/map_style.dart';
+import '../style/equality.dart';
 import '../style/sprite_sheet.dart';
 import '../style/style_layer.dart';
 import '../style/zoom_value.dart';
@@ -118,6 +119,11 @@ class MapPolyline {
     this.dash,
     this.cap = LineCap.round,
     this.join = LineJoin.round,
+    this.offset = 0,
+    this.gradient,
+    this.pointColors,
+    this.trim,
+    this.geodesic = false,
   });
 
   /// The corners of the line.
@@ -145,6 +151,34 @@ class MapPolyline {
   /// How the corners are drawn.
   final LineJoin join;
 
+  /// Draws the line this many logical pixels to the right of its points
+  /// (to the left when negative), the border with it: two routes along
+  /// the same street side by side. See [LineStyle.offset].
+  final double offset;
+
+  /// Colors along the line instead of [color], by how far along it they
+  /// are: `(progress, color)` pairs from 0 at the first point to 1 at the
+  /// last, measured on the ground. See [LineStyle.gradient].
+  final List<(double, Color)>? gradient;
+
+  /// A color for every point of the line, instead of [color]: the speed or
+  /// the height along a recorded track. The colors mix from one point to
+  /// the next. Ignored unless there is one per point.
+  final List<Color>? pointColors;
+
+  /// The part of the line that is not drawn, as a range `(start, end)` of
+  /// how far along the line, from 0 at the first point to 1 at the last,
+  /// measured on the ground: `(0, 0.3)` hides the first 30 %, the part of a
+  /// route already travelled. Changing it does not cut the line into tiles
+  /// again, so it can move every frame. See [LineStyle.trim].
+  final (double, double)? trim;
+
+  /// Whether the line follows the shortest way on the globe from each
+  /// point to the next (a great circle), as a flight does, instead of a
+  /// straight line on the flat map. It crosses the antimeridian the short
+  /// way.
+  final bool geodesic;
+
   List<Object?> get _look => [
     color,
     width,
@@ -153,18 +187,28 @@ class MapPolyline {
     dash == null ? null : Object.hashAll(dash!),
     cap,
     join,
+    offset,
+    gradient,
+    pointColors != null,
   ];
 
-  @override
-  bool operator ==(Object other) =>
-      other is MapPolyline &&
-      listEquals(other._look, _look) &&
+  /// Whether [other] makes the same data and style layers, but for the
+  /// values of its trim.
+  bool _sameData(MapPolyline other) =>
+      deepEquals(other._look, _look) &&
       listEquals(other.dash, dash) &&
+      (other.trim == null) == (trim == null) &&
+      other.geodesic == geodesic &&
+      listEquals(other.pointColors, pointColors) &&
       listEquals(other.points, points);
 
   @override
+  bool operator ==(Object other) =>
+      other is MapPolyline && _sameData(other) && other.trim == trim;
+
+  @override
   int get hashCode => Object.hash(
-    Object.hashAll(_look),
+    deepHash(_look),
     points.length,
     points.isEmpty ? null : points.first,
     points.isEmpty ? null : points.last,
@@ -228,20 +272,60 @@ class _Shapes<T> {
 
   /// What [build] made of [shapes] and of the [look] of the layer as a
   /// whole, or makes now.
+  ///
+  /// Shapes that [sameData] finds to make the same data as those of an
+  /// earlier list (they differ in their trims) keep that data, with the
+  /// style layers [restyle] makes for them.
   (MapData, MapStyle) of(
     List<T> shapes,
     (MapData, List<StyleLayer>, SpriteSheet?) Function() build, {
     Object? look,
+    bool Function(T a, T b)? sameData,
+    (List<StyleLayer>, SpriteSheet?) Function()? restyle,
   }) {
     for (var i = _known.length - 1; i >= 0; i--) {
-      final (list, itsLook, data, style) = _known[i];
+      final known = _known[i];
+      final (list, itsLook, data, style) = known;
       if (itsLook == look &&
           (identical(list, shapes) || listEquals(list, shapes))) {
+        // The most recently used last, so that it is the last to go.
+        _known
+          ..removeAt(i)
+          ..add(known);
         return (data, style);
       }
     }
+    if (sameData != null && restyle != null) {
+      for (var i = _known.length - 1; i >= 0; i--) {
+        final (list, itsLook, data, _) = _known[i];
+        if (itsLook != look || list.length != shapes.length) continue;
+        var same = true;
+        for (var k = 0; same && k < list.length; k++) {
+          same = identical(list[k], shapes[k]) || sameData(list[k], shapes[k]);
+        }
+        if (!same) continue;
+        // In place of the shapes it was made for: a trim that moves every
+        // frame does not push the shapes of other layers out.
+        _known.removeAt(i);
+        final (styles, images) = restyle();
+        return _remember(
+          shapes,
+          look,
+          data,
+          _styleFor(data, styles, null, images),
+        );
+      }
+    }
     final (data, styles, images) = build();
-    final style = _styleFor(data, styles, null, images);
+    return _remember(shapes, look, data, _styleFor(data, styles, null, images));
+  }
+
+  (MapData, MapStyle) _remember(
+    List<T> shapes,
+    Object? look,
+    MapData data,
+    MapStyle style,
+  ) {
     _known.add((List.unmodifiable(shapes), look, data, style));
     if (_known.length > 6) _known.removeAt(0);
     return (data, style);
@@ -254,7 +338,7 @@ const _look = 'look';
 /// The number of the look of a shape among [looks], added when new.
 int _lookOf(List<List<Object?>> looks, List<Object?> look) {
   for (var i = 0; i < looks.length; i++) {
-    if (listEquals(looks[i], look)) return i;
+    if (deepEquals(looks[i], look)) return i;
   }
   looks.add(look);
   return looks.length - 1;
@@ -289,46 +373,81 @@ class PolylineLayer extends VectorTileLayer {
 
   static final _shapes = _Shapes<MapPolyline>();
 
-  (MapData, MapStyle) get _built => _shapes.of(polylines, () {
+  /// The look of every line and the first line of each look. Lines of one
+  /// look share their style layers; a trimmed line has a look of its own,
+  /// for a trim of its own.
+  static (List<int>, List<MapPolyline>) _looksOf(List<MapPolyline> lines) {
     final looks = <List<Object?>>[];
     final first = <MapPolyline>[];
-    final features = <MapFeature>[];
-    for (var i = 0; i < polylines.length; i++) {
-      final line = polylines[i];
-      final look = _lookOf(looks, [...line._look, line.dash]);
+    final of = <int>[];
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      final look = _lookOf(looks, [
+        ...line._look,
+        line.dash,
+        if (line.trim != null) i,
+      ]);
       if (look == first.length) first.add(line);
-      features.add(
-        MapFeature.line(line.points, properties: {_look: look}, id: i),
-      );
+      of.add(look);
     }
-    return (
-      MapData(features),
-      [
-        // The borders under every line, so that lines that meet join up.
-        for (var i = 0; i < first.length; i++)
-          if (first[i].borderWidth > 0)
-            LineStyle(
-              id: 'border-$i',
-              filter: Filter.eq(_look, i),
-              color: ZoomColor(first[i].borderColor),
-              width: ZoomDouble(first[i].width + 2 * first[i].borderWidth),
-              cap: first[i].cap,
-              join: first[i].join,
+    return (of, first);
+  }
+
+  /// The style layers of the looks whose first lines are [first].
+  static List<StyleLayer> _stylesOf(List<MapPolyline> first) => [
+    // The borders under every line, so that lines that meet join up.
+    for (var i = 0; i < first.length; i++)
+      if (first[i].borderWidth > 0)
+        LineStyle(
+          id: 'border-$i',
+          filter: Filter.eq(_look, i),
+          color: ZoomColor(first[i].borderColor),
+          width: ZoomDouble(first[i].width + 2 * first[i].borderWidth),
+          cap: first[i].cap,
+          join: first[i].join,
+          offset: ZoomDouble(first[i].offset),
+          trim: first[i].trim,
+        ),
+    for (var i = 0; i < first.length; i++)
+      LineStyle(
+        id: 'line-$i',
+        filter: Filter.eq(_look, i),
+        color: ZoomColor(first[i].color),
+        width: ZoomDouble(first[i].width),
+        cap: first[i].cap,
+        join: first[i].join,
+        dash: first[i].dash,
+        offset: ZoomDouble(first[i].offset),
+        gradient: first[i].gradient,
+        pointColors: first[i].pointColors != null,
+        trim: first[i].trim,
+      ),
+  ];
+
+  (MapData, MapStyle) get _built => _shapes.of(
+    polylines,
+    () {
+      final (looks, first) = _looksOf(polylines);
+      return (
+        MapData([
+          for (var i = 0; i < polylines.length; i++)
+            MapFeature.line(
+              polylines[i].points,
+              properties: {_look: looks[i]},
+              id: i,
+              pointColors: polylines[i].pointColors,
+              geodesic: polylines[i].geodesic,
             ),
-        for (var i = 0; i < first.length; i++)
-          LineStyle(
-            id: 'line-$i',
-            filter: Filter.eq(_look, i),
-            color: ZoomColor(first[i].color),
-            width: ZoomDouble(first[i].width),
-            cap: first[i].cap,
-            join: first[i].join,
-            dash: first[i].dash,
-          ),
-      ],
-      null,
-    );
-  });
+        ]),
+        _stylesOf(first),
+        null,
+      );
+    },
+    // Lines that differ only in their trims are the same data: a trim that
+    // moves every frame changes the style, not the tiles.
+    sameData: (a, b) => a._sameData(b),
+    restyle: () => (_stylesOf(_looksOf(polylines).$2), null),
+  );
 
   /// The lines as map data: the feature of each has its place in
   /// [polylines] as its id.

@@ -104,6 +104,9 @@ This code shows a full interactive map. The map data comes from
 
 - The widget draws your GeoJSON data, lines, and areas. Lines keep their
   width at each zoom level.
+- A line can change its color along its length or from point to point.
+- A line can move to one side, show a pattern, follow the shortest way on
+  the globe, or hide the part that the user travelled.
 - A marker layer draws thousands of markers. It can collect adjacent
   markers into clusters.
 - A tap gives the feature at that position: a road, a building, a label, a
@@ -299,6 +302,22 @@ GpuMap(
 )
 ```
 
+A `MapPolyline` has more properties:
+
+```dart
+MapPolyline(
+  points: route,
+  gradient: [(0, Colors.green), (1, Colors.red)], // the color along the line
+  offset: 4,                                      // 4 pixels to the right
+  trim: (0, travelled),                           // hide the travelled part
+)
+MapPolyline(points: track, pointColors: speedColors) // a color for each point
+MapPolyline(points: [berlin, newYork], geodesic: true) // the shortest way
+```
+
+Set a new `trim` in each frame to move the start of the visible line. The
+map does not cut the line into tiles again.
+
 Draw GeoJSON data with the style layers of a vector map. Keep the `MapData`
 object, for example in a field:
 
@@ -314,6 +333,11 @@ DataLayer(
   ],
 )
 ```
+
+`LineStyle` has the same line properties: `gradient`, `pointColors`,
+`offset`, and `trim`. It also has `pattern`, the name of an image in the
+sprite sheet. Gradients, colors for each point, and trims need lines of
+your own data. Lines from a tile server do not have them.
 
 ### Markers
 

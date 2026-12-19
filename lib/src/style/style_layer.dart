@@ -139,6 +139,11 @@ class LineStyle extends StyleLayer {
     this.cap = LineCap.butt,
     this.join = LineJoin.miter,
     this.dash,
+    this.offset = const ZoomDouble(0),
+    this.pattern,
+    this.gradient,
+    this.pointColors = false,
+    this.trim,
   });
 
   /// The stroke color.
@@ -165,8 +170,55 @@ class LineStyle extends StyleLayer {
   /// Null draws a solid line.
   final List<double>? dash;
 
-  @override
-  List<Object?> get _values => [
+  /// Draws the line beside its geometry: this many logical pixels to the
+  /// right of the way it runs, or to the left for a negative value. A lane
+  /// beside the middle of a road, two routes on one street side by side.
+  /// The corners are those of the line moved aside; on a turn sharper than
+  /// about 140 degrees the moved line takes a short cut. Offsets of up to
+  /// 127 pixels are drawn; a line moved further than the buffer of its
+  /// tiles reaches (16 pixels for data of your own) is cut at tile edges.
+  final ZoomDouble offset;
+
+  /// The name of an image in the style's sprite sheet to draw the line with
+  /// instead of [color]: a railway's sleepers, arrows along a one-way
+  /// route. The image is as high as the line is wide, its top on the left
+  /// of the line, and repeats along it at its own proportions. [dash] is
+  /// left out. Nothing is drawn while the image is missing.
+  final String? pattern;
+
+  /// Colors along the line instead of [color]: `(progress, color)` pairs
+  /// in ascending order, where progress is how far along the line, from 0
+  /// at its start to 1 at its end, measured on the ground. Between two
+  /// pairs the colors mix as MapLibre's `line-gradient` mixes them.
+  ///
+  /// Only lines whose whole length is known have a progress: lines of data
+  /// of your own (`MapData`, `DataLayer`, `PolylineLayer`), as MapLibre
+  /// allows `line-gradient` only on GeoJSON sources with `lineMetrics`.
+  /// Lines of a tile server are cut at the edges of their tiles; they are
+  /// drawn in [color]. Not used with a [pattern].
+  final List<(double, Color)>? gradient;
+
+  /// Draws a line of your own data in the colors given for its points
+  /// (`MapFeature.line`'s `pointColors`): the speed or the height along a
+  /// recorded track. The colors mix from one point to the next. Lines
+  /// without colors of their points are drawn with [gradient] or [color].
+  final bool pointColors;
+
+  /// The part of the line that is not drawn, as a range of progress from
+  /// `(start, end)`, both from 0 at the start of the line to 1 at its end:
+  /// `(0, 0.4)` hides the first 40 % of a route, the part already
+  /// travelled. Mapbox calls it `line-trim-offset`.
+  ///
+  /// A trim changes without the tiles being built again: a navigation app
+  /// can move it every frame. Like [gradient] it needs lines whose whole
+  /// length is known (data of your own); lines of a tile server are drawn
+  /// whole. Up to eight trimmed line styles per map layer; further ones
+  /// are drawn whole.
+  final (double, double)? trim;
+
+  /// Everything but the trim: two line styles with equal values here
+  /// trim the same lines.
+  List<Object?> get _lineValues => [
     ...super._values,
     color,
     width,
@@ -175,7 +227,15 @@ class LineStyle extends StyleLayer {
     cap,
     join,
     dash,
+    offset,
+    pattern,
+    gradient,
+    pointColors,
+    trim != null,
   ];
+
+  @override
+  List<Object?> get _values => [..._lineValues, trim];
 }
 
 /// Draws a circle on every point (and on every corner of a line or a
@@ -428,4 +488,18 @@ class SymbolStyle extends StyleLayer {
     padding,
     dot,
   ];
+}
+
+/// Whether [a] and [b] are the same layers but for the values of their
+/// trims (whether a line style has one is not a value): the tiles built
+/// for one serve the other.
+bool sameLayersButTrims(List<StyleLayer> a, List<StyleLayer> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    final x = a[i], y = b[i];
+    if (x == y) continue;
+    if (x is! LineStyle || y is! LineStyle) return false;
+    if (!deepEquals(x._lineValues, y._lineValues)) return false;
+  }
+  return true;
 }

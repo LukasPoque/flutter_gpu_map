@@ -64,6 +64,34 @@
   `centerOnScreen` and `frustum` tell custom layers about it.
 * The tiles of a view now reach every corner of the screen: the far end of
   the view was measured along the top edge only.
+* Lines beside their geometry: `LineStyle.offset` and `MapPolyline.offset`
+  move a line by a number of logical pixels to its right (to its left when
+  negative), with the corners of the moved line. Style documents give it as
+  `line-offset`. A tap finds the line where it is drawn.
+* Lines drawn with a picture: `LineStyle.pattern` repeats an image of the
+  sprite sheet along the line, as high as the line is wide. Style documents
+  give it as `line-pattern`.
+* Colors along a line: `LineStyle.gradient` and `MapPolyline.gradient`
+  color a line by how far along it a point is, from 0 at its start to 1 at
+  its end. `MapFeature.line(pointColors: ...)` and
+  `MapPolyline.pointColors` give every point a color of its own, for a
+  `LineStyle` with `pointColors`. Both need lines whose whole length is
+  known, so they work on data of the app (`MapData`, `DataLayer`,
+  `PolylineLayer`); lines of a tile server keep their color.
+* Trims: `LineStyle.trim` and `MapPolyline.trim` hide a range of a line,
+  such as the part of a route that is already travelled. A trim can change
+  every frame; the tiles are not built again.
+* Great circles: `MapFeature.line(geodesic: true)` and
+  `MapPolyline.geodesic` make a line follow the shortest way on the globe.
+  Lines of the app whose longitudes run past ±180 are drawn across the
+  antimeridian.
+* Style documents: `MapStyleJson.loadDocument` and `parseDocument` read
+  `geojson` sources as `DataLayer`s, and `line-gradient` and
+  `line-trim-offset` of their layers when the source has `lineMetrics`.
+  `loadDocument` downloads GeoJSON that a source gives by its address.
+* In the tiles of a `MapData`, every piece of a line is a feature of its
+  own, with the properties `$start` and `$end` (how far along the line the
+  piece runs) and, for colors per point, `$colors`.
 
 ## 0.1.1
 

@@ -21,6 +21,7 @@ import '../layers/map_event.dart';
 import '../layers/map_layer.dart';
 import '../layers/vector_tile_layer.dart';
 import '../mvt/vector_tile.dart';
+import '../style/line_trims.dart';
 import '../style/map_style.dart';
 import '../style/sprite_sheet.dart';
 import '../style/style_layer.dart';
@@ -241,6 +242,18 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
 
   bool _highDpi = false;
 
+  // The trims of the style, as the flat material takes them.
+  final Matrix4 _trims = Matrix4.zero();
+  MapStyle? _trimsOf;
+
+  Matrix4 get _currentTrims {
+    if (!identical(_trimsOf, _style)) {
+      _trimsOf = _style;
+      _trims.copyFromArray(trimRangesOf(_style.layers));
+    }
+    return _trims;
+  }
+
   @override
   void didUpdateLayer(VectorTileLayer oldLayer) {
     if (!identical(oldLayer.httpClient, layer.httpClient)) {
@@ -256,6 +269,12 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     }
     final style = layer.effectiveStyle;
     if (identical(style, _style)) return;
+    if (onlyTrimsDiffer(_style, style)) {
+      // Trims are parameters of the material: the tiles stay as they are.
+      _style = style;
+      host.requestFrame();
+      return;
+    }
     final sourceChanged = style.source != _style.source;
     // Data of the app's own that changed (a track that grew): what is on
     // screen stays until the new tiles are built.
@@ -486,11 +505,20 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       final spriteTexture = _spriteTexture;
       if (spriteTexture != null && !identical(slot.sprites, spriteTexture)) {
         slot.sprites = spriteTexture;
-        slot.flatMaterial.parameters.setTexture(
-          'sprites',
-          spriteTexture.gpuTexture,
-          sampler: spriteTexture.sampledSampler,
-        );
+        slot.flatMaterial.parameters
+          ..setTexture(
+            'sprites',
+            spriteTexture.gpuTexture,
+            sampler: spriteTexture.sampledSampler,
+          )
+          // Patterned lines take their proportions from it.
+          ..setVec2(
+            'sprite_size',
+            Vector2(
+              (_sprites?.width ?? 1).toDouble(),
+              (_sprites?.height ?? 1).toDouble(),
+            ),
+          );
       }
       setGlobe(slot.flatMaterial, viewport.globe);
       // Bent onto the globe a tile is not where its box says it is.
@@ -501,6 +529,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       flat.setVec4('fog_color', fog.color);
       flat.setVec2('fog_range', fog.range);
       flat.setFloat('fade_out', fog.color.w == 0 ? 1 : 0);
+      flat.setMat4('trims', _currentTrims);
 
       if (mesh.extrusion != null) {
         if (mesh.rise < 1 && mesh.lastRiseFrame != _frame) {

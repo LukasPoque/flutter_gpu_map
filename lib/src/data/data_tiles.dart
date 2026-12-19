@@ -1,10 +1,14 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' show Color;
 
 import '../geo/lat_lng.dart';
 import '../geo/tile_id.dart';
 import '../geo/web_mercator.dart';
+import '../geometry/line_progress.dart';
 import '../mvt/vector_tile.dart';
 import '../mvt/vector_tile_writer.dart';
+import 'geodesy.dart';
 import 'map_feature.dart';
 
 /// A feature laid out on the flat map of the world, ready to be cut into
@@ -19,6 +23,8 @@ class ProjectedFeature {
     this.properties, {
     this.hole = const [],
     this.id,
+    this.progress,
+    this.colors,
   }) {
     var x0 = double.infinity, y0 = double.infinity;
     var x1 = double.negativeInfinity, y1 = double.negativeInfinity;
@@ -55,7 +61,37 @@ class ProjectedFeature {
       return out;
     }
 
-    final geometry = feature.geometry;
+    final isLine = feature.type == GeometryType.lineString;
+    var geometry = feature.geometry;
+    // Where the points of each line are among the points it is drawn with.
+    List<List<int>>? original;
+    if (isLine && feature.geodesic) {
+      final lines = [for (final path in geometry) greatCircleLine(path)];
+      geometry = [for (final line in lines) line.points];
+      original = [for (final line in lines) line.original];
+    }
+    // A line of the app is known as a whole: how far along it every point
+    // is goes into the tiles, for gradients and trims.
+    final progress = isLine
+        ? [for (final path in geometry) lineProgressOf(path)]
+        : null;
+    final pointColors = feature.pointColors;
+    List<Color>? colorsOf(int i) {
+      if (pointColors == null || i >= pointColors.length) return null;
+      final given = pointColors[i];
+      final along = progress![i];
+      final at = original?[i];
+      if (along == null || given.length != (at?.length ?? along.length)) {
+        return null;
+      }
+      if (at == null) return given;
+      // The points between those given take the colors between theirs.
+      final stops = ColorStops.of([
+        for (var k = 0; k < given.length; k++) (along[at[k]], given[k]),
+      ]);
+      return [for (final value in along) stops.colorAt(value)];
+    }
+
     return ProjectedFeature(
       feature.type,
       [for (final path in geometry) project(path)],
@@ -63,6 +99,10 @@ class ProjectedFeature {
       hole: [
         for (var i = 0; i < geometry.length; i++) feature.holes.contains(i),
       ],
+      progress: progress,
+      colors: isLine && pointColors != null
+          ? [for (var i = 0; i < geometry.length; i++) colorsOf(i)]
+          : null,
     );
   }
 
@@ -85,15 +125,97 @@ class ProjectedFeature {
   /// The feature id to write into tiles.
   final int? id;
 
+  /// For a line: for every point of every path how far along its path the
+  /// point is, from 0 to 1, measured on the ground; null for a path
+  /// without length.
+  final List<Float64List?>? progress;
+
+  /// For a line whose points were given colors: the color of every point
+  /// of every path; null for a path without them.
+  final List<List<Color>?>? colors;
+
+  late final List<ColorStops?> _stops = [
+    for (var i = 0; i < paths.length; i++)
+      if (progress?[i] case final along? when colors?[i] != null)
+        ColorStops.of([
+          for (var k = 0; k < along.length; k++) (along[k], colors![i]![k]),
+        ])
+      else
+        null,
+  ];
+
+  /// The colors of the points of path [path] that a piece of it from
+  /// progress [start] to [end] needs, as [lineColorsProperty] holds them;
+  /// null when the path has no colors. [local] is the path in the
+  /// coordinates of the tile: of points that lie closer together than a
+  /// unit of the tile the first is kept.
+  String? colorsOfPiece(
+    int path,
+    List<double> local,
+    double start,
+    double end,
+  ) {
+    final stops = _stops[path];
+    if (stops == null) return null;
+    final along = progress![path]!;
+    final pointColors = colors![path]!;
+    final low = math.min(start, end), high = math.max(start, end);
+    final at = <double>[start];
+    final picked = <Color>[stops.colorAt(start)];
+    var x = double.nan, y = double.nan;
+    for (var i = 0; i < along.length; i++) {
+      final value = along[i];
+      if (value <= low || value >= high) continue;
+      final px = local[i * 2], py = local[i * 2 + 1];
+      if (x.isFinite && (px - x) * (px - x) + (py - y) * (py - y) < 1) {
+        continue;
+      }
+      x = px;
+      y = py;
+      at.add(value);
+      picked.add(pointColors[i]);
+    }
+    at.add(end);
+    picked.add(stops.colorAt(end));
+    if (start > end) {
+      return encodeColorStops(at.reversed.toList(), picked.reversed.toList());
+    }
+    return encodeColorStops(at, picked);
+  }
+
   /// The bounds of the geometry.
   late final double minX, minY, maxX, maxY;
 }
 
 /// The parts of the line [points] (interleaved `x, y`) inside the square
 /// from [low] to [high] on both axes.
-List<List<double>> clipLine(List<double> points, double low, double high) {
-  final pieces = <List<double>>[];
+List<List<double>> clipLine(List<double> points, double low, double high) => [
+  for (final piece in clipLineAlong(points, null, low, high)) piece.points,
+];
+
+/// The parts of the line [points] (interleaved `x, y`) inside the square
+/// from [low] to [high] on both axes, each with the value [values] (one
+/// per point, or none) has where the part starts and where it ends.
+List<({List<double> points, double start, double end})> clipLineAlong(
+  List<double> points,
+  List<double>? values,
+  double low,
+  double high,
+) {
+  final pieces = <({List<double> points, double start, double end})>[];
   List<double>? piece;
+  var start = 0.0, end = 0.0;
+  void finish() {
+    final done = piece;
+    if (done != null) pieces.add((points: done, start: start, end: end));
+  }
+
+  double valueAt(int i, double t) {
+    if (values == null) return 0;
+    final a = values[i ~/ 2];
+    return a + (values[i ~/ 2 + 1] - a) * t;
+  }
+
   for (var i = 0; i + 3 < points.length; i += 2) {
     final x0 = points[i], y0 = points[i + 1];
     final dx = points[i + 2] - x0, dy = points[i + 3] - y0;
@@ -128,18 +250,25 @@ List<List<double>> clipLine(List<double> points, double low, double high) {
     side(-dy, y0 - low);
     side(dy, high - y0);
     if (!inside) {
+      finish();
       piece = null;
       continue;
     }
     if (piece == null || t0 > 0) {
+      finish();
       piece = [x0 + dx * t0, y0 + dy * t0];
-      pieces.add(piece);
+      start = valueAt(i, t0);
     }
     piece
       ..add(x0 + dx * t1)
       ..add(y0 + dy * t1);
-    if (t1 < 1) piece = null;
+    end = valueAt(i, t1);
+    if (t1 < 1) {
+      finish();
+      piece = null;
+    }
   }
+  finish();
   return pieces;
 }
 
@@ -225,18 +354,18 @@ List<TileFeature> sliceFeatures(
   final low = -buffer.toDouble(), high = (extent + buffer).toDouble();
   final out = <TileFeature>[];
 
-  for (final feature in features) {
-    if (feature.maxX < x0 ||
-        feature.minX > x1 ||
+  void slice(ProjectedFeature feature, double shift) {
+    if (feature.maxX + shift < x0 ||
+        feature.minX + shift > x1 ||
         feature.maxY < y0 ||
         feature.minY > y1) {
-      continue;
+      return;
     }
     // In the coordinates of the tile.
     List<double> local(Float64List path) {
       final points = List<double>.filled(path.length, 0);
       for (var i = 0; i + 1 < path.length; i += 2) {
-        points[i] = (path[i] * n - id.x) * extent;
+        points[i] = ((path[i] + shift) * n - id.x) * extent;
         points[i + 1] = (path[i + 1] * n - id.y) * extent;
       }
       return points;
@@ -258,10 +387,37 @@ List<TileFeature> sliceFeatures(
         }
         if (points.isNotEmpty) paths.add(Int32List.fromList(points));
       case GeometryType.lineString:
-        for (final path in feature.paths) {
-          for (final piece in clipLine(local(path), low, high)) {
-            final line = _snap(piece);
-            if (line.length >= 4) paths.add(line);
+        for (var p = 0; p < feature.paths.length; p++) {
+          final path = local(feature.paths[p]);
+          final along = feature.progress?[p];
+          for (final piece in clipLineAlong(path, along, low, high)) {
+            final line = _snap(piece.points);
+            if (line.length < 4) continue;
+            if (along == null) {
+              paths.add(line);
+              continue;
+            }
+            // Each piece of a line of known length is a feature of its
+            // own, which says where along the line it starts and ends.
+            final colors = feature.colorsOfPiece(
+              p,
+              path,
+              piece.start,
+              piece.end,
+            );
+            out.add(
+              TileFeature(
+                GeometryType.lineString,
+                [line],
+                properties: {
+                  ...feature.properties,
+                  lineStartProperty: piece.start,
+                  lineEndProperty: piece.end,
+                  lineColorsProperty: ?colors,
+                },
+                id: feature.id,
+              ),
+            );
           }
         }
       case GeometryType.polygon:
@@ -297,6 +453,14 @@ List<TileFeature> sliceFeatures(
         ),
       );
     }
+  }
+
+  for (final feature in features) {
+    // A shape that runs on past the antimeridian (longitudes past ±180)
+    // is drawn on the other side of the world too.
+    slice(feature, 0);
+    if (feature.maxX > 1) slice(feature, -1);
+    if (feature.minX < 0) slice(feature, 1);
   }
   return out;
 }

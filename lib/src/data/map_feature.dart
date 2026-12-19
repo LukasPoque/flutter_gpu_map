@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ui' show Color;
 
 import 'package:flutter/foundation.dart';
 
@@ -27,6 +28,8 @@ class MapFeature {
     this.holes = const [],
     this.properties = const {},
     this.id,
+    this.pointColors,
+    this.geodesic = false,
   }) : _points = null;
 
   /// A point.
@@ -44,20 +47,35 @@ class MapFeature {
   }) : type = GeometryType.point,
        paths = const [],
        _points = positions,
-       holes = const [];
+       holes = const [],
+       pointColors = null,
+       geodesic = false;
 
-  /// A line through [points].
+  /// A line through [points]. [pointColors], one per point, color the
+  /// line for a `LineStyle` with `pointColors`. With [geodesic] the line
+  /// follows great circles.
   MapFeature.line(
     List<LatLng> points, {
     Map<String, Object?> properties = const {},
     Object? id,
-  }) : this.lines([points], properties: properties, id: id);
+    List<Color>? pointColors,
+    bool geodesic = false,
+  }) : this.lines(
+         [points],
+         properties: properties,
+         id: id,
+         pointColors: pointColors == null ? null : [pointColors],
+         geodesic: geodesic,
+       );
 
-  /// Several lines that share their properties.
+  /// Several lines that share their properties; [pointColors] has a list
+  /// of colors for each line.
   const MapFeature.lines(
     List<List<LatLng>> lines, {
     this.properties = const {},
     this.id,
+    this.pointColors,
+    this.geodesic = false,
   }) : type = GeometryType.lineString,
        paths = lines,
        _points = null,
@@ -124,6 +142,17 @@ class MapFeature {
 
   /// A name or number of your own for the feature.
   final Object? id;
+
+  /// For lines: a color for every point of every line, for a `LineStyle`
+  /// with `pointColors`: the speed or the height along a recorded track.
+  /// A line whose list does not have one color per point has none.
+  final List<List<Color>>? pointColors;
+
+  /// For lines: whether the line follows the shortest way on the globe
+  /// from each point to the next (a great circle), as a flight does,
+  /// instead of a straight line on the flat map. Such a line also crosses
+  /// the antimeridian the short way.
+  final bool geodesic;
 
   /// The geometry as [paths], also for a feature of points.
   List<List<LatLng>> get geometry => _points == null ? paths : [_points];

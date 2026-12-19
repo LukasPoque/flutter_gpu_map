@@ -4,15 +4,26 @@
 // Vertex streams (see FlatMeshData):
 //   position  x, y, z      tile-local scene units, origin at the tile center;
 //                          y is the height of the ground (0 on a flat map)
-//   normal    ex, side, ez stroke extrusion direction; side is -1/0/+1
+//   normal    ex, side, ez stroke extrusion direction; side is -1/0/+1,
+//                          and 3/4/5 (side + 4) on a patterned line
 //                          a patterned fill has side 2 and carries the size
 //                          of one repeat of its pattern in ex, ez
 //   uv        w0, w1       stroke width in pixels at the style zoom and one closer
-//   uv1       dx, dz       slope of the ground beside a stroke (0 on a flat map)
-//   tangent   d, dash, gap distance along the line; dash pattern in line widths
+//   uv1       dx, dz       slope of the ground beside a stroke (0 on a flat map);
+//                          on a line with an offset instead the direction a
+//                          positive offset moves the vertex in
+//   tangent   d, dash, offset, trim
+//                          d: distance along the line
+//                          dash: dash and gap in line widths, packed (see
+//                          packDash); the opacity of a patterned line
+//                          offset: offset in pixels at the style zoom and one
+//                          closer, packed (see packOffsets); 0 for none
+//                          trim: slot and progress along the line, packed
+//                          (see packTrim); 0 for a line that is not trimmed
 //                          a patterned fill carries its rectangle in the
 //                          sprite sheet: u, v, width, height
-//   color     linear rgba, straight alpha
+//   color     linear rgba, straight alpha; a patterned line carries its
+//             rectangle in the sprite sheet: u, v, width, height
 material {
   name: "GpuMapFlat",
   shading_model: unlit,
@@ -20,8 +31,10 @@ material {
   culling: none,
 
   parameters: [
-    // The style's sprite sheet, for patterned fills.
+    // The style's sprite sheet, for patterned fills and lines.
     { type: sampler2d, name: sprites, hint: default_white },
+    // The size of the sprite sheet in pixels.
+    { type: vec2, name: sprite_size, default: [1, 1] },
     // The camera zoom minus the zoom the tile was styled for.
     { type: float, name: zoom_t, default: 0.0 },
     // Scene units covered by one logical pixel at the map center.
@@ -43,6 +56,9 @@ material {
     { type: vec4, name: globe, default: [0, 6378137, 0, 0] },
     // Sine and cosine of the latitude of the camera's center.
     { type: vec2, name: globe_center, default: [0, 1] },
+    // The parts of trimmed lines that are not drawn: start and end of the
+    // progress along the line for slots 0 to 7, two slots per column.
+    { type: mat4, name: trims, default: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
   ],
 
   varyings: [
@@ -53,11 +69,14 @@ material {
     // w: extra alpha for strokes thinner than one pixel
     { type: vec4, name: stroke },
     { type: vec2, name: dash },
-    { type: float, name: fog },
-    // A patterned fill: the pattern's rectangle in the sprite sheet, and the
-    // size of one repeat (z is 1 for a patterned fill, else 0).
+    // A patterned fill or line: the pattern's rectangle in the sprite sheet,
+    // the size of one repeat of a fill, what it is (z: 1 a patterned fill,
+    // 2 a patterned line, else 0), and the opacity of a patterned line.
     { type: vec4, name: pattern_rect },
-    { type: vec3, name: pattern_size },
+    { type: vec4, name: pattern_size },
+    // x: progress along a trimmed line; y, z: the part that is not drawn;
+    // w: how far into the fog toward the horizon (0 to 1).
+    { type: vec4, name: trim_fog },
     // x: positive where the globe faces the camera, y: how far east or west
     // of the camera's center the flat map is here, in half turns.
     { type: vec2, name: globe_side },
@@ -92,45 +111,78 @@ vertex {
     return mix(p, on, t);
   }
 
+  // Two numbers of 0 to 4095 packed into one.
+  vec2 Unpack(float code) {
+    float high = floor(code / 4096.0);
+    return vec2(high, code - high * 4096.0);
+  }
+
   void Vertex(inout VertexInputs vertex) {
     float t = clamp(material_params.zoom_t, -1.0, 2.0);
     float width_px = max(mix(vertex.uv.x, vertex.uv.y, t), 0.0);
     float is_stroke = step(0.0001, vertex.uv.x + vertex.uv.y);
-    float is_pattern = step(1.5, vertex.normal.y);
-    pattern_rect = vertex.tangent;
-    pattern_size = vec3(vertex.normal.xz, is_pattern);
+    float kind = vertex.normal.y;
+    float is_fill_pattern = step(1.5, kind) * (1.0 - step(2.5, kind));
+    float is_line_pattern = step(2.5, kind);
+    float side = kind - 4.0 * is_line_pattern;
+    float is_line = is_stroke * (1.0 - is_fill_pattern);
+
+    pattern_rect = mix(vertex.tangent, vertex.color, is_line_pattern);
+    pattern_size = vec4(
+        vertex.normal.xz * is_fill_pattern,
+        is_fill_pattern + 2.0 * is_line_pattern,
+        vertex.tangent.y);
+
+    // Dashes and offsets, unpacked.
+    float dash_code = vertex.tangent.y * is_line * (1.0 - is_line_pattern);
+    dash = Unpack(dash_code) / 64.0;
+    float offset_code = vertex.tangent.z * is_line;
+    float has_offset = step(0.5, offset_code);
+    vec2 offsets = (Unpack(offset_code) - 2048.0) / 16.0;
+    float offset_px = mix(offsets.x, offsets.y, t) * has_offset;
+
+    // The trimmed part of the line.
+    float trim_code = vertex.tangent.w * is_line;
+    float slot = floor((trim_code - 1.0) * 0.5);
+    vec2 range = vec2(0.0);
+    if (trim_code > 0.5) {
+      vec4 column = material_params.trims[int(clamp(floor(slot * 0.5), 0.0, 3.0))];
+      range = mod(slot, 2.0) < 0.5 ? column.xy : column.zw;
+    }
+    float progress = trim_code - 1.0 - 2.0 * slot;
 
     // Strokes are never drawn thinner than a pixel; they fade out instead.
     float half_px = max(0.5 * width_px, 0.5);
     // One extra pixel on each side leaves room for the anti-aliased edge.
     float reach_px = (half_px + 1.0) * is_stroke;
-    vec2 offset = vertex.normal.xz * (reach_px * material_params.units_per_pixel) *
-        (1.0 - is_pattern);
+    vec2 offset = (vertex.normal.xz * reach_px * (1.0 - is_fill_pattern) +
+        vertex.uv1 * offset_px) * material_params.units_per_pixel;
 
     vertex.world_position.x += offset.x;
     vertex.world_position.z += offset.y;
-    // The edges of a stroke follow the ground the line lies on.
-    vertex.world_position.y += dot(offset, vertex.uv1);
-    vec2 side;
+    // The edges of a stroke follow the ground the line lies on; a line with
+    // an offset lies at the height of the ground where it was built.
+    vertex.world_position.y += dot(offset, vertex.uv1) * (1.0 - has_offset);
+    vec2 globe;
     vertex.world_position =
-        GlobeBend(vertex.world_position, vertex.camera_position, side);
-    globe_side = side;
+        GlobeBend(vertex.world_position, vertex.camera_position, globe);
+    globe_side = globe;
     vertex.world_normal = vec3(0.0, 1.0, 0.0);
 
     tile_pos = (vertex.position.xz + offset) * material_params.inv_tile_size + 0.5;
     float width_units = max(width_px, 1.0) * material_params.units_per_pixel;
     stroke = vec4(
-        vertex.normal.y * reach_px * (1.0 - is_pattern),
+        side * reach_px * (1.0 - is_fill_pattern),
         mix(-1.0, half_px, is_stroke),
         vertex.tangent.x / width_units,
         min(width_px, 1.0));
-    dash = vertex.tangent.yz;
 
     float distance_to_camera = length(vertex.world_position - vertex.camera_position);
-    fog = clamp(
+    float fog = clamp(
         (distance_to_camera - material_params.fog_range.x) /
             max(material_params.fog_range.y - material_params.fog_range.x, 0.001),
         0.0, 1.0);
+    trim_fog = vec4(progress, range, fog);
   }
 }
 
@@ -152,15 +204,30 @@ fragment {
          (material_params.globe.x > 0.7 && globe_side.x < 0.0))) {
       discard;
     }
+    // Derivatives where every fragment computes them.
+    float stroke_pixel = max(fwidth(stroke.x), 0.0001);
+    float along_pixel = max(fwidth(stroke.z), 0.0001);
+    float trim_pixel = max(fwidth(trim_fog.x), 0.000001);
+    vec3 trim = trim_fog.xyz;
+    float fog = trim_fog.w;
 
     vec4 color = GetVertexColor();
-    if (pattern_size.z > 0.5) {
+    if (pattern_size.z > 0.5 && pattern_size.z < 1.5) {
       // Repeat the pattern over the ground, north up.
       vec2 ground = (tile_pos - 0.5) / material_params.inv_tile_size;
       vec2 cell = fract(ground / max(pattern_size.xy, vec2(0.0001)));
       vec4 texel = texture(sprites,
           pattern_rect.xy + vec2(cell.x, 1.0 - cell.y) * pattern_rect.zw);
       color = vec4(SpriteToLinear(texel.rgb), texel.a * color.a);
+    } else if (pattern_size.z > 1.5) {
+      // The picture as high as the line is wide, repeated along it at its
+      // own proportions, its top on the left of the line.
+      vec2 size = pattern_rect.zw * material_params.sprite_size + 1.0;
+      float along = fract(stroke.z * size.y / size.x);
+      float across = clamp(0.5 - 0.5 * stroke.x / max(stroke.y, 0.0001), 0.0, 1.0);
+      vec4 texel = texture(sprites,
+          pattern_rect.xy + vec2(along, across) * pattern_rect.zw);
+      color = vec4(SpriteToLinear(texel.rgb), texel.a * pattern_size.w);
     }
     float alpha = color.a * material_params.opacity *
         (1.0 - fog * material_params.fade_out);
@@ -168,14 +235,20 @@ fragment {
     if (stroke.y >= 0.0) {
       // Pixels covered per unit of the cross-line coordinate, so the edge
       // stays one screen pixel soft at any distance and tilt.
-      float pixel = max(fwidth(stroke.x), 0.0001);
-      float coverage = clamp((stroke.y - abs(stroke.x)) / pixel + 0.5, 0.0, 1.0);
+      float coverage = clamp((stroke.y - abs(stroke.x)) / stroke_pixel + 0.5, 0.0, 1.0);
       alpha *= coverage * stroke.w;
       if (dash.x > 0.0) {
         float phase = mod(stroke.z, dash.x + dash.y);
-        float edge = max(fwidth(stroke.z), 0.0001);
-        alpha *= clamp((dash.x - phase) / edge + 0.5, 0.0, 1.0) *
-                 clamp(phase / edge + 0.5, 0.0, 1.0);
+        alpha *= clamp((dash.x - phase) / along_pixel + 0.5, 0.0, 1.0) *
+                 clamp(phase / along_pixel + 0.5, 0.0, 1.0);
+      }
+      if (trim.z > trim.y) {
+        // A range that starts at the start of the line or ends at its end
+        // takes the caps there with it.
+        float start = trim.y <= 0.0 ? -1.0 : trim.y;
+        float end = trim.z >= 1.0 ? 2.0 : trim.z;
+        float inside = min(trim.x - start, end - trim.x);
+        alpha *= 1.0 - clamp(inside / trim_pixel + 0.5, 0.0, 1.0);
       }
     }
 

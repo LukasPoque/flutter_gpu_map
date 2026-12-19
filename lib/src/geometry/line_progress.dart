@@ -1,0 +1,244 @@
+import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' show Color;
+
+/// The property of a piece of a line in a tile that says how far along the
+/// whole line the piece starts, from 0 to 1. Only lines whose whole length
+/// is known have it: those of data of your own.
+const lineStartProperty = r'$start';
+
+/// The property of a piece of a line in a tile that says how far along the
+/// whole line the piece ends.
+const lineEndProperty = r'$end';
+
+/// The property of a piece of a line in a tile that holds the colors given
+/// for the points of the line, as [encodeColorStops] writes them.
+const lineColorsProperty = r'$colors';
+
+/// Colors by how far along a line they are: stops in ascending order of
+/// progress, with the colors (in their own space, sRGB) mixed in between.
+/// Two stops at the same progress make a sudden change; the later one
+/// holds from there on.
+class ColorStops {
+  /// Creates stops from their progress and their `r, g, b, a` (0 to 1,
+  /// four numbers per stop).
+  ColorStops(this.progress, this.rgba)
+    : assert(rgba.length == progress.length * 4);
+
+  /// Creates stops from `(progress, color)` pairs.
+  factory ColorStops.of(List<(double, Color)> stops) {
+    final progress = Float64List(stops.length);
+    final rgba = Float32List(stops.length * 4);
+    for (var i = 0; i < stops.length; i++) {
+      final (at, color) = stops[i];
+      progress[i] = at;
+      rgba
+        ..[i * 4] = color.r
+        ..[i * 4 + 1] = color.g
+        ..[i * 4 + 2] = color.b
+        ..[i * 4 + 3] = color.a;
+    }
+    return ColorStops(progress, rgba);
+  }
+
+  /// Where the stops are.
+  final Float64List progress;
+
+  /// Their colors, `r, g, b, a` from 0 to 1.
+  final Float32List rgba;
+
+  /// Writes the color at [at] into [out] (`r, g, b, a`): the first color
+  /// before the first stop, the last one after the last.
+  void sample(double at, List<double> out) {
+    final n = progress.length;
+    if (n == 0) {
+      out.setAll(0, const [0.0, 0.0, 0.0, 0.0]);
+      return;
+    }
+    // The first stop beyond [at].
+    var low = 0, high = n;
+    while (low < high) {
+      final middle = (low + high) >> 1;
+      if (progress[middle] > at) {
+        high = middle;
+      } else {
+        low = middle + 1;
+      }
+    }
+    if (low == 0 || low == n) {
+      final i = low == 0 ? 0 : n - 1;
+      for (var c = 0; c < 4; c++) {
+        out[c] = rgba[i * 4 + c];
+      }
+      return;
+    }
+    final i = low - 1;
+    final span = progress[low] - progress[i];
+    final t = span > 0 ? (at - progress[i]) / span : 1.0;
+    for (var c = 0; c < 4; c++) {
+      out[c] = rgba[i * 4 + c] + (rgba[low * 4 + c] - rgba[i * 4 + c]) * t;
+    }
+  }
+
+  /// The color at [at].
+  Color colorAt(double at) {
+    final out = List<double>.filled(4, 0);
+    sample(at, out);
+    return Color.from(alpha: out[3], red: out[0], green: out[1], blue: out[2]);
+  }
+
+  /// Where a line colored by these stops needs corners of its own: at
+  /// every stop, and in between where the color changes so much that
+  /// mixing it as light (which the vertex colors do) would look other than
+  /// mixing it as the style does, at most [step] of a channel apart.
+  Float64List breaks({double step = 0.125}) {
+    final out = <double>[];
+    for (var i = 0; i < progress.length; i++) {
+      out.add(progress[i]);
+      if (i + 1 == progress.length) break;
+      final span = progress[i + 1] - progress[i];
+      if (!(span > 0)) continue;
+      var change = 0.0;
+      for (var c = 0; c < 4; c++) {
+        change = math.max(
+          change,
+          (rgba[(i + 1) * 4 + c] - rgba[i * 4 + c]).abs(),
+        );
+      }
+      final pieces = (change / step).ceil();
+      for (var k = 1; k < pieces; k++) {
+        out.add(progress[i] + span * k / pieces);
+      }
+    }
+    return Float64List.fromList(out);
+  }
+}
+
+/// [progress] and [colors] of the stops of a line, in the few characters
+/// a property of a tile can hold: for each stop its progress (32-bit
+/// float) and its color (ARGB), in base64.
+String encodeColorStops(List<double> progress, List<Color> colors) {
+  final bytes = ByteData(progress.length * 8);
+  for (var i = 0; i < progress.length; i++) {
+    bytes
+      ..setFloat32(i * 8, progress[i], Endian.little)
+      ..setUint32(i * 8 + 4, colors[i].toARGB32(), Endian.little);
+  }
+  return base64.encode(bytes.buffer.asUint8List());
+}
+
+/// The stops [encodeColorStops] wrote, or null when [code] is not such.
+ColorStops? decodeColorStops(String code) {
+  final Uint8List raw;
+  try {
+    raw = base64.decode(code);
+  } on FormatException {
+    return null;
+  }
+  if (raw.isEmpty || raw.length % 8 != 0) return null;
+  final bytes = ByteData.sublistView(raw);
+  final n = raw.length ~/ 8;
+  final progress = Float64List(n);
+  final rgba = Float32List(n * 4);
+  for (var i = 0; i < n; i++) {
+    progress[i] = bytes.getFloat32(i * 8, Endian.little);
+    final argb = bytes.getUint32(i * 8 + 4, Endian.little);
+    rgba
+      ..[i * 4] = ((argb >> 16) & 0xFF) / 255
+      ..[i * 4 + 1] = ((argb >> 8) & 0xFF) / 255
+      ..[i * 4 + 2] = (argb & 0xFF) / 255
+      ..[i * 4 + 3] = ((argb >> 24) & 0xFF) / 255;
+  }
+  return ColorStops(progress, rgba);
+}
+
+/// For every point of [line] (interleaved `x, z`) how far along the whole
+/// line it is, for a piece of line that runs from progress [start] to
+/// [end]: in proportion to the distance along the piece.
+Float64List progressAlong(Float64List line, double start, double end) {
+  final n = line.length ~/ 2;
+  final out = Float64List(n);
+  var total = 0.0;
+  for (var i = 1; i < n; i++) {
+    final dx = line[i * 2] - line[i * 2 - 2];
+    final dz = line[i * 2 + 1] - line[i * 2 - 1];
+    total += math.sqrt(dx * dx + dz * dz);
+    out[i] = total;
+  }
+  for (var i = 0; i < n; i++) {
+    out[i] = total > 0 ? start + (end - start) * out[i] / total : start;
+  }
+  return out;
+}
+
+/// [line] (interleaved `x, z`) with a point of its own wherever one of
+/// [at] (ascending) lies between two of its points by [progress], and the
+/// progress of every point of the result.
+({Float64List line, Float64List progress}) splitAt(
+  Float64List line,
+  Float64List progress,
+  Float64List at,
+) {
+  final n = progress.length;
+  final points = <double>[];
+  final values = <double>[];
+  for (var i = 0; i < n; i++) {
+    points
+      ..add(line[i * 2])
+      ..add(line[i * 2 + 1]);
+    values.add(progress[i]);
+    if (i + 1 == n || at.isEmpty) continue;
+    final p0 = progress[i], p1 = progress[i + 1];
+    if (p0 == p1) continue;
+    final low = math.min(p0, p1), high = math.max(p0, p1);
+    // The first break past [low].
+    var first = 0, last = at.length;
+    while (first < last) {
+      final middle = (first + last) >> 1;
+      if (at[middle] > low) {
+        last = middle;
+      } else {
+        first = middle + 1;
+      }
+    }
+    final inside = <double>[
+      for (var k = first; k < at.length && at[k] < high; k++) at[k],
+    ];
+    if (p0 > p1) inside.setAll(0, inside.reversed.toList());
+    for (final value in inside) {
+      final t = (value - p0) / (p1 - p0);
+      points
+        ..add(line[i * 2] + (line[i * 2 + 2] - line[i * 2]) * t)
+        ..add(line[i * 2 + 1] + (line[i * 2 + 3] - line[i * 2 + 1]) * t);
+      values.add(value);
+    }
+  }
+  return (
+    line: Float64List.fromList(points),
+    progress: Float64List.fromList(values),
+  );
+}
+
+double _srgbToLinear(double c) =>
+    c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
+
+/// The linear `r, g, b, a` of [stops] at every point of [progress], with
+/// the alpha times [opacity]: the vertex colors of a line.
+Float32List linearColorsAt(
+  ColorStops stops,
+  Float64List progress,
+  double opacity,
+) {
+  final out = Float32List(progress.length * 4);
+  final color = List<double>.filled(4, 0);
+  for (var i = 0; i < progress.length; i++) {
+    stops.sample(progress[i], color);
+    out
+      ..[i * 4] = _srgbToLinear(color[0])
+      ..[i * 4 + 1] = _srgbToLinear(color[1])
+      ..[i * 4 + 2] = _srgbToLinear(color[2])
+      ..[i * 4 + 3] = color[3] * opacity;
+  }
+  return out;
+}

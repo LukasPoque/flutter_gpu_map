@@ -4,7 +4,9 @@ import 'dart:ui' show Color;
 import 'package:http/http.dart' as http;
 
 import '../camera/map_camera.dart';
+import '../data/map_data.dart';
 import '../geo/lat_lng.dart';
+import '../layers/data_layer.dart';
 import '../layers/heatmap_layer.dart';
 import '../layers/hillshade_layer.dart';
 import '../layers/map_layer.dart';
@@ -41,8 +43,10 @@ import 'zoom_value.dart';
 /// is honored by drawing the layer once per case.
 ///
 /// [loadDocument] reads a style as a whole instead: every vector source,
-/// `raster` and `hillshade` layers, and the terrain, sky and camera the
-/// style names.
+/// `geojson` sources as data of the app's own (`DataLayer`), `raster` and
+/// `hillshade` layers, and the terrain, sky and camera the style names.
+/// `line-gradient` and `line-trim-offset` are read, as in MapLibre, from
+/// layers of GeoJSON sources with `lineMetrics`.
 ///
 /// What is not read: expressions that compute with feature properties.
 /// Those are replaced by their default, and reported to
@@ -116,6 +120,9 @@ abstract final class MapStyleJson {
   ///
   /// Throws a [FormatException] when the response is not a style document,
   /// and an [http.ClientException] when it cannot be downloaded.
+  ///
+  /// The GeoJSON of `geojson` sources that the style gives by its address
+  /// is downloaded too.
   static Future<MapStyleDocument> loadDocument(
     String url, {
     http.Client? httpClient,
@@ -123,14 +130,45 @@ abstract final class MapStyleJson {
     String? language,
     Map<String, String>? fonts,
     void Function(String warning)? onWarning,
-  }) async => parseDocument(
-    await _download(url, httpClient, headers),
-    baseUri: Uri.parse(url),
-    language: language,
-    headers: headers,
-    fonts: fonts,
-    onWarning: onWarning,
-  );
+  }) async {
+    final client = httpClient ?? http.Client();
+    try {
+      final json = await _download(url, client, headers);
+      final base = Uri.parse(url);
+      // The GeoJSON sources the style gives by their address.
+      final geoJson = <String, Object?>{};
+      final sources = json['sources'];
+      if (sources is Map<String, Object?>) {
+        for (final MapEntry(:key, :value) in sources.entries) {
+          if (value is! Map || value['type'] != 'geojson') continue;
+          final data = value['data'];
+          if (data is! String) continue;
+          try {
+            geoJson[key] = await _downloadJson(
+              Uri.decodeFull(base.resolve(data).toString()),
+              client,
+              headers,
+            );
+          } on Exception catch (error) {
+            onWarning?.call(
+              'The GeoJSON of source "$key" is not there: $error',
+            );
+          }
+        }
+      }
+      return _StyleReader(
+        json,
+        baseUri: base,
+        language: language,
+        headers: headers,
+        fonts: fonts,
+        onWarning: onWarning,
+        geoJson: geoJson,
+      ).readDocument();
+    } finally {
+      if (httpClient == null) client.close();
+    }
+  }
 
   static Future<Map<String, Object?>> _download(
     String url,
@@ -139,12 +177,7 @@ abstract final class MapStyleJson {
   ) async {
     final client = httpClient ?? http.Client();
     try {
-      final uri = Uri.parse(url);
-      final response = await client.get(uri, headers: headers);
-      if (response.statusCode != 200) {
-        throw http.ClientException('HTTP ${response.statusCode}', uri);
-      }
-      final Object? json = jsonDecode(utf8.decode(response.bodyBytes));
+      final json = await _downloadJson(url, client, headers);
       if (json is! Map<String, Object?> || json['layers'] is! List) {
         throw FormatException('Not a style document: $url');
       }
@@ -152,6 +185,19 @@ abstract final class MapStyleJson {
     } finally {
       if (httpClient == null) client.close();
     }
+  }
+
+  static Future<Object?> _downloadJson(
+    String url,
+    http.Client client,
+    Map<String, String> headers,
+  ) async {
+    final uri = Uri.parse(url);
+    final response = await client.get(uri, headers: headers);
+    if (response.statusCode != 200) {
+      throw http.ClientException('HTTP ${response.statusCode}', uri);
+    }
+    return jsonDecode(utf8.decode(response.bodyBytes));
   }
 
   /// Downloads the style document at [url] and converts it; see [parse].
@@ -197,7 +243,7 @@ abstract final class MapStyleJson {
 /// ```
 ///
 /// Layers of one vector source that the style draws in one go become one
-/// `VectorTileLayer`. Where the style puts a layer of another source in
+/// `VectorTileLayer`; those of a GeoJSON source a `DataLayer`. Where the style puts a layer of another source in
 /// between, they become two, and the labels of the two do not make room
 /// for each other.
 class MapStyleDocument {
@@ -313,6 +359,7 @@ class _StyleReader {
     this.headers = const {},
     Map<String, String>? fonts,
     this.onWarning,
+    this.geoJson = const {},
   }) : fonts = fonts == null
            ? null
            : {
@@ -330,6 +377,18 @@ class _StyleReader {
   final String? language;
   final Map<String, String> headers;
   final void Function(String warning)? onWarning;
+
+  /// The GeoJSON of the sources that give it by its address, by source:
+  /// downloaded by [MapStyleJson.loadDocument].
+  final Map<String, Object?> geoJson;
+
+  /// Whether the source of the layer being read knows how far along its
+  /// lines every point is (a GeoJSON source with `lineMetrics`), which
+  /// `line-gradient` and `line-trim-offset` need.
+  bool _lineMetrics = false;
+
+  /// The data of the GeoJSON sources, by source.
+  final _data = <String, MapData>{};
 
   final _warned = <String>{};
 
@@ -410,16 +469,19 @@ class _StyleReader {
             'labels do not make room for each other.',
           );
         }
+        final data = _data[id];
         out.add(
-          VectorTileLayer(
-            style: MapStyle(
-              name: sourcesDrawn.length == 1 ? name : '$name ($id)',
-              source: _vectorSource(id, _map(sources[id])),
-              background: background,
-              layers: run,
-              sprite: sprite,
-            ),
-          ),
+          data != null
+              ? DataLayer(data: data, styles: run, sprite: sprite)
+              : VectorTileLayer(
+                  style: MapStyle(
+                    name: sourcesDrawn.length == 1 ? name : '$name ($id)',
+                    source: _vectorSource(id, _map(sources[id])),
+                    background: background,
+                    layers: run,
+                    sprite: sprite,
+                  ),
+                ),
         );
       }
       runSource = null;
@@ -443,10 +505,15 @@ class _StyleReader {
           throw _Unsupported('it has no source');
         }
         if (_vectorLayerTypes.contains(type)) {
-          if (source['type'] != 'vector') {
+          final isGeoJson = source['type'] == 'geojson';
+          if (source['type'] != 'vector' && !isGeoJson) {
             throw _Unsupported('its source "$sourceId" has no vector tiles');
           }
-          final layers = _layer(layer, id);
+          // Data of a GeoJSON source is drawn as data of the app's own,
+          // whose lines are known as a whole.
+          if (isGeoJson) _geoJsonData(sourceId, source);
+          _lineMetrics = isGeoJson && source['lineMetrics'] == true;
+          final layers = _layer(layer, id, sourceLayer: isGeoJson ? '' : null);
           if (layers.isEmpty) continue;
           if (runSource != sourceId) flush();
           runSource = sourceId;
@@ -479,6 +546,28 @@ class _StyleReader {
       terrain: _terrain(sources),
       sky: _sky(),
       camera: _camera(),
+    );
+  }
+
+  /// The data of the GeoJSON source [id], made once.
+  MapData _geoJsonData(String id, Map<String, Object?> source) {
+    final known = _data[id];
+    if (known != null) return known;
+    var data = source['data'];
+    if (data is String) {
+      if (!geoJson.containsKey(id)) {
+        throw _Unsupported(
+          'the GeoJSON of its source "$id" is at an address, which only '
+          'MapStyleJson.loadDocument downloads',
+        );
+      }
+      data = geoJson[id];
+    }
+    if (data == null) throw _Unsupported('its source "$id" has no data');
+    return _data[id] = MapData.geoJson(
+      data,
+      maxZoom: ((source['maxzoom'] as num?)?.toInt() ?? 16).clamp(0, 22),
+      attribution: source['attribution'] as String?,
     );
   }
 
@@ -726,6 +815,52 @@ class _StyleReader {
     return stops;
   }
 
+  /// The colors along a line from its `line-gradient`: an `interpolate` or
+  /// a `step` over `line-progress`.
+  List<(double, Color)>? _lineGradient(Object? value) {
+    if (value == null) return null;
+    List<(double, Color)>? read() {
+      switch (value) {
+        case [
+          'interpolate' || 'interpolate-hcl' || 'interpolate-lab',
+          [_, ...],
+          ['line-progress'],
+          ...final rest,
+        ]:
+          final stops = <(double, Color)>[];
+          for (var i = 0; i + 1 < rest.length; i += 2) {
+            final t = rest[i];
+            final color = _color(rest[i + 1]);
+            if (t is! num || color == null) return null;
+            stops.add((t.toDouble(), color));
+          }
+          return stops.isEmpty ? null : stops;
+        case ['step', ['line-progress'], final first, ...final rest]:
+          // Steps: each color holds up to the next stop.
+          var color = _color(first);
+          if (color == null) return null;
+          final stops = <(double, Color)>[(0, color)];
+          for (var i = 0; i + 1 < rest.length; i += 2) {
+            final t = rest[i];
+            final next = _color(rest[i + 1]);
+            if (t is! num || next == null) return null;
+            stops
+              ..add((t.toDouble() - 1e-4, color!))
+              ..add((t.toDouble(), next));
+            color = next;
+          }
+          return stops..add((1, color!));
+      }
+      return null;
+    }
+
+    final stops = read();
+    if (stops == null) {
+      _warn('A line-gradient is not understood; the line has its color.');
+    }
+    return stops;
+  }
+
   MapTerrain? _terrain(Map<String, Object?> sources) {
     final terrain = _map(json['terrain']);
     final id = terrain['source'];
@@ -837,10 +972,16 @@ class _StyleReader {
 
   // ----------------------------------------------------------------- layers
 
-  List<StyleLayer> _layer(Map<String, Object?> layer, String id) {
+  List<StyleLayer> _layer(
+    Map<String, Object?> layer,
+    String id, {
+    String? sourceLayer,
+  }) {
     final type = layer['type'] as String;
-    final sourceLayer = layer['source-layer'];
-    if (sourceLayer is! String) throw _Unsupported('it has no source-layer');
+    sourceLayer ??= switch (layer['source-layer']) {
+      final String name => name,
+      _ => throw _Unsupported('it has no source-layer'),
+    };
     final rawFilter = layer['filter'];
     final filter = rawFilter == null ? null : _filter(rawFilter);
     final minZoom = (layer['minzoom'] as num?)?.toDouble() ?? 0;
@@ -933,6 +1074,10 @@ class _StyleReader {
       'line-cap',
       'line-join',
       'line-dasharray',
+      'line-offset',
+      'line-pattern',
+      'line-gradient',
+      'line-trim-offset',
     ],
     'circle': [
       'circle-radius',
@@ -1006,6 +1151,26 @@ class _StyleReader {
         );
       case 'line':
         final dash = _numbers(values['line-dasharray']);
+        var gradient = _lineGradient(values['line-gradient']);
+        var trim = switch (values['line-trim-offset']) {
+          [final num a, final num b] ||
+          [
+            'literal',
+            [final num a, final num b],
+          ] => (a.toDouble(), b.toDouble()),
+          _ => null,
+        };
+        if ((gradient != null || trim != null) && !_lineMetrics) {
+          // As in MapLibre: only lines known as a whole know how far
+          // along them a point is.
+          _warn(
+            'Layer "$id": line-gradient and line-trim-offset need a GeoJSON '
+            'source with "lineMetrics": true; the line is drawn whole, in '
+            'its color.',
+          );
+          gradient = null;
+          trim = null;
+        }
         return LineStyle(
           id: id,
           sourceLayer: sourceLayer,
@@ -1029,6 +1194,10 @@ class _StyleReader {
             _ => LineJoin.miter,
           },
           dash: dash != null && dash.length >= 2 ? [dash[0], dash[1]] : null,
+          offset: number('line-offset', 0),
+          pattern: _imageName(values['line-pattern']),
+          gradient: gradient,
+          trim: trim,
         );
       case 'fill-extrusion':
         return _extrusion(id, sourceLayer, filter, minZoom, maxZoom, values);

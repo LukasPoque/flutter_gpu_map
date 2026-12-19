@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import '../mvt/vector_tile.dart';
 import '../style/map_style.dart';
 import '../style/style_layer.dart';
+import 'line_mesher.dart';
 
 /// A feature of a tile that was found under a point.
 class FoundFeature {
@@ -76,7 +77,7 @@ bool _inPolygon(List<Int32List> rings, double x, double y) {
 
 /// The squared distance from ([x], [y]) to the line [path]; with [closed]
 /// also to the piece from its last point back to its first.
-double _distanceSquared(Int32List path, double x, double y, bool closed) {
+double _distanceSquared(List<num> path, double x, double y, bool closed) {
   var best = double.infinity;
   final n = path.length;
   if (n == 2) {
@@ -226,18 +227,36 @@ FoundFeature? findFeatureAt(
           }
         }
       case LineStyle():
-        if (layer.color.at(zoom).a * layer.opacity.at(zoom) <= 0) continue;
+        // A patterned line, or one colored along its length, is drawn
+        // whatever its color.
+        final alpha =
+            layer.pattern == null &&
+                layer.gradient == null &&
+                !layer.pointColors
+            ? layer.color.at(zoom).a
+            : 1.0;
+        if (alpha * layer.opacity.at(zoom) <= 0) continue;
         var width = layer.width.at(zoom);
         final gap = layer.gapWidth;
         if (gap != null) width = gap.at(zoom) + 2 * width;
         final within = (math.max(width, 1) / 2 * pixel + reach) * extent;
+        // A line with an offset is where it is drawn, beside its geometry.
+        // Tiles count rows to the south, so its right is the other way.
+        final offset = -layer.offset.at(zoom) * pixel * extent;
         for (final feature in source.features.reversed) {
           final closed = feature.type == GeometryType.polygon;
           if (!closed && feature.type != GeometryType.lineString) continue;
           if (filter != null && !filter.matches(feature)) continue;
           for (final path in feature.decodeGeometry()) {
-            if (path.length >= 4 &&
-                _distanceSquared(path, px, py, closed) <= within * within) {
+            if (path.length < 4) continue;
+            final List<num> drawn = offset == 0
+                ? path
+                : offsetLine(
+                    Float64List.fromList([for (final v in path) v.toDouble()]),
+                    offset,
+                    closed: closed,
+                  );
+            if (_distanceSquared(drawn, px, py, closed) <= within * within) {
               return FoundFeature(layer, feature);
             }
           }

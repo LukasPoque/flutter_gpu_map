@@ -52,7 +52,7 @@ What it draws:
 | Circles, heatmap | Points as circles, and the density of points as a heatmap |
 | Hit testing | What a tap hits on a 3D model: the place, the feature and its properties (BIM elements, buildings) |
 | Cache, offline | A cache for everything the map downloads, and region downloads for offline use |
-| Own data | GeoJSON, lines and areas of the app, drawn like a vector map; markers on the GPU with clusters |
+| Own data | GeoJSON, lines and areas of the app, drawn like a vector map; lines with gradients, colors per point, trims and great circles; markers on the GPU with clusters |
 | Taps | What a tap hits on a vector map, on own data and on markers, with the feature's properties |
 | Camera limits | An area the camera stays in, gestures that can be turned off one by one, an event when the camera rests |
 | Custom layers | Your own flutter_scene nodes on the map |
@@ -152,6 +152,8 @@ Where things are, by task:
 | What a tap hits on a vector layer | `lib/src/geometry/feature_query.dart`, `hitTest` in `vector_tile_renderer.dart` |
 | Gesture switches, camera bounds, idle event | `map_gestures.dart`, `map_controller.dart`, `_checkIdle` in `gpu_map.dart` |
 | Vector tile → triangles | `lib/src/geometry/tile_builder.dart`, `line_mesher.dart` |
+| Lines: offsets, patterns, gradients, trims | `line_mesher.dart`, `geometry/line_progress.dart`, `style/line_trims.dart`, `_buildLine` in `tile_builder.dart` |
+| Great circles, progress along own lines | `lib/src/data/geodesy.dart`, `data/data_tiles.dart` |
 | Vector tile lifecycle on the GPU | `lib/src/render/vector_tile_renderer.dart` |
 | Raster and hillshade tiles | `lib/src/render/raster_tile_renderer.dart`, `image_tile_layer.dart` |
 | Styles in Dart | `lib/src/style/style_layer.dart`, `map_styles.dart`, `map_theme.dart` |
@@ -463,6 +465,36 @@ const MapStyle(
 `sprite` names a sprite sheet in the MapLibre format (`sprite.json` and
 `sprite.png`, with `@2x` variants) for icons and fill patterns.
 
+**Lines.** A `LineStyle` can move its lines aside (`offset`: logical pixels
+to the right of the line, to the left when negative), draw them with an
+image of the sprite sheet (`pattern`: as high as the line is wide, its top
+on the left, repeated along the line at its own proportions; no dashes),
+color them along their length (`gradient`: `(progress, color)` pairs, from
+0 at the start of the line to 1 at its end; `pointColors`: the colors given
+for the points of a line of the app) and leave a range of them out
+(`trim`). Gradients, colors per point and trims need the progress along the
+line, which only lines whose whole length is known have: lines of data of
+the app (4.16). Lines of a tile server are cut at the edges of their tiles
+and keep their `color`; MapLibre likewise allows `line-gradient` only on
+GeoJSON sources with `lineMetrics`.
+
+```dart
+const LineStyle(
+  id: 'bus-lane',
+  sourceLayer: 'transportation',
+  color: ZoomColor(Color(0xFFD32F2F)),
+  width: ZoomDouble(2),
+  offset: ZoomDouble.stops([(14, 3), (18, 14)]),   // beside the road
+)
+const LineStyle(
+  id: 'rail',
+  sourceLayer: 'transportation',
+  color: ZoomColor(Color(0xFF000000)),
+  width: ZoomDouble(6),
+  pattern: 'railway',                              // the sleepers, repeated
+)
+```
+
 **MapLibre style JSON.** `MapStyleJson` reads MapLibre / Mapbox GL style
 documents: OpenFreeMap's Liberty, Bright and Positron, MapTiler's styles,
 styles from the [Maputnik](https://maputnik.github.io) editor.
@@ -490,7 +522,11 @@ GpuMap(layers: [VectorTileLayer(style: style)])
 * values that depend on the feature through `match`, `case` or a categorical
   property function: the layer is drawn once per case;
 * building heights and colors read from feature properties;
-* the style's sprite sheet: icons, road shields, one-way arrows, patterns.
+* the style's sprite sheet: icons, road shields, one-way arrows, patterns;
+* `line-offset` and `line-pattern`; `line-gradient` (an `interpolate` or
+  `step` over `line-progress`) and `line-trim-offset` only for layers of a
+  GeoJSON source with `lineMetrics` (4.14), and reported to `onWarning`
+  elsewhere.
 
 `MapStyleJson.load` gives the `MapStyle` of one vector source, with its
 `fill`, `line`, `circle`, `fill-extrusion` and `symbol` layers.
@@ -1030,6 +1066,7 @@ map layers, in the order the style draws them:
 | In the style | Becomes |
 | --- | --- |
 | The layers of a vector source, as long as no layer of another kind comes in between | One `VectorTileLayer` with a `MapStyle` |
+| The layers of a `geojson` source, likewise | One `DataLayer`; GeoJSON at an address is downloaded by `loadDocument` only |
 | A `raster` layer | A `RasterTileLayer` (source, tile size, `raster-opacity`) |
 | A `hillshade` layer | A `HillshadeLayer` (colors, strength, light direction) |
 | A `heatmap` layer | A `HeatmapLayer` |
@@ -1170,6 +1207,45 @@ PolygonLayer(
 These compare their shapes by value (points included), so building them
 inline is fine; a changed list is cut into tiles again, and what was on
 screen stays until the new tiles are there.
+
+**Lines of your own.** The lines of a `MapData` are known as a whole, so
+they can be colored along their length and trimmed:
+
+```dart
+MapData([
+  MapFeature.line(track, pointColors: speedColors),    // a color per point
+  MapFeature.line([berlin, newYork], geodesic: true),  // a great circle
+])
+
+PolylineLayer(
+  polylines: [
+    MapPolyline(points: route, gradient: [(0, Colors.green), (1, Colors.red)]),
+    MapPolyline(points: track, pointColors: speedColors),
+    MapPolyline(points: lane, offset: 4),               // 4 pixels to the right
+    MapPolyline(points: [tokyo, sanFrancisco], geodesic: true),
+    MapPolyline(points: route, trim: (0, travelled)),   // the travelled part hidden
+  ],
+)
+```
+
+The progress along a line is its share of the line's length on the ground
+(great-circle distances between its points), from 0 at the first point to
+1 at the last; every line of a `MapFeature.lines` has its own. A `LineStyle`
+with `gradient` colors by it, one with `pointColors: true` takes the colors
+of the points (one per point, mixed in between; others are drawn in
+`gradient` or `color`). `trim: (start, end)` leaves that range of progress
+out: `(0, travelled)` for a navigation app, which can change it every
+frame. A `PolylineLayer` built again with lines that differ only in their
+trims keeps its data and its tiles, and a `DataLayer` or `VectorTileLayer`
+whose style differs only in its trims keeps its tiles: the ranges are
+parameters of the material. A map layer has eight trims; every trimmed
+`MapPolyline` has a look of its own, and one with a border takes two.
+
+`geodesic: true` follows the great circle from each point to the next. Such
+a line crosses the antimeridian the short way: its longitudes run on past
+±180. Every shape of a `MapData` whose longitudes run past ±180 is drawn on
+both sides of the antimeridian, so a straight line across it is given as
+`[170, 190]` rather than `[170, -170]`, which goes the long way around.
 
 ### 4.17 Markers and clusters
 
@@ -1371,6 +1447,21 @@ Meshes are built for an integer "style zoom". Line widths between two zoom
 levels, the rise of buildings and the label billboards are computed in the
 vertex shader (`zoom_t`, `units_per_pixel`), so zooming between levels needs
 no new geometry.
+
+Lines carry more than a width. A line with an offset carries the direction
+its middle moves in (`offsetLine`), the same for every vertex of a corner,
+so that the joins are those of the moved line; the shader scales it by the
+offset in pixels. A patterned line carries its rectangle in the sprite
+sheet instead of a color, and the fragment shader repeats the picture along
+the line at its proportions (`sprite_size`). A gradient is a color per
+vertex: the line gets a corner at every stop, and between stops wherever
+the color changes by more than an eighth of a channel, so that the colors,
+mixed as light from corner to corner, look as the style mixes them
+(`ColorStops.breaks` in `geometry/line_progress.dart`). A trimmed line
+carries its trim slot and the progress of every vertex; the ranges of the
+slots are the `trims` parameter of `flat.fmat`, set every frame from the
+style (`style/line_trims.dart`). A style that differs from the last one
+only in its trims keeps the tiles (`onlyTrimsDiffer`).
 
 Every tile on screen has its own material instance, because parameters such
 as the clip rectangle differ per tile. `FmatTemplate` loads a compiled
@@ -1609,6 +1700,20 @@ Only the layers of a style go to the build isolate (`MapStyle.layersOnly`,
 applied by `TileBuildJob`): a sprite sheet is a `ui.Image` and cannot be
 sent, and a source in memory would drag the whole data along.
 
+Lines are known as a whole here, which a tile server cannot offer. For every
+point of a line `ProjectedFeature.of` notes how far along the line it is
+(on the ground, `lineProgressOf` in `data/geodesy.dart`), after a
+`geodesic` line was cut into steps of at most 0.25° along its great circles
+(`greatCircleLine`, with longitudes that run on past ±180). `sliceFeatures`
+makes every piece of such a line a feature of its own, with `$start` and
+`$end`, the progress where the piece begins and ends (`clipLineAlong`);
+within the piece the tile builder goes by the distance on the flat map.
+Colors given per point travel as `$colors`: the stops of the piece in
+base64, where of points closer together than a unit of the tile the first
+is kept. A shape that reaches past the east or west edge of the world is
+cut a second time, shifted by the width of the world, so that it shows on
+the other side of the antimeridian as well.
+
 ### 5.15 Clusters and markers
 
 `ClusterIndex` (`data/clustering.dart`) clusters the points of a `MapData`
@@ -1648,7 +1753,8 @@ with the piece of the line of sight between roof height and base height
 (first crossing wins, nearest building wins); then the style layers from
 the top down, fills by point in polygon, lines by distance against half
 their width, circles against their radius, the latter two widened by five
-pixels at the depth of the point.
+pixels at the depth of the point. A line with an offset is tested where it
+is drawn (`offsetLine`).
 
 ### 5.17 Materials
 
@@ -1673,6 +1779,16 @@ committed or published.
 
 Each file starts with a comment that lists its vertex streams. The builders
 in `geometry/` and the materials share that layout; change both together.
+
+`flat.fmat` has more to carry than its streams have room for, so some hold
+two values (see its comment and the `pack*` functions of
+`geometry/line_mesher.dart`): the dash and the gap in one number, the
+offsets at two zooms in one, the trim slot and the progress in one. `uv1`
+holds the slope beside a stroke on terrain, or the direction of a line's
+offset; a patterned line carries its sprite rectangle in `color` and its
+opacity where other lines carry their dashes. The material has seven
+varyings of its own besides the seven of the engine; GLES 3 guarantees
+fifteen.
 
 ## 6. Developing
 
@@ -1730,7 +1846,9 @@ HTTP clients), sky colors, fonts, circles, heatmaps (with a small vector
 tile writer in the test), style documents, the features and property
 tables of 3D models (with glTF and b3dm files built in the test), and the
 widget's fallback without Flutter GPU, own data (GeoJSON, tile writer,
-slicing, the layers made from shapes), clusters and markers, the feature
+slicing, the layers made from shapes), lines (offsets, patterns,
+gradients, colors per point, trims, great circles, GeoJSON sources of style
+documents; `lines_test.dart`), clusters and markers, the feature
 query, taps, gesture switches, camera bounds and the idle event. `tooling_test.dart`
 tests the scripts in `tool/`.
 
@@ -1767,6 +1885,7 @@ command line at every `&`.
 | `document` | `demo`, or the URL of a style to read as a whole |
 | `labels` | `0`: no names on Google's 3D Tiles |
 | `shapes` | `1`: a route, an area with a hole and named places of the app's own |
+| `lines` | `1`: lines of every kind over Berlin: a gradient, colors per point, two routes side by side (offsets), arrows (a pattern), a trim that moves, and flights along great circles (zoom out) |
 | `markers` | A number: that many markers on the GPU over Berlin; `cluster=0` shows them all |
 | `bounds` | `1`: keeps the camera over Berlin |
 | `padding` | `left,top,right,bottom` in pixels, e.g. `0,0,0,300`: a panel covers that part, the camera center moves to the middle of the rest |
@@ -2083,10 +2202,30 @@ shortest complete example, and the store tests in
   reach over space. No atmosphere or stars, only `spaceColor`.
 * **Own data:** cut into tiles on the UI thread, one tile at a time: fine
   for some hundred thousand points, not for millions. A change of the data
-  cuts everything again. Shapes that cross the antimeridian are not
-  wrapped. `PolylineLayer` and `PolygonLayer` compare all their points on
+  cuts everything again. A shape crosses the antimeridian only when its
+  longitudes run on past ±180 (lines with `geodesic` do so by themselves);
+  from 170 to -170 it goes the long way around the world, and one that
+  runs more than once around it is drawn once more only.
+  `PolylineLayer` and `PolygonLayer` compare all their points on
   every rebuild. Per-shape looks become one style layer each; shapes of one
   look are drawn together, not in list order across looks.
+* **Lines:** offsets reach 127 pixels, and a line moved further than the
+  buffer of its tiles reaches (16 pixels for data of the app) is cut at
+  tile edges; on a turn sharper than about 140° the moved line takes a
+  short cut, and on the inside of a tight bend a large offset folds over.
+  On terrain a line with an offset lies level across its width, at the
+  height of the ground where it is drawn at the zoom of its tile. A
+  pattern is one picture per style layer, without dashes or gradients, and
+  not mipmapped. Gradients and colors per point mix as light between
+  corners at most an eighth of a channel apart, which is close to the mix
+  of the style; `interpolate-hcl` and `interpolate-lab` mix like
+  `interpolate`. Within the piece of a line in one tile the progress goes
+  by the distance on the flat map, not on the ground: zoomed far out, a
+  color or the end of a trim can sit a little off along the line. Eight
+  trims per map layer (a `MapPolyline` with a border takes two); a tap
+  still finds the hidden part of a trimmed line. A great-circle line over a
+  pole stops where the map ends (85°), and between two points on opposite
+  sides of the Earth the line stays straight.
 * **Markers:** upright pictures without rotation; they do not make room
   for the labels of other layers (each layer places its own labels). The
   clusters of a `MapData` are computed when its first tile is asked for.
