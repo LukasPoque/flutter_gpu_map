@@ -171,8 +171,10 @@ class MapCache {
   /// offline use are made with.
   http.Client clientFor(String region) => _CachingClient(this, region);
 
-  /// The query parameters [defaultKey] leaves out: keys, tokens and
-  /// sessions, which change while the data behind them stays the same.
+  /// The query parameters [defaultKey] leaves out: keys, tokens, sessions
+  /// and the signatures of presigned addresses (Amazon S3, Google Cloud
+  /// Storage), which change while the data behind them stays the same. In
+  /// lower case: names are compared in any case.
   static const Set<String> volatileParameters = {
     'key',
     'api_key',
@@ -182,6 +184,15 @@ class MapCache {
     'session',
     'sig',
     'signature',
+    'x-amz-signature',
+    'x-amz-credential',
+    'x-amz-security-token',
+    'x-amz-date',
+    'x-amz-expires',
+    'x-goog-signature',
+    'x-goog-credential',
+    'x-goog-date',
+    'x-goog-expires',
   };
 
   /// [uri] without its fragment and without [volatileParameters]: the name
@@ -191,10 +202,7 @@ class MapCache {
     if (!uri.hasQuery) return uri.removeFragment().toString();
     final kept = <String>[
       for (final part in uri.query.split('&'))
-        if (part.isNotEmpty &&
-            !volatileParameters.contains(
-              Uri.decodeQueryComponent(part.split('=').first).toLowerCase(),
-            ))
+        if (part.isNotEmpty && !volatileParameters.contains(queryName(part)))
           part,
     ];
     final base = uri.removeFragment().replace(query: '').toString();
@@ -292,17 +300,24 @@ class MapCache {
     // the status 200.
     final partial =
         response.statusCode == 206 && request.headers.containsKey('range');
-    if ((!partial && !const {200, 204, 404}.contains(response.statusCode)) ||
-        isExceptionReport(response.bodyBytes)) {
+    final report = isExceptionReport(response.bodyBytes);
+    // A tile outside the area of a WMTS layer is a report too, and says
+    // "there is nothing here": kept as such, so that it is found offline.
+    final outOfRange =
+        report && exceptionCode(response.bodyBytes) == 'TileOutOfRange';
+    if (!outOfRange &&
+        ((!partial && !const {200, 204, 404}.contains(response.statusCode)) ||
+            report)) {
       return (null, response);
     }
     final entry = MapCacheEntry(
-      bytes: response.bodyBytes,
+      bytes: outOfRange ? Uint8List(0) : response.bodyBytes,
       storedAt: _now(),
-      statusCode: response.statusCode,
+      statusCode: outOfRange ? 404 : response.statusCode,
       headers: {
         for (final e in response.headers.entries)
-          if (_keptHeaders.contains(e.key.toLowerCase()))
+          if (_keptHeaders.contains(e.key.toLowerCase()) &&
+              !(outOfRange && e.key.toLowerCase() == 'content-type'))
             e.key.toLowerCase(): e.value,
       },
     );

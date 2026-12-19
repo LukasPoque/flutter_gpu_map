@@ -434,7 +434,14 @@ List<FoundFeature> findFeaturesIn(
     if (source == null) continue;
     final visible = switch (layer) {
       FillStyle() => layer.color.at(zoom).a * layer.opacity.at(zoom) > 0,
-      LineStyle() => layer.color.at(zoom).a * layer.opacity.at(zoom) > 0,
+      // A patterned line, or one colored along its length, is drawn
+      // whatever its color.
+      LineStyle() =>
+        (layer.pattern == null && layer.gradient == null && !layer.pointColors
+                    ? layer.color.at(zoom).a
+                    : 1.0) *
+                layer.opacity.at(zoom) >
+            0,
       ExtrusionStyle() => layer.opacity.at(zoom) > 0,
       CircleStyle() => true,
       SymbolStyle() => false,

@@ -155,8 +155,11 @@ class MapScaleBar extends StatelessWidget {
   });
 
   /// Draws the bar: one [MapScale], or two for [MapScaleUnits.both]
-  /// (metric first). A [Positioned] it returns places the bar in
-  /// `GpuMap.children`; the label for screen readers goes inside it.
+  /// (metric first). A [Positioned] (or [PositionedDirectional],
+  /// [AnimatedPositioned], [AnimatedPositionedDirectional]) it returns
+  /// places the bar in `GpuMap.children`; the label for screen readers goes
+  /// inside it. Another widget that positions itself in a [Stack] has to
+  /// be wrapped in one of these.
   final Widget Function(BuildContext context, List<MapScale> scales) builder;
 
   /// The units to measure in.
@@ -309,17 +312,15 @@ class MapZoomButtons extends StatelessWidget {
       listenable: controller,
       builder: (context, _) {
         final zoom = controller.camera.zoom;
-        void by(double levels) => controller.animateTo(
-          zoom: zoom + levels,
-          duration: const Duration(milliseconds: 300),
-        );
+        // Quick presses add up: each one goes a level past where the zoom
+        // is going, not where it is.
         return builder(
           context,
           MapZoomActions(
-            zoomIn: () => by(1),
-            zoomOut: () => by(-1),
+            zoomIn: () => controller.zoomSmoothlyBy(1),
+            zoomOut: () => controller.zoomSmoothlyBy(-1),
             canZoomIn: zoom < controller.maxZoom - 1e-6,
-            canZoomOut: zoom > controller.minZoom + 1e-6,
+            canZoomOut: zoom > controller.effectiveMinZoom + 1e-6,
             zoom: zoom,
           ),
         );
@@ -383,9 +384,10 @@ class MapLocateButton extends StatelessWidget {
   }
 }
 
-/// [built] read by screen readers as [label]. A [Positioned] stays the
-/// outermost widget, so that it still places the control in the map's
-/// [Stack].
+/// [built] read by screen readers as [label]. A [Positioned],
+/// [PositionedDirectional], [AnimatedPositioned] or
+/// [AnimatedPositionedDirectional] stays the outermost widget, so that it
+/// still places the control in the map's [Stack].
 Widget _withLabel(Widget built, String label) {
   Widget labelled(Widget child) =>
       Semantics(container: true, label: label, child: child);
@@ -398,6 +400,42 @@ Widget _withLabel(Widget built, String label) {
       bottom: built.bottom,
       width: built.width,
       height: built.height,
+      child: labelled(built.child),
+    ),
+    PositionedDirectional() => PositionedDirectional(
+      key: built.key,
+      start: built.start,
+      top: built.top,
+      end: built.end,
+      bottom: built.bottom,
+      width: built.width,
+      height: built.height,
+      child: labelled(built.child),
+    ),
+    AnimatedPositioned() => AnimatedPositioned(
+      key: built.key,
+      left: built.left,
+      top: built.top,
+      right: built.right,
+      bottom: built.bottom,
+      width: built.width,
+      height: built.height,
+      curve: built.curve,
+      duration: built.duration,
+      onEnd: built.onEnd,
+      child: labelled(built.child),
+    ),
+    AnimatedPositionedDirectional() => AnimatedPositionedDirectional(
+      key: built.key,
+      start: built.start,
+      top: built.top,
+      end: built.end,
+      bottom: built.bottom,
+      width: built.width,
+      height: built.height,
+      curve: built.curve,
+      duration: built.duration,
+      onEnd: built.onEnd,
       child: labelled(built.child),
     ),
     _ => labelled(built),

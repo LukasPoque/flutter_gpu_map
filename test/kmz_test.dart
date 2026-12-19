@@ -12,12 +12,15 @@ import 'package:flutter_test/flutter_test.dart';
 Uint8List deflate(List<int> data, {int level = 6}) =>
     Uint8List.fromList(ZLibEncoder(raw: true, level: level).convert(data));
 
-/// A zip archive of [files], each stored or compressed.
+/// A zip archive of [files], each stored or compressed. [claimedSize] is
+/// the size its central directory gives every file, in place of the true
+/// one.
 Uint8List zip(
   Map<String, List<int>> files, {
   bool compress = true,
   int flags = 0,
   bool dataDescriptor = false,
+  int? claimedSize,
 }) {
   final out = BytesBuilder();
   final directory = BytesBuilder();
@@ -57,7 +60,7 @@ Uint8List zip(
     u32(directory, 0);
     u32(directory, 0);
     u32(directory, body.length);
-    u32(directory, data.length);
+    u32(directory, claimedSize ?? data.length);
     u16(directory, nameBytes.length);
     u16(directory, 0);
     u16(directory, 0);
@@ -143,6 +146,24 @@ void main() {
         expect(() => inflate(broken), throwsFormatException);
       }
     });
+
+    test('broken bytes throw a FormatException or make something', () {
+      final good = deflate(text);
+      for (var round = 0; round < 2000; round++) {
+        final bytes = Uint8List.fromList(good);
+        for (var k = 0; k <= random.nextInt(4); k++) {
+          bytes[random.nextInt(bytes.length)] = random.nextInt(256);
+        }
+        final end = random.nextBool()
+            ? bytes.length
+            : random.nextInt(bytes.length);
+        try {
+          inflate(bytes, end: end);
+        } on FormatException {
+          // What the decoder may throw.
+        }
+      }
+    });
   });
 
   group('readZip', () {
@@ -169,6 +190,23 @@ void main() {
           expect(entries[1].isDirectory, isTrue);
         }
       }
+    });
+
+    test('does not trust the size the archive claims', () {
+      final text = utf8.encode(_kml);
+      for (final claimed in [0xFFFFFFF0, 3, 0]) {
+        final entry = readZip(
+          zip({'doc.kml': text}, claimedSize: claimed),
+        ).single;
+        final content = entry.read();
+        expect(content, text);
+        // DEFLATE makes at most 1032 bytes of one: room for more than
+        // that is not taken, whatever the archive says.
+        expect(content.buffer.lengthInBytes, lessThan(1 << 20));
+      }
+      // The size given, when it is true, is taken as it is.
+      final exact = readZip(zip({'doc.kml': text})).single.read();
+      expect(exact.buffer.lengthInBytes, text.length);
     });
 
     test('refuses what is not a zip archive, or one it cannot read', () {

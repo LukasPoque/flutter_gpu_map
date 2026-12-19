@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
@@ -274,7 +275,11 @@ List<int> properties(List<Column> columns, Map<int, Object> values) {
         data.setUint32(0, value as int, Endian.little);
         out.add(bytes(4));
       case Column.long || Column.ulong:
-        data.setInt64(0, value as int, Endian.little);
+        // In two halves: ByteData has no 64-bit accessors on the web.
+        final low = (value as int) & 0xFFFFFFFF;
+        data
+          ..setUint32(0, low, Endian.little)
+          ..setInt32(4, (value - low) ~/ 0x100000000, Endian.little);
         out.add(bytes(8));
       case Column.float:
         data.setFloat32(0, value as double, Endian.little);
@@ -623,6 +628,92 @@ void main() {
         MapFeature.fromFlatGeobuf(fgb(type: point, features: const [])),
         isEmpty,
       );
+    });
+
+    // Reads past the end of a buffer throw a RangeError on native
+    // platforms and an ArgumentError on the web: both are caught.
+    test('a feature with a property cut off is left out', () {
+      final features = MapFeature.fromFlatGeobuf(
+        fgb(
+          type: point,
+          columns: [('n', Column.int32)],
+          features: [
+            // Column 0, then two of the four bytes of an Int.
+            (geometry(xy: [13.4, 52.5]), [0, 0, 1, 2]),
+            (geometry(xy: [13.5, 52.6]), properties([Column.int32], {0: 7})),
+          ],
+        ),
+      );
+      expect(features.single.properties, {'n': 7});
+    });
+
+    test('a header that points past its end', () {
+      final header = Uint8List.fromList([
+        ...[0x66, 0x67, 0x62, 3, 0x66, 0x67, 0x62, 0],
+        ...[4, 0, 0, 0],
+        // The root table at byte 65535 of a header of four.
+        ...[0xFF, 0xFF, 0, 0],
+      ]);
+      expect(
+        () => MapFeature.fromFlatGeobuf(header),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('header'),
+          ),
+        ),
+      );
+    });
+
+    test('a vector longer than the file', () {
+      final bytes = fgb(
+        type: point,
+        features: [
+          (geometry(xy: [1, 2]), const []),
+          (geometry(xy: [3, 4]), const []),
+        ],
+      );
+      // The length of the first vector of coordinates: 2 doubles.
+      final data = ByteData.sublistView(bytes);
+      var at = -1;
+      for (var i = 0; i + 4 <= bytes.length; i++) {
+        if (data.getUint32(i, Endian.little) == 2 &&
+            data.getFloat64(i + 4, Endian.little) == 1) {
+          at = i;
+          break;
+        }
+      }
+      expect(at, greaterThan(0));
+      data.setUint32(at, 0xFFFFFFF0, Endian.little);
+      final features = MapFeature.fromFlatGeobuf(bytes);
+      expect(features.single.geometry.single.single, const LatLng(4, 3));
+    });
+
+    test('files with broken bytes throw a FormatException or nothing', () {
+      final random = math.Random(9);
+      final good = fgb(
+        type: polygon,
+        columns: [('name', Column.string), ('n', Column.int32)],
+        features: [
+          for (var i = 0; i < 5; i++)
+            (
+              geometry(xy: [0, 0, 0, 1, 1, 1, 1, 0, 0, 0], ends: [5]),
+              properties([Column.string, Column.int32], {0: 'abc', 1: 7}),
+            ),
+        ],
+      );
+      for (var round = 0; round < 2000; round++) {
+        final bytes = Uint8List.fromList(good);
+        for (var k = 0; k <= random.nextInt(4); k++) {
+          bytes[8 + random.nextInt(bytes.length - 8)] = random.nextInt(256);
+        }
+        try {
+          MapFeature.fromFlatGeobuf(bytes);
+        } on FormatException {
+          // What the reader may throw.
+        }
+      }
     });
   });
 

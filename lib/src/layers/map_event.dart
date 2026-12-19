@@ -48,7 +48,11 @@ final class MapLayerReady extends MapEvent {
 /// gets there, after the frame that shows it.
 ///
 /// A tile that failed to load does not hold it back: it is reported as a
-/// [MapLoadError] and retried later.
+/// [MapLoadError] and retried later. While the camera follows a location
+/// that moves, the camera does not rest.
+///
+/// Only a map that draws sends it: in widget tests, where Flutter GPU is
+/// not available, it never comes.
 final class MapRendered extends MapEvent {
   /// Creates the event for the view of [camera].
   const MapRendered(this.camera);
@@ -89,7 +93,7 @@ final class MapLoadError extends MapEvent {
       _ => ('$error', null, null),
     };
     return MapLoadError(
-      message: _withoutQueries(message),
+      message: withoutSecrets(message),
       layer: layer,
       uri: uri == null ? null : _shown(uri),
       statusCode: status,
@@ -124,14 +128,21 @@ Uri _shown(Uri uri) => Uri(
   path: uri.path,
 );
 
-// An address inside a message, cut at its query.
-final _query = RegExp(r'(https?://[^\s?#]*)[?#][^\s,)]*');
+// An address inside a message: its scheme, a user part, the rest up to
+// the query, and the query or fragment.
+final _address = RegExp(
+  r'([a-zA-Z][a-zA-Z0-9+.-]*://)(?:[^\s/?#@]*@)?([^\s?#]*)(?:[?#][^\s,)]*)?',
+);
 
-String _withoutQueries(String text) =>
-    text.replaceAllMapped(_query, (m) => m.group(1)!);
+/// [text] with every address in it cut short of its user part, its query
+/// and its fragment, where keys and tokens are.
+@internal
+String withoutSecrets(String text) =>
+    text.replaceAllMapped(_address, (m) => '${m.group(1)}${m.group(2)}');
 
+// The status of an answer, as the fetcher writes it: "HTTP 404".
 int? _statusIn(String message) => int.tryParse(
-  RegExp(r'\b([1-5]\d\d)\b').firstMatch(message)?.group(1) ?? '',
+  RegExp(r'\bHTTP ([1-5]\d\d)\b').firstMatch(message)?.group(1) ?? '',
 );
 
 /// Decides, frame after frame, when a view is completely drawn: the first

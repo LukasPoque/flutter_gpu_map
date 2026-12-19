@@ -242,6 +242,59 @@ void main() {
       expect(line.last.geometry.single.single, const LatLng(6.5, 5.5));
     });
 
+    test('a broken hole is left out, a broken outline drops its polygon', () {
+      final square = [
+        [0, 0],
+        [0, 4],
+        [4, 4],
+        [4, 0],
+        [0, 0],
+      ];
+      final hole = [
+        [1, 1],
+        [2, 1],
+        [2, 2],
+        [1, 1],
+      ];
+      final features = MapFeature.fromTopoJson({
+        'type': 'Topology',
+        'objects': {
+          'yard': {
+            'type': 'Polygon',
+            'arcs': [
+              [0],
+              [99], // an arc that is not there
+              [1],
+              [double.infinity], // what jsonDecode makes of 1e400
+            ],
+          },
+          'islands': {
+            'type': 'MultiPolygon',
+            'arcs': [
+              [
+                [99],
+                [1],
+              ],
+              [
+                [0],
+                ['x'],
+              ],
+            ],
+          },
+        },
+        'arcs': [square, hole],
+      });
+      expect(features, hasLength(2));
+      final yard = features.first;
+      expect(yard.paths, hasLength(2));
+      expect(yard.holes, [1]);
+      expect(yard.paths[1].first, const LatLng(1, 1));
+      // The polygon whose outline is broken is left out, with its hole.
+      final islands = features.last;
+      expect(islands.paths.single.first, const LatLng(0, 0));
+      expect(islands.holes, isEmpty);
+    });
+
     test('what is not TopoJSON is refused', () {
       for (final broken in [
         '[]',

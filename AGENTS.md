@@ -76,7 +76,7 @@ State: version 0.1.1.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 850 tests, no GPU and no network needed |
+| Tests | `test/`, 892 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -329,18 +329,21 @@ Gestures:
 | Double tap | Zoom in |
 | Arrow keys / `+` `-` / Shift + arrows | Pan 100 px / zoom one level / turn 15° and tilt 10°, while the map has the focus |
 
-**Keyboard.** The map takes the focus when it is clicked or reached with
-Tab (`MapGestures` holds a `Focus`); only then do keys move it, so keys
-typed into a text field never do. `MapInteractions(keyboard: false)` turns
-it off.
+**Keyboard.** The map takes the focus when it is clicked with a mouse or
+reached with Tab (`MapGestures` holds a `Focus`); only then do keys move
+it, so keys typed into a text field never do. A finger on the map does not
+take the focus, which would close the soft keyboard of a text field.
+`MapInteractions(keyboard: false)` turns it off, and the map is then no
+stop of Tab either.
 
 **Accessibility.** The map is one semantics region: its label is
 `GpuMap.semanticsLabel` ("Map" by default), its value the place and zoom,
 and the increase and decrease actions zoom it. A `MapMarker` with a
 `semanticsLabel` is read with that label, as a button when it has an
 `onTap`. `MapScaleBar` reads "Scale: 200 m". When the platform asks for
-less motion (`MediaQuery.disableAnimations`), `animateTo`, `flyTo` and
-`fitBounds` jump to their end. Markers of a `MarkerLayer` are not read.
+less motion (`MediaQuery.disableAnimations`), `animateTo`, `flyTo`,
+`fitBounds`, the zoom buttons and the scroll wheel jump to their end.
+Markers of a `MarkerLayer` are not read.
 
 `GpuMap.interactions` turns single gestures off:
 `const MapInteractions(rotate: false, tilt: false)` for a map that stays
@@ -353,7 +356,11 @@ says whether a gesture, momentum or an animation is under way.
 ratio by default: the scene with its labels, and the credit line painted
 in the bottom right corner (data licenses ask for it on every picture);
 with `withChildren` the widgets of `GpuMap.children` too, exactly as on the
-screen. The map is drawn inside two `RepaintBoundary`s, one around the
+screen (so on a map 640 pixels wide or narrower the credits are behind
+the "i" button, and an `attributionBuilder` draws them as it does on the
+screen). Overlays of layers (the dot that `UserLocationLayer.dotBuilder`
+builds) are in the picture with `withChildren` only. The map is drawn
+inside two `RepaintBoundary`s, one around the
 scene and one around everything, and `toImage` reads them. Wait for a
 `MapRendered` first for a picture with everything loaded. Throws a
 `StateError` while the map is not on the screen.
@@ -683,12 +690,14 @@ const RasterTileSource.wmts(
 | `tileMatrixSet` | `GoogleMapsCompatible` | The identifier of the tile matrix set. |
 | `tileMatrix` | `{z}` | The identifier of the tile matrix of a zoom level, `{z}` for the zoom: `EPSG:3857:{z}` where the server puts the set before it. |
 | `format` | `image/png` | The image format of KVP requests; a RESTful template has it in its address. |
-| `parameters` | `{}` | More query parameters, a dimension such as `TIME` for example. |
+| `parameters` | `{}` | More query parameters, a dimension such as `TIME` for example. In a RESTful template a parameter fills the placeholder of its name instead (`{Time}`, the name in any case), encoded for a path. |
 | `tileSize` | 256 | 512 for a set of 512 pixel tiles. |
 | `minZoom`, `maxZoom` | 0, 19 | The tile matrices the server has. |
 
 A tile outside the area of the layer, which a WMTS server answers with the
-exception `TileOutOfRange`, is a tile with nothing in it.
+exception `TileOutOfRange`, is a tile with nothing in it. The cache keeps
+it as a tile that is not there (an empty `404` entry), so it is a tile
+with nothing in it offline too.
 
 The package reads no GetCapabilities document: the layer, the set and the
 template are copied from it. Other projections than Web Mercator cannot be
@@ -908,7 +917,7 @@ cached: `MapStyleJson.load(url, httpClient: cache.client)`, a single layer's
 | `maxAge` | How old an entry may be before the network is asked again. An old entry is still used when the network does not answer. Unchanged data is confirmed with an `ETag`. |
 | `honorServerExpiry` | Keep to the `Cache-Control` of the servers: `max-age` and `no-store`. |
 | `shouldCache` | Leave services out, for example by host. |
-| `keyOf` | The name an answer is stored under. By default the address without keys, tokens and sessions: tiles are found again after a token was renewed, and no secret is written to disk. |
+| `keyOf` | The name an answer is stored under. By default the address without keys, tokens, sessions and the signatures of presigned addresses (`X-Amz-…`, `X-Goog-…`): tiles are found again after a token was renewed, and no secret is written to disk. |
 | `stats` | Counts of hits, downloads, downloaded bytes and failures. |
 
 **Offline regions.** `download` fetches everything the given layers need
@@ -941,7 +950,9 @@ Tiles are counted in the zoom levels of the camera and fetched in the levels
 each source has. For vector layers the sprites come along; `sources` and
 `urls` add tile sets and single files. A download stops adding requests at
 `limit` (100 000 by default). The picture of an `ImageOverlayLayer.url`
-that lies on the region comes along too.
+that lies on the region comes along too. An area across the antimeridian
+has its west edge east of its east edge (170 to -170) or an east edge past
+180 (170 to 190); -180 to 180 is all around the world.
 
 **Stores.** `MapCache.open()` keeps files in the app's support folder (via
 `path_provider`). `MapCache(store: FileCacheStore(path))` puts them
@@ -1042,7 +1053,7 @@ the app builds every visual, in Material, Cupertino or anything else
 | --- | --- |
 | `MapCompass` | `bearing` (degrees clockwise from north) and `resetNorth` (animates to north, keeps the tilt). `hideWhenNorth` draws nothing while north is up. |
 | `MapScaleBar` | A list of `MapScale` (`width` in pixels, `meters`, `label`): a round distance (1, 2 or 5 times a power of ten) no longer than `maxWidth`, at the middle of the view. `units`: `MapScaleUnits.metric` (default), `imperial`, `nautical`, `both` (two bars). |
-| `MapZoomButtons` | `MapZoomActions`: `zoomIn`, `zoomOut` (one level, animated, around the middle of the view or of the padding), `canZoomIn`, `canZoomOut`, `zoom`. |
+| `MapZoomButtons` | `MapZoomActions`: `zoomIn`, `zoomOut` (one level, smoothly, around the middle of the view or of the padding; quick presses add up), `canZoomIn`, `canZoomOut` (at the lowest zoom that still fills the view), `zoom`. |
 
 Each rebuilds when the camera changes. Put them in `GpuMap.children`
 (returning a `Positioned`) or anywhere below the map: they find the
@@ -1070,8 +1081,11 @@ permission and has no plugin for it. Null draws nothing.
 **Following.** `controller.followMode`: `MapFollowMode.none`, `position`
 (the location stays in the middle of the view, or of the padding) or
 `heading` (also turned so that the heading points up). A drag of the map
-ends it; pinch zoom keeps it and zooms around the location; turning the
-map leaves `heading` for `position`. `MapLocateButton(builder:)` gives the
+ends it, and so does a camera move from code to another place (`flyTo`,
+`animateTo(center:)`, `fitBounds`, `jumpTo`): the app asked for that view.
+Pinch zoom keeps it and zooms around the location, also when one finger
+lifts before the other; turning the map, by hand or from code, leaves
+`heading` for `position`. `MapLocateButton(builder:)` gives the
 mode and a press that goes none → position → heading → position.
 
 ### 4.13 Sky
@@ -1485,8 +1499,9 @@ with `handlesDrags`, and the layer that was hit returns a `MapLayerDrag`
 
 **Popups.** `MapPopup(position:, child:)` stands above a place
 (`alignment` bottom center, moved by `offset`) and keeps `margin` from the
-edges of the map, leaving its place if it has to; it is not shown while the
-place is out of view. Its look, pointer tail included, is the app's.
+edges of the map, leaving its place if it has to; while the place is out
+of view it is hidden (`Offstage`), and its content keeps its state. Its
+look, pointer tail included, is the app's.
 
 **Totals.** `MapClustering.totals` gives every cluster totals of a
 property of its points, as further properties under the names given:
@@ -1568,9 +1583,11 @@ mouse cursor over the layer; a layer with `onTap` shows
 lists what the layers draw there (the whole view without an area): the
 features of vector layers that lie on the ground under the area (an area
 that overlaps, a line that crosses it, a point in it, a building by its
-footprint) and the labels and markers that show in it. Each feature comes
-once per style layer that draws it, also when it is cut into several
-tiles. 3D Tiles models are not listed. `position` is a place of the
+footprint) and the labels and markers that show in it. A feature with an
+id (and every feature of the app's data) comes once per style layer that
+draws it, also when it is cut into several tiles; one without an id once
+per tile it lies in, as MapLibre lists them. 3D Tiles models are not
+listed. `position` is a place of the
 feature in the area.
 
 **Feature state.** Values that the app gives one feature, and that the
@@ -1599,8 +1616,11 @@ Values are numbers, texts and booleans. Style documents read
 layer per branch, as for properties.
 
 A change builds again only the tiles that hold the feature, from the bytes
-the layer keeps; until a tile is ready its old mesh stays on screen, and
-its labels are kept when no symbol layer reads a state.
+the layer keeps; until a tile is ready its old mesh stays on screen, its
+buildings keep standing, and its labels are kept when no symbol layer
+reads a state. Taps, hover and `renderedFeatures` see the states as the
+tiles draw them: a layer shown only for `selected` reports what it
+shows.
 
 A custom layer takes part through `MapLayer.handlesTaps` /
 `MapLayer.handleTap` and `MapLayerRenderer.hitTest`, in hover through
@@ -1613,8 +1633,8 @@ There are no ready-made sources for satellite images and traffic: their
 providers need keys or have terms an app has to agree to. They are added as
 a `RasterTileLayer` with one of the sources of 4.6. The credit line of the
 map is plain text; a link or a logo that a provider asks for is the app's
-to show. Keys in the `key`, `apiKey` or `token` query parameter are not
-written to the cache (`MapCache.defaultKey`), and no error message shows a
+to show. Keys in the `key`, `apiKey` or `token` query parameter, and the
+signatures of presigned addresses, are not written to the cache (`MapCache.defaultKey`), and no error message shows a
 query. A key can also go in `headers`.
 
 **EOxCloudless (Sentinel-2) by EOX**, without a key, as WMTS:
@@ -1799,6 +1819,12 @@ at all, are read. One with brotli or zstd compression, or with tiles that
 do not fit the source (images for a `VectorTileSource`), shows nothing and
 says why once in the log; `pmtiles convert` writes such an archive again
 with gzip.
+
+A broken archive gives a `PMTilesException`: numbers of 2^53 or more in
+its header or directories, a directory or metadata longer than 16 MiB (not
+read), data that cannot be unpacked. An archive that changes on its server
+while it is read is read anew once; when it changes again, that is a
+`PMTilesException` too.
 
 **MBTiles and other stores.** An MBTiles file is an SQLite database, and
 the package has no SQLite in it. `VectorTileSource.memory` and
@@ -1991,12 +2017,24 @@ camera and the widget size, calls `frame(MapFrame)` on every renderer, and
 draws the scene. The map draws only while something changes: camera moves,
 animations, or a renderer that called `host.requestFrame()`.
 
+The camera's near plane is 2 % of its distance, the far plane half again
+the far end of the view. The scene's `fitNearPlane` is off: flutter_scene
+would raise the near plane to the nearest node bounds, but the materials
+move their vertices beyond those bounds (the globe's bend, line widths,
+labels), and the engine kept a near plane fitted while flying over the
+globe even when it ended up beyond the far plane. A debug build of the
+engine says once that the near plane could be fitted; that is expected.
+
 After the renderers it asks whether anything still loads: each renderer's
 `isLoading` (tiles of the view not there yet, a source or sprite sheet on
 its way, content fading in; failed downloads do not count), the terrain's
-`isLoading`, and `controller.isMoving`. `RenderTracker`
+`isLoading`, `controller.isMoving`, and whether a layer moved the camera
+during the frame (following the location of the user). `RenderTracker`
 (`layers/map_event.dart`) turns that into one `MapRendered` per change of
-the view, sent after the frame that shows it. Renderers report
+the view, sent after the frame that shows it. A change is a camera move,
+the end of a gesture (`gestureActive` notifies), or a layer that is not
+the same object as before; a rebuild of the widget with the same layer
+objects is none. Renderers report
 `MapLayerReady` and `MapLoadError` through `host.report` where they
 already print their failures.
 
@@ -2106,7 +2144,11 @@ worldSize`, so neighbors share their numbers exactly and the middle of the
 world is 0, and whole numbers are written without `.0` on every platform.
 A RESTful WMTS template has `{TileMatrix}` → `tileMatrix` (with `{z}`),
 `{TileRow}` → `{y}` and `{TileCol}` → `{x}`; a KVP one the same values in
-its query.
+its query. A RESTful template takes the `parameters` whose names are
+placeholders of it (`{Time}`), encoded with `Uri.encodeComponent` (`:` and
+`,` kept), before the source fills its own; those parameters are left out
+of the query. Names of the source's own placeholders are not taken from
+`parameters`.
 
 An exception report where a tile should be is found by its first bytes
 (`isMarkup`: after a byte order mark and white space, a `<`) and its code
@@ -2114,7 +2156,9 @@ by a regular expression over its first 4 KiB (`exceptionCode`): no XML
 parser, and only a code of up to 64 plain characters gets into a message.
 `TileFetcher.fetch` makes it a `TileFetchException`, or no tile for
 `TileOutOfRange`; `MapCache` does not store a report (`isExceptionReport`)
-and prefers an old entry to it; region downloads count it as failed.
+and prefers an old entry to it, except `TileOutOfRange`, which it stores
+as an empty `404` entry, so the tile is nothing there offline too; region
+downloads count other reports as failed.
 
 An image overlay (`ImageOverlayLayer`) is drawn by
 `ImageOverlayRenderer` with `raster.fmat` too, on the tiles of the view
@@ -2133,7 +2177,12 @@ largest number is 1, which keeps it exact in 32-bit floats down to zoom 24
 (a test checks it). `raster.fmat` takes the three rows of that matrix
 (`image_u`, `image_v`, `image_w`; the identity for image tiles), carries
 `(X, Y, W)` as a varying, which is linear across every triangle, and
-divides per pixel. With `clip_image` it discards what lies beyond the
+divides per pixel. The varying holds `(X, Y, W)` less that of the middle
+of the tile, which the fragment stage adds back in `highp`: fragment
+stages work in half floats on Mali, Adreno and the web (flutter_scene
+declares `precision mediump float`), and small numbers keep their
+precision there. `flat.fmat` passes the trim the same way: the distances
+of the progress to the two ends of the hidden range, small near a cut. With `clip_image` it discards what lies beyond the
 picture or where `W` is not positive.
 
 `ContourRenderer` downloads elevation tiles, traces the lines
@@ -2250,7 +2299,10 @@ cutout has no floor.
 
 `MapCache.client` is a caching `http.Client`; every fetcher in the package
 takes a client, so caching needs no special code path. The key of an entry
-is the URL without volatile parameters (`key`, `token`, `session`, ...).
+is the URL without volatile parameters (`key`, `token`, `session`, the
+signatures of presigned addresses, ...); a name that cannot be decoded
+(`%FF`) is compared as written. Region downloads note their errors with
+addresses cut at their query.
 `MapCacheStore` is the storage interface; entries can belong to named
 regions, which protects them from eviction. `cache.download` works out the
 URLs a list of layers needs for a `MapRegion` (tile pyramids per source,
@@ -2395,6 +2447,13 @@ Dart from the specifications and use no package:
 * `shapefile.dart`: records of the `.shp`, rows of the `.dbf`; rings are
   sorted into outlines and holes by their signed area and a
   point-in-polygon test.
+* A read past the end of a buffer is a `RangeError` on native platforms
+  and an `ArgumentError` on the web (the browser's error); the readers
+  catch `ArgumentError`, of which `RangeError` is a kind, to leave a
+  broken record out. `flatgeobuf.dart` checks a vector's length against
+  the buffer before it makes the list. `inflate` makes room for the size a
+  zip archive claims only up to what the data can make (1032 bytes of one)
+  and 64 MiB, and grows from there.
 * `crs.dart`: whether WKT (version 1 or 2) or an EPSG code describes
   longitude and latitude.
 * `feature_parts.dart`: `FeatureParts` gathers the geometry of one feature
@@ -2499,7 +2558,13 @@ written from it, not ported:
 * `PMTilesHeader.parse` reads the 127 bytes of the header. Numbers of 64
   bits are put together from two 32-bit halves with `+` and `*`, because
   on the web an int is a double (exact to 2^53) and `<<` and `|` work on 32
-  bits. Varints are read the same way.
+  bits. Varints are read the same way. Values of 2^53 and more are refused
+  (a `PMTilesException`), as are offsets and lengths of 2^53 and more in a
+  directory. Directories and the metadata are read up to 16 MiB; a longer
+  one is refused before it is requested. Errors of gzip (a
+  `FormatException` of `dart:io`, an error of the browser) become a
+  `PMTilesException`. `PMTilesFile.read` reads no further than the end of
+  the file.
 * `pmtilesTileId` gives a tile's id: the tiles of all zoom levels above,
   then its place on the Hilbert curve of its level. Up to zoom 26, where
   ids still fit 53 bits.
@@ -2521,7 +2586,8 @@ written from it, not ported:
   stub on the web). A server that ignores ranges and sends the whole file is
   asked nothing more. An `ETag` that changes between the parts means the
   file was replaced: the reader reads the new header and directories and
-  asks again.
+  asks again; when it changes again on that try, the read fails with a
+  `PMTilesException` that says so.
 
 `TileFetcher.resolve` opens the archive of a source with its own client
 (the map's cache when there is one), checks that it fits the source
@@ -2651,6 +2717,12 @@ FlatGeobuf files and shapefiles are written by small writers in the tests,
 the DEFLATE data by `dart:io`) and indoor maps (levels, the level filter,
 the floor controller and switcher, the indoor style, with tiles built in
 the test). `tooling_test.dart` tests the scripts in `tool/`.
+
+The readers of files, the DEFLATE decoder and the PMTiles reader are also
+fed bytes changed at random (seeded `Random`), and may throw only their
+own exception (`FormatException`, `PMTilesException`). The test files
+without `dart:io` (file readers, `wms_wmts_test.dart`) also run in a
+browser: `flutter test --platform chrome <file>`.
 
 Practice:
 
@@ -3056,8 +3128,8 @@ shortest complete example, and the store tests in
   Totals of clusters are sums, minimums, maximums, counts and means of
   one property; MapLibre's `clusterProperties` can compute with
   expressions. A label shows a total as it is, a mean with all its digits.
-  `MapStyleJson` does not read GeoJSON sources, so neither their
-  `cluster` nor their `clusterProperties`.
+  `MapStyleJson` reads GeoJSON sources without their `cluster` and
+  `clusterProperties`.
 * **Taps on vector layers:** a label of a line or an area is matched to its
   feature by its text, so of two streets of one name in a tile the first
   is reported. Buildings are flat-roofed prisms on a flat ground; on
@@ -3081,6 +3153,14 @@ shortest complete example, and the store tests in
   Levels that are not numbers (`level=G`) are not read.
 * **Camera bounds** keep the center inside, not the edges of the view; use
   `minZoom` against zooming out of the area.
+* **Padding:** the limits of the camera (the world kept in view, the
+  lowest zoom) still take the camera center for the middle of the view:
+  with a large padding at a low zoom the view can show past the edge of
+  the world. With top padding the horizon comes into view at a lower
+  tilt than about 72°, so `maxPitch` 60 without a sky no longer keeps it
+  out. Dragging a `MapMarker` with an `altitude` in a tilted view, or on
+  a map that is scaled by a transform, moves it a little away from the
+  finger.
 * **WMS and WMTS:** only Web Mercator (EPSG:3857, the
   `GoogleMapsCompatible` grid); custom projections are not supported yet.
   No GetCapabilities document is read. A WMS image has `tileSize` pixels
@@ -3100,7 +3180,9 @@ shortest complete example, and the store tests in
   the map's cache gives errors for the parts that are not (the cache
   answers with the old header): give a new version a new address, or set
   `maxAge`. The tile size of a raster archive is not read from its
-  metadata.
+  metadata. Tiles have no size limit: a broken tile length in a directory
+  makes a range request for it (only directories and metadata are limited,
+  to 16 MiB). Metadata larger than 16 MiB makes the archive unreadable.
 * **Not verified by hand:** pinch, twist and two-finger tilt (scripts
   cannot send them; the controller and the gesture switches are tested in
   widget tests), live drag on the globe, indoor maps from indoor='s server

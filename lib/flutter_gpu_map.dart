@@ -32,7 +32,7 @@ export 'src/layers/contour_layer.dart';
 export 'src/layers/data_layer.dart';
 export 'src/layers/heatmap_layer.dart';
 export 'src/layers/hillshade_layer.dart' show HillshadeLayer;
-export 'src/layers/map_event.dart' hide RenderTracker;
+export 'src/layers/map_event.dart' hide RenderTracker, withoutSecrets;
 export 'src/layers/image_overlay_layer.dart';
 export 'src/layers/indoor_layer.dart';
 export 'src/layers/map_floor_controller.dart' show MapFloorController;

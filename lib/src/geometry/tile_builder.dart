@@ -114,20 +114,27 @@ int? stateIdOf(MvtFeature feature) =>
       _ => null,
     };
 
-/// Gives the features of [tile] their states from [states].
+/// Gives the features of [tile] their states from [states] (by source
+/// layer, or null for all, and id); features without one get none.
+void applyFeatureStates(
+  MvtTile tile,
+  Map<(String?, int), Map<String, Object?>> states,
+) {
+  for (final layer in tile.layers.values) {
+    for (final feature in layer.features) {
+      final id = stateIdOf(feature);
+      feature.state = id == null
+          ? const {}
+          : states[(layer.name, id)] ?? states[(null, id)] ?? const {};
+    }
+  }
+}
+
 void _applyStates(
   MvtTile tile,
   Map<(String?, int), Map<String, Object?>> states,
 ) {
-  if (states.isEmpty) return;
-  for (final layer in tile.layers.values) {
-    for (final feature in layer.features) {
-      final id = stateIdOf(feature);
-      if (id == null) continue;
-      final state = states[(layer.name, id)] ?? states[(null, id)];
-      if (state != null) feature.state = state;
-    }
-  }
+  if (states.isNotEmpty) applyFeatureStates(tile, states);
 }
 
 TileMeshData buildTileMesh(TileBuildJob job) {

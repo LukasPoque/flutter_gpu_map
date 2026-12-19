@@ -100,6 +100,14 @@ class _MapMarkerState extends State<MapMarker> {
   Offset _startFinger = Offset.zero;
 
   @override
+  void didUpdateWidget(MapMarker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // A marker that may no longer be dragged goes back to its position;
+    // its detector and the rest of the drag are gone.
+    if (!widget.draggable) _dragged = null;
+  }
+
+  @override
   Widget build(BuildContext context) {
     final controller = GpuMap.controllerOf(context);
     var child = widget.child;
@@ -214,7 +222,8 @@ class _MapMarkerState extends State<MapMarker> {
 /// ```
 ///
 /// The popup keeps [margin] away from the edges of the map, moving off
-/// its place if it has to; it is not shown while its place is out of view.
+/// its place if it has to. While its place is out of view it is hidden,
+/// and its content keeps its state.
 class MapPopup extends StatelessWidget {
   /// Creates a popup over [position].
   const MapPopup({
@@ -256,18 +265,26 @@ class MapPopup extends StatelessWidget {
       builder: (context, child) {
         final point = controller.latLngToScreen(position, altitude: altitude);
         final size = controller.size;
-        if (point == null ||
-            size == null ||
-            point.dx < 0 ||
-            point.dy < 0 ||
-            point.dx > size.width ||
-            point.dy > size.height) {
-          return const Positioned(left: 0, top: 0, child: SizedBox.shrink());
-        }
+        final inView =
+            point != null &&
+            size != null &&
+            point.dx >= 0 &&
+            point.dy >= 0 &&
+            point.dx <= size.width &&
+            point.dy <= size.height;
+        // Out of view the content is hidden, not dropped: a form in it
+        // keeps what was typed while the place is away for a moment.
         return Positioned.fill(
-          child: CustomSingleChildLayout(
-            delegate: _PopupLayout(point + offset, alignment, margin),
-            child: child,
+          child: Offstage(
+            offstage: !inView,
+            child: CustomSingleChildLayout(
+              delegate: _PopupLayout(
+                (point ?? Offset.zero) + offset,
+                alignment,
+                margin,
+              ),
+              child: child,
+            ),
           ),
         );
       },

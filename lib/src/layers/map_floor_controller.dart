@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../style/levels.dart' as written;
 
@@ -102,7 +103,32 @@ class MapFloorController extends ChangeNotifier {
     if (merged.isNotEmpty && !merged.contains(_level)) {
       _level = _nearestToGround(merged);
     }
-    notifyListeners();
+    _notify();
+  }
+
+  bool _notifyPending = false;
+
+  // A layer that leaves the map reports while the widget tree is being
+  // built or taken down, when listeners may not rebuild: they hear of it
+  // after the frame.
+  void _notify() {
+    SchedulerBinding? binding;
+    try {
+      binding = SchedulerBinding.instance;
+    } on FlutterError {
+      binding = null; // A test without a binding.
+    }
+    if (binding == null ||
+        binding.schedulerPhase != SchedulerPhase.persistentCallbacks) {
+      notifyListeners();
+      return;
+    }
+    if (_notifyPending) return;
+    _notifyPending = true;
+    binding.addPostFrameCallback((_) {
+      _notifyPending = false;
+      if (!_disposed) notifyListeners();
+    });
   }
 
   /// The ground floor if it is in [levels], else the level nearest to it,

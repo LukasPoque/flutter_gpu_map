@@ -55,7 +55,9 @@ List<MapFeature> readFlatGeobuf(Uint8List bytes) {
         'The FlatGeobuf file',
       );
     }
-  } on RangeError {
+  } on ArgumentError {
+    // A read past the end: a RangeError on native platforms, an
+    // ArgumentError on the web.
     throw const FormatException('FlatGeobuf: the header is broken');
   }
 
@@ -80,8 +82,8 @@ List<MapFeature> readFlatGeobuf(Uint8List bytes) {
         _geometry(geometry, type == 0 ? geometry.u8(6) : type, parts);
       }
       parts.addTo(out, _properties(feature.bytes(1), featureColumns));
-    } on RangeError {
-      // A broken feature is left out.
+    } on ArgumentError {
+      // A broken feature is left out: one that is read past its end.
     } on FormatException {
       // So is one with broken properties.
     }
@@ -319,6 +321,11 @@ class _Table {
     final at = _target(index);
     if (at == 0) return null;
     final length = _data.getUint32(at, Endian.little);
+    // Checked before the list is made: a broken length could ask for
+    // gigabytes.
+    if (at + 4 + length * 8 > _data.lengthInBytes) {
+      throw RangeError('FlatGeobuf: a vector goes past the end');
+    }
     final out = Float64List(length);
     for (var i = 0; i < length; i++) {
       out[i] = _data.getFloat64(at + 4 + i * 8, Endian.little);

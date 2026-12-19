@@ -417,6 +417,12 @@ class _GpuMapState extends State<GpuMap>
     }
     // Map colors are authored in sRGB and must come out unchanged.
     scene.toneMapping = ToneMappingMode.linear;
+    // The engine would raise the near plane to the nearest node bounds. The
+    // map's materials move their vertices beyond those bounds (the globe's
+    // bend, line widths, labels), and a near plane fitted while flying over
+    // the globe could stay further out than the far plane. The camera's own
+    // near plane already grows with its distance.
+    scene.fitNearPlane = false;
     // Lit content (3D Tiles, models added by custom layers) gets an even
     // ambient light and a sun from the same side the vector buildings are
     // shaded from, with ambient + sun adding up to the surface's own color.
@@ -504,16 +510,21 @@ class _GpuMapState extends State<GpuMap>
   void _syncLayers() {
     final scene = _scene;
     if (scene == null) return;
-    _rendered.changed();
     final layers = widget.layers;
+    // A rebuild of the widget with equal layers changes nothing on screen,
+    // and is no new view for MapRendered.
+    if (layers.length != _renderers.length) _rendered.changed();
     for (var i = 0; i < layers.length; i++) {
       final layer = layers[i];
       if (i < _renderers.length && _renderers[i].canUpdate(layer)) {
-        if (!identical(_renderers[i].layer, layer)) {
+        final old = _renderers[i].layer;
+        if (!identical(old, layer)) {
+          if (old != layer) _rendered.changed();
           _renderers[i].updateLayer(layer);
         }
         continue;
       }
+      _rendered.changed();
       final renderer = layer.createRenderer()..order = i;
       if (i < _renderers.length) {
         _remove(_renderers[i]);
@@ -717,6 +728,9 @@ class _GpuMapState extends State<GpuMap>
     _updateHover(viewport);
     final busy =
         _controller.isMoving ||
+        // A layer moved the camera (following the user's location): this
+        // frame shows a camera that is already gone.
+        _controller.camera != viewport.camera ||
         (_terrain?.isLoading ?? false) ||
         _renderers.any((renderer) => renderer.isLoading);
     if (_rendered.frame(busy: busy)) {
@@ -858,7 +872,7 @@ class _GpuMapState extends State<GpuMap>
   // Where the mouse is over the map, while a layer wants to know.
   Offset? _hoverPoint;
   bool _hoverDirty = false;
-  final _hover = HoverTracker();
+  final _hover = HoverTracker<MapLayerRenderer>();
   MouseCursor _cursor = MouseCursor.defer;
 
   void _hovered(Offset? point) {
@@ -876,8 +890,8 @@ class _GpuMapState extends State<GpuMap>
     requestFrame();
   }
 
-  void _reportHover(MapLayer layer, MapHit? hit) =>
-      layer.handleHover(hit, _controller);
+  void _reportHover(MapLayerRenderer renderer, MapHit? hit) =>
+      renderer.layer.handleHover(hit, _controller);
 
   /// Asks the layers that want it what the mouse is over now.
   void _updateHover(MapViewport viewport) {
@@ -887,9 +901,9 @@ class _GpuMapState extends State<GpuMap>
     _hover.update({
       for (final renderer in _renderers)
         if (renderer.layer.handlesHover)
-          renderer.layer: renderer.hitTest(viewport, point),
+          renderer: renderer.hitTest(viewport, point),
     }, _reportHover);
-    _setCursor(_hover.cursor((layer) => layer.hoverCursor));
+    _setCursor(_hover.cursor((renderer) => renderer.layer.hoverCursor));
   }
 
   void _setCursor(MouseCursor cursor) {

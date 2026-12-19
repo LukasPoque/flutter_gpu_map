@@ -74,8 +74,10 @@ material {
     // 2 a patterned line, else 0), and the opacity of a patterned line.
     { type: vec4, name: pattern_rect },
     { type: vec4, name: pattern_size },
-    // x: progress along a trimmed line; y, z: the part that is not drawn;
-    // w: how far into the fog toward the horizon (0 to 1).
+    // x, y: how far the progress along a trimmed line is past the start and
+    // before the end of the part that is not drawn (small near a cut, where
+    // the fragment stage's half floats are precise); z: 1 for a trimmed
+    // line; w: how far into the fog toward the horizon (0 to 1).
     { type: vec4, name: trim_fog },
     // x: positive where the globe faces the camera, y: how far east or west
     // of the camera's center the flat map is here, in half turns.
@@ -182,7 +184,15 @@ vertex {
         (distance_to_camera - material_params.fog_range.x) /
             max(material_params.fog_range.y - material_params.fog_range.x, 0.001),
         0.0, 1.0);
-    trim_fog = vec4(progress, range, fog);
+    // A range that starts at the start of the line or ends at its end
+    // takes the caps there with it.
+    float trim_start = range.x <= 0.0 ? -1.0 : range.x;
+    float trim_end = range.y >= 1.0 ? 2.0 : range.y;
+    trim_fog = vec4(
+        progress - trim_start,
+        trim_end - progress,
+        range.y > range.x ? 1.0 : 0.0,
+        fog);
   }
 }
 
@@ -208,7 +218,6 @@ fragment {
     float stroke_pixel = max(fwidth(stroke.x), 0.0001);
     float along_pixel = max(fwidth(stroke.z), 0.0001);
     float trim_pixel = max(fwidth(trim_fog.x), 0.000001);
-    vec3 trim = trim_fog.xyz;
     float fog = trim_fog.w;
 
     vec4 color = GetVertexColor();
@@ -242,12 +251,8 @@ fragment {
         alpha *= clamp((dash.x - phase) / along_pixel + 0.5, 0.0, 1.0) *
                  clamp(phase / along_pixel + 0.5, 0.0, 1.0);
       }
-      if (trim.z > trim.y) {
-        // A range that starts at the start of the line or ends at its end
-        // takes the caps there with it.
-        float start = trim.y <= 0.0 ? -1.0 : trim.y;
-        float end = trim.z >= 1.0 ? 2.0 : trim.z;
-        float inside = min(trim.x - start, end - trim.x);
+      if (trim_fog.z > 0.5) {
+        float inside = min(trim_fog.x, trim_fog.y);
         alpha *= 1.0 - clamp(inside / trim_pixel + 0.5, 0.0, 1.0);
       }
     }

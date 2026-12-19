@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -270,6 +271,33 @@ void main() {
         ),
       );
       expect(MapFeature.fromKml('<kml/>'), isEmpty);
+    });
+
+    test('documents with broken text throw a FormatException or nothing', () {
+      final random = math.Random(13);
+      const alphabet = '<>/!?-[]&;#"\'= \nabcx:0123456789.,';
+      for (var round = 0; round < 2000; round++) {
+        final chars = _kml.split('');
+        for (var k = 0; k <= random.nextInt(4); k++) {
+          final at = random.nextInt(chars.length);
+          final char = alphabet[random.nextInt(alphabet.length)];
+          switch (random.nextInt(3)) {
+            case 0:
+              chars[at] = char;
+            case 1:
+              chars.removeAt(at);
+            default:
+              chars.insert(at, char);
+          }
+        }
+        final text = chars.join();
+        try {
+          MapFeature.fromKml(text);
+          MapFeature.fromKml(utf8.encode(text));
+        } on FormatException {
+          // What the reader may throw.
+        }
+      }
     });
   });
 

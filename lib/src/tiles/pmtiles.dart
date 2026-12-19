@@ -18,6 +18,15 @@ import 'tile_fetcher.dart';
 // Numbers in an archive are up to 64 bits wide. On the web an int is a
 // double, exact up to 2^53, and its bit operations work on 32 bits; so
 // large numbers are put together with + and *, never with << or |.
+// Offsets, lengths and counts of 2^53 and more belong to no real archive
+// and are refused: on native platforms they would also overflow.
+
+/// 2^53: offsets, lengths and counts of an archive are less.
+const _tooLarge = 0x20000000000000;
+
+/// The most bytes a directory or the metadata of an archive may take: a
+/// broken length must not pull a huge range into memory.
+const _maxSection = 16 << 20;
 
 /// What the tiles of a PMTiles archive are.
 enum PMTilesTileType {
@@ -117,7 +126,8 @@ class PMTilesHeader {
 
   /// Reads the header at the start of [bytes], the first 127 bytes of an
   /// archive. Throws a [PMTilesException] when they are not the start of a
-  /// PMTiles archive of version 3.
+  /// PMTiles archive of version 3, or are broken: an offset, a length or a
+  /// count of 2^53 or more.
   factory PMTilesHeader.parse(Uint8List bytes) {
     // Versions 1 and 2 start with "PM" and a 16-bit version.
     if (bytes.length >= 4 && !_hasMagic(bytes) && _startsWith(bytes, 'PM')) {
@@ -129,9 +139,14 @@ class PMTilesHeader {
     }
     if (bytes[7] != 3) throw _versionError(bytes[7]);
     final data = ByteData.sublistView(bytes, 0, length);
-    int u64(int at) =>
-        data.getUint32(at, Endian.little) +
-        data.getUint32(at + 4, Endian.little) * 0x100000000;
+    int u64(int at) {
+      final high = data.getUint32(at + 4, Endian.little);
+      if (high >= _tooLarge ~/ 0x100000000) {
+        throw const PMTilesException('The header of the archive is broken.');
+      }
+      return data.getUint32(at, Endian.little) + high * 0x100000000;
+    }
+
     double degrees(int at) => data.getInt32(at, Endian.little) / 1e7;
     T pick<T>(List<T> values, int at, T fallback) {
       final index = bytes[at];
@@ -300,10 +315,11 @@ class PMTilesDirectory {
   factory PMTilesDirectory.decode(Uint8List bytes) {
     final reader = _Varints(bytes);
     final count = reader.next();
-    // Each entry takes four bytes at least.
-    if (count * 4 > bytes.length) {
+    // Each entry takes four bytes at least. (count * 4 could overflow.)
+    if (count > bytes.length ~/ 4) {
       throw const PMTilesException('A directory of the archive ends early.');
     }
+    const broken = PMTilesException('A directory of the archive is broken.');
     final ids = List<int>.filled(count, 0);
     final runs = List<int>.filled(count, 0);
     final lengths = List<int>.filled(count, 0);
@@ -318,6 +334,7 @@ class PMTilesDirectory {
     }
     for (var i = 0; i < count; i++) {
       lengths[i] = reader.next();
+      if (lengths[i] >= _tooLarge) throw broken;
     }
     for (var i = 0; i < count; i++) {
       final value = reader.next();
@@ -325,10 +342,11 @@ class PMTilesDirectory {
         // Right after the entry before.
         offsets[i] = offsets[i - 1] + lengths[i - 1];
       } else if (value == 0) {
-        throw const PMTilesException('A directory of the archive is broken.');
+        throw broken;
       } else {
         offsets[i] = value - 1;
       }
+      if (offsets[i] >= _tooLarge) throw broken;
     }
     return PMTilesDirectory._(ids, runs, lengths, offsets);
   }
@@ -538,8 +556,9 @@ class PMTilesReader {
   /// 16 KiB, as they should. [client] makes the requests; give the map's
   /// (`MapCache.client`) to have them cached.
   ///
-  /// Throws a [PMTilesException] when the archive cannot be read, and a
-  /// `TileFetchException` when the server does not answer.
+  /// Throws a [PMTilesException] when the archive cannot be read (also when
+  /// it is broken, or a directory or its metadata is larger than 16 MiB),
+  /// and a `TileFetchException` when the server does not answer.
   static Future<PMTilesReader> open(
     PMTilesArchive archive, {
     http.Client? client,
@@ -570,7 +589,8 @@ class PMTilesReader {
   Map<String, Object?> get metadata => _contents.metadata;
 
   /// The bytes of [tile], uncompressed, or null when the archive has no
-  /// such tile.
+  /// such tile. Throws a [PMTilesException] when the archive is broken, or
+  /// changed on the server and changed again while it was read anew.
   Future<Uint8List?> tile(TileId tile) async {
     final compression = header.tileCompression;
     if (!compression._isSupported) {
@@ -590,10 +610,15 @@ class PMTilesReader {
     try {
       return await _find(tile, before);
     } on _ArchiveChanged {
-      // The directories in memory belong to the old file. Read the new one
-      // from its start, unless that is under way or done already.
+      // The directories in memory belong to the old file.
+    }
+    try {
+      // Read the new one from its start, unless that is under way or done
+      // already.
       if (identical(_contents, before)) await _reopen();
-      return _find(tile, _contents);
+      return await _find(tile, _contents);
+    } on _ArchiveChanged {
+      throw _changedAgain(archive);
     }
   }
 
@@ -622,6 +647,9 @@ class PMTilesReader {
       final length = directory.lengths[i];
       if (directory.runLengths[i] > 0) {
         return _read(header.tileDataOffset + offset, length);
+      }
+      if (length > _maxSection) {
+        throw _tooLong(archive, 'a leaf directory', length);
       }
       directory = await _leaf(
         header.leafDirectoriesOffset + offset,
@@ -654,7 +682,7 @@ class PMTilesReader {
           bytes,
           header.internalCompression,
           archive,
-          'directories',
+          'leaf directories',
         ),
       );
     }();
@@ -702,7 +730,11 @@ Future<PMTilesReader> openPMTiles(
       contents = await _readContents(ranges, archive);
     } on _ArchiveChanged {
       // Replaced between the first request and the next.
-      contents = await _readContents(ranges, archive);
+      try {
+        contents = await _readContents(ranges, archive);
+      } on _ArchiveChanged {
+        throw _changedAgain(archive);
+      }
     }
     return PMTilesReader._(archive, ranges, contents, maxDirectories);
   } catch (_) {
@@ -770,6 +802,23 @@ bool _mayHold(PMTilesHeader header, TileId tile) {
       area.north >= bounds.south - margin;
 }
 
+/// The error for an archive that changed on its server while it was read,
+/// and again while it was read anew.
+PMTilesException _changedAgain(PMTilesArchive archive) => PMTilesException(
+  'The PMTiles archive ${archive._name} changed on the server while it was '
+  'read, and again when it was read anew. If a cache holds parts of an '
+  'older version, clear it or set MapCache.maxAge; a new version is best '
+  'given a new address.',
+);
+
+/// The error for a directory or metadata of [length] bytes: more than the
+/// reader takes.
+PMTilesException _tooLong(PMTilesArchive archive, String what, int length) =>
+    PMTilesException(
+      'The PMTiles archive ${archive._name} is broken: $what of $length '
+      'bytes is more than the ${_maxSection >> 20} MiB that are read.',
+    );
+
 PMTilesException _unsupported(
   PMTilesArchive archive,
   String what,
@@ -786,16 +835,27 @@ Future<Uint8List> _decompress(
   PMTilesCompression compression,
   PMTilesArchive archive,
   String what,
-) async => switch (compression) {
-  PMTilesCompression.none => bytes,
-  PMTilesCompression.gzip => gunzip(bytes),
-  PMTilesCompression.unknown =>
-    bytes.length > 2 && bytes[0] == 0x1f && bytes[1] == 0x8b
-        ? gunzip(bytes)
-        : bytes,
-  PMTilesCompression.brotli ||
-  PMTilesCompression.zstd => throw _unsupported(archive, what, compression),
-};
+) async {
+  switch (compression) {
+    case PMTilesCompression.none:
+      return bytes;
+    case PMTilesCompression.brotli || PMTilesCompression.zstd:
+      throw _unsupported(archive, what, compression);
+    case PMTilesCompression.unknown
+        when !(bytes.length > 2 && bytes[0] == 0x1f && bytes[1] == 0x8b):
+      return bytes;
+    case PMTilesCompression.gzip || PMTilesCompression.unknown:
+      try {
+        return await gunzip(bytes);
+      } catch (_) {
+        // dart:io throws a FormatException, the browser an error of its own.
+        throw PMTilesException(
+          'The PMTiles archive ${archive._name} is broken: its $what cannot '
+          'be unpacked.',
+        );
+      }
+  }
+}
 
 /// The parts of an archive read when it is opened.
 class _Contents {
@@ -816,21 +876,34 @@ Future<_Contents> _readContents(_Ranges ranges, PMTilesArchive archive) async {
   if (!compression._isSupported) {
     throw _unsupported(archive, 'directories', compression);
   }
-  Future<Uint8List> section(int offset, int length) async {
+  Future<Uint8List> section(int offset, int length, String what) async {
+    // The header refuses numbers of 2^53 and more: the sum cannot overflow.
+    if (offset < 0 || length < 0) {
+      throw const PMTilesException('The header of the archive is broken.');
+    }
+    if (length > _maxSection) throw _tooLong(archive, 'its $what', length);
     final bytes = offset + length <= start.length
         ? Uint8List.sublistView(start, offset, offset + length)
         : await ranges.read(offset, length);
-    return _decompress(bytes, compression, archive, 'directories');
+    return _decompress(bytes, compression, archive, what);
   }
 
   final root = header.rootDirectoryLength == 0
       ? PMTilesDirectory.empty()
       : PMTilesDirectory.decode(
-          await section(header.rootDirectoryOffset, header.rootDirectoryLength),
+          await section(
+            header.rootDirectoryOffset,
+            header.rootDirectoryLength,
+            'root directory',
+          ),
         );
   var metadata = const <String, Object?>{};
   if (header.metadataLength > 0) {
-    final text = await section(header.metadataOffset, header.metadataLength);
+    final text = await section(
+      header.metadataOffset,
+      header.metadataLength,
+      'metadata',
+    );
     try {
       final json = jsonDecode(utf8.decode(text));
       if (json is Map<String, Object?>) metadata = Map.unmodifiable(json);

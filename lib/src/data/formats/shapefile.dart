@@ -70,7 +70,9 @@ List<MapFeature> readShapefile({
     final parts = FeatureParts();
     try {
       _shape(ByteData.sublistView(shp, start, start + length), parts);
-    } on RangeError {
+    } on ArgumentError {
+      // A record read past its end, which throws a RangeError on native
+      // platforms and an ArgumentError on the web, is left out.
       continue;
     }
     parts.addTo(out, properties);

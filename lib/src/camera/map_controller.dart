@@ -174,9 +174,16 @@ class MapController extends ChangeNotifier {
     featureStatesChanged.notifyListeners();
   }
 
-  /// Removes the feature state [key] of feature [id] of [layer], all its
-  /// state without [key], or the states of all features of the layer's
-  /// source without [id].
+  /// Removes feature states of [layer]'s source: the value [key], or all
+  /// values without [key]; of feature [id], or of every feature without
+  /// [id]; of the states kept for [sourceLayer], or of those of every
+  /// source layer without it.
+  ///
+  /// ```dart
+  /// controller.removeFeatureState(layer, key: 'hover');  // nothing hovered
+  /// controller.removeFeatureState(layer, id: 7);         // all of feature 7
+  /// controller.removeFeatureState(layer);                // everything
+  /// ```
   void removeFeatureState(
     MapLayer layer, {
     int? id,
@@ -185,17 +192,26 @@ class MapController extends ChangeNotifier {
   }) {
     final states = _states[_sourceOf(layer)];
     if (states == null) return;
-    if (id == null) {
-      final ids = {for (final (_, id) in states.byFeature.keys) id};
-      states.byFeature.clear();
-      ids.forEach(states.changed);
-    } else if (key == null) {
-      states.byFeature.remove((sourceLayer, id));
-      states.changed(id);
-    } else {
-      setFeatureState(layer, id, {key: null}, sourceLayer: sourceLayer);
-      return;
+    final changed = <int>{};
+    for (final entry in states.byFeature.entries.toList()) {
+      final (layerName, featureId) = entry.key;
+      if (id != null && featureId != id) continue;
+      if (sourceLayer != null && layerName != sourceLayer) continue;
+      if (key == null) {
+        states.byFeature.remove(entry.key);
+      } else {
+        if (!entry.value.containsKey(key)) continue;
+        final rest = {...entry.value}..remove(key);
+        if (rest.isEmpty) {
+          states.byFeature.remove(entry.key);
+        } else {
+          states.byFeature[entry.key] = rest;
+        }
+      }
+      changed.add(featureId);
     }
+    if (changed.isEmpty) return;
+    changed.forEach(states.changed);
     featureStatesChanged.notifyListeners();
   }
 
@@ -216,8 +232,10 @@ class MapController extends ChangeNotifier {
   /// The features of [source] whose states changed after [version]; null
   /// when that is too long ago to tell, which means all.
   @internal
-  Set<int>? featureStatesChangedSince(TileSource source, int version) =>
-      _states[source]?.changedSince(version) ?? const {};
+  Set<int>? featureStatesChangedSince(TileSource source, int version) {
+    final states = _states[source];
+    return states == null ? const {} : states.changedSince(version);
+  }
 
   /// The feature states of [source], for building its tiles.
   @internal
@@ -243,6 +261,7 @@ class MapController extends ChangeNotifier {
   /// turns the map to [heading]. Zoom, tilt and running zooms stay.
   @internal
   void follow(LatLng center, {double? heading}) {
+    if (_followMode == MapFollowMode.none) return;
     _set(
       _camera.copyWith(
         center: center,
@@ -277,8 +296,23 @@ class MapController extends ChangeNotifier {
 
   /// Jumps to [camera] without animating.
   void jumpTo(MapCamera camera) {
+    _leaveFollowing(camera.center, camera.bearing);
     stop();
     _set(camera);
+  }
+
+  // A camera move from code that goes to another place ends following the
+  // user's location, and one that turns the map ends turning with the
+  // heading: the app asked for that view.
+  void _leaveFollowing(LatLng? center, double? bearing) {
+    if (_followMode == MapFollowMode.none) return;
+    if (center != null && center != _camera.center) {
+      followMode = MapFollowMode.none;
+    } else if (bearing != null &&
+        bearing != _camera.bearing &&
+        _followMode == MapFollowMode.heading) {
+      followMode = MapFollowMode.position;
+    }
   }
 
   /// Jumps to a camera that differs from the current one in the given
@@ -306,6 +340,7 @@ class MapController extends ChangeNotifier {
     Duration duration = const Duration(milliseconds: 600),
     Curve curve = Curves.easeInOutCubic,
   }) {
+    _leaveFollowing(center, bearing);
     final from = _camera;
     final to = _clamp(
       from.copyWith(center: center, zoom: zoom, bearing: bearing, pitch: pitch),
@@ -347,6 +382,7 @@ class MapController extends ChangeNotifier {
     Duration? duration,
     Curve curve = Curves.easeInOut,
   }) {
+    _leaveFollowing(center, bearing);
     final from = _camera;
     final to = _clamp(
       from.copyWith(center: center, zoom: zoom, bearing: bearing, pitch: pitch),
@@ -476,11 +512,19 @@ class MapController extends ChangeNotifier {
 
   /// Stops any running animation and gesture momentum where it is.
   void stop() {
-    final animation = _animation;
-    _animation = null;
+    _endAnimation();
     _fling = Offset.zero;
     _zoomTarget = null;
-    animation?.completer.complete();
+  }
+
+  // Ends the running animation where it is. Its padding goes to where it
+  // was going: a sheet that the padding follows does not stop halfway.
+  void _endAnimation() {
+    final animation = _animation;
+    if (animation == null) return;
+    _animation = null;
+    if (animation.padding case final to?) padding = to(1);
+    animation.completer.complete();
   }
 
   /// Moves the map so that the ground under screen point [from] ends up
@@ -550,8 +594,14 @@ class MapController extends ChangeNotifier {
   /// Smoothly zooms by [delta] levels around [focal], adding to a zoom that
   /// is already under way. This is what the scroll wheel does.
   void zoomSmoothlyBy(double delta, {Offset? focal}) {
-    _animation?.completer.complete();
-    _animation = null;
+    _endAnimation();
+    if (reduceMotion) {
+      _fling = Offset.zero;
+      _zoomTarget = null;
+      final zoom = (_camera.zoom + delta).clamp(_effectiveMinZoom, _maxZoom);
+      zoomBy(zoom - _camera.zoom, focal: focal);
+      return;
+    }
     _fling = Offset.zero;
     _zoomTarget = ((_zoomTarget ?? _camera.zoom) + delta).clamp(
       _effectiveMinZoom,
@@ -609,6 +659,11 @@ class MapController extends ChangeNotifier {
     }
     _set(next);
   }
+
+  /// The lowest zoom of this view: [minZoom], or higher where a lower zoom
+  /// would show more than the height of the world.
+  @internal
+  double get effectiveMinZoom => _effectiveMinZoom;
 
   double get _effectiveMinZoom {
     final size = _size;
@@ -784,8 +839,18 @@ class MapController extends ChangeNotifier {
   }
 
   /// Set by the map's gestures: whether fingers are moving the camera.
+  /// The end of a gesture is a change for listeners: the map then draws a
+  /// frame and sees that the camera rests.
   @internal
-  bool gestureActive = false;
+  bool get gestureActive => _gestureActive;
+  @internal
+  set gestureActive(bool value) {
+    if (value == _gestureActive) return;
+    _gestureActive = value;
+    if (!value) notifyListeners();
+  }
+
+  bool _gestureActive = false;
 
   /// Whether the camera is moving or about to: an animation or momentum is
   /// running, or a gesture is under way.
@@ -838,8 +903,9 @@ class MapController extends ChangeNotifier {
 
   /// Everything the layers draw in [area] of the screen (the whole map when
   /// left out): the features of vector maps and of the app's own data, the
-  /// labels and markers that show, each feature once per style layer that
-  /// draws it. Empty before the map is laid out.
+  /// labels and markers that show. A feature with an id comes once per
+  /// style layer that draws it; one without an id once per tile it lies
+  /// in. Empty before the map is laid out.
   ///
   /// For a list beside the map of what is in view, or a box selection:
   ///
@@ -955,12 +1021,25 @@ class _FeatureStates {
     if (_log.length > 4096) _log.removeRange(0, 2048);
   }
 
+  // Answers of this version, by the version they were asked from: every
+  // tile of a layer asks, most of them from the same one.
+  final _answers = <int, Set<int>?>{};
+  int _answered = -1;
+
   Set<int>? changedSince(int since) {
     if (since >= version) return const {};
-    if (_log.isEmpty || _log.first.$1 > since + 1) return null;
-    return {
-      for (final (at, id) in _log)
-        if (at > since) id,
-    };
+    if (_answered != version) {
+      _answers.clear();
+      _answered = version;
+    }
+    return _answers.putIfAbsent(since, () {
+      if (_log.isEmpty || _log.first.$1 > since + 1) return null;
+      // The log is in order: look from the end.
+      final ids = <int>{};
+      for (var i = _log.length - 1; i >= 0 && _log[i].$1 > since; i--) {
+        ids.add(_log[i].$2);
+      }
+      return ids;
+    });
   }
 }

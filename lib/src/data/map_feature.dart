@@ -234,7 +234,7 @@ class MapFeature {
   ///
   /// Throws a [FormatException] when [topoJson] is not a topology, or has
   /// no object named [object]. Lines and rings with an arc that is missing
-  /// or broken are left out.
+  /// or broken are left out, and so is a polygon whose outline is.
   static List<MapFeature> fromTopoJson(Object topoJson, {String? object}) =>
       readTopoJson(topoJson, object: object);
 

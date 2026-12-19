@@ -235,7 +235,8 @@ class RasterTileSource extends TileSource {
   ///
   /// A [url] with `{TileMatrix}`, `{TileRow}` and `{TileCol}` is a RESTful
   /// template, as the `ResourceURL` of the capabilities gives it; `{Style}`,
-  /// `{TileMatrixSet}` and `{Layer}` in it are filled in too:
+  /// `{TileMatrixSet}` and `{Layer}` in it are filled in too, and other
+  /// placeholders, such as a dimension `{Time}`, from [parameters]:
   ///
   /// ```dart
   /// const RasterTileSource.wmts(
@@ -266,6 +267,8 @@ class RasterTileSource extends TileSource {
   ///   that put the name of the set before it.
   /// * [format]: the image format of KVP requests, `image/png` by default.
   /// * [parameters]: more query parameters, such as a dimension (`TIME`).
+  ///   In a RESTful template a parameter fills the placeholder of its name
+  ///   instead (`{Time}`, the name in any case), encoded for a path.
   /// * [tileSize]: the side of a tile, 256 by default; 512 for tile matrix
   ///   sets of 512 pixel tiles.
   /// * [minZoom], [maxZoom]: the tile matrices the server has, 0 to 19 by

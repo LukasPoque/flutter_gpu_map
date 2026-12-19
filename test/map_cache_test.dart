@@ -42,6 +42,14 @@ class Server {
   });
 }
 
+/// What a WMTS server answers for a tile outside the area of its layer.
+const _outOfRange =
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<ows:ExceptionReport xmlns:ows="http://www.opengis.net/ows/1.1" '
+    'version="1.1.0">\n'
+    '  <ows:Exception exceptionCode="TileOutOfRange" locator="TILEROW"/>\n'
+    '</ows:ExceptionReport>';
+
 /// The behavior every store must have.
 void storeTests(String name, MapCacheStore Function({int maxBytes}) create) {
   group(name, () {
@@ -277,6 +285,40 @@ void main() {
         'https://a.example.com/x?q=a%20b',
       );
     });
+
+    test('leaves out the signatures of presigned addresses', () {
+      String key(String url) => MapCache.defaultKey(Uri.parse(url));
+      expect(
+        key(
+          'https://bucket.s3.amazonaws.com/map.pmtiles?X-Amz-Algorithm=A'
+          '&X-Amz-Credential=ID%2F20261219%2Fus-east-1%2Fs3%2Faws4_request'
+          '&X-Amz-Date=20261219T120000Z&X-Amz-Expires=3600'
+          '&X-Amz-Security-Token=SECRET&X-Amz-SignedHeaders=host'
+          '&X-Amz-Signature=SECRET',
+        ),
+        'https://bucket.s3.amazonaws.com/map.pmtiles'
+        '?X-Amz-Algorithm=A&X-Amz-SignedHeaders=host',
+      );
+      expect(
+        key(
+          'https://storage.googleapis.com/b/map.pmtiles?x-goog-algorithm=A'
+          '&x-goog-credential=ID&x-goog-date=20261219T120000Z'
+          '&x-goog-expires=600&x-goog-signedheaders=host'
+          '&x-goog-signature=SECRET',
+        ),
+        'https://storage.googleapis.com/b/map.pmtiles'
+        '?x-goog-algorithm=A&x-goog-signedheaders=host',
+      );
+    });
+
+    test('a name that is not UTF-8 is compared as it is written', () {
+      expect(
+        MapCache.defaultKey(
+          Uri.parse('https://a.example.com/x.png?%FF=1&key=SECRET'),
+        ),
+        'https://a.example.com/x.png?%FF=1',
+      );
+    });
   });
 
   group('MapCache', () {
@@ -461,6 +503,30 @@ void main() {
       expect((await aging.client.get(wms)).body, 'image');
     });
 
+    test('a tile outside a WMTS layer is kept as nothing there', () async {
+      var asked = 0;
+      final cache = MapCache(
+        httpClient: MockClient((_) async {
+          asked++;
+          return http.Response(_outOfRange, 400);
+        }),
+      );
+      final wmts = Uri.parse(
+        'https://wmts.example.com/wmts?REQUEST=GetTile&TILEROW=9',
+      );
+      for (final policy in [
+        MapCachePolicy.cacheFirst,
+        MapCachePolicy.cacheFirst,
+        MapCachePolicy.cacheOnly,
+      ]) {
+        cache.policy = policy;
+        final response = await cache.client.get(wmts);
+        expect(response.statusCode, 404);
+        expect(response.bodyBytes, isEmpty);
+      }
+      expect(asked, 1);
+    });
+
     test('parts of one file are kept apart, by their range', () async {
       final file = Uint8List.fromList(List.generate(100, (i) => i));
       final requests = <http.BaseRequest>[];
@@ -564,6 +630,33 @@ void main() {
       // Four times as many, more or less, with every level.
       expect(berlin.tileCount(12), greaterThan(8));
       expect(berlin.tiles(12).length, berlin.tileCount(12));
+    });
+
+    test('a region all around the world has every column', () {
+      for (final (west, east) in [(-180.0, 180.0), (-170.0, 190.0)]) {
+        final world = MapRegion(
+          bounds: LatLngBounds(
+            southwest: LatLng(-80, west),
+            northeast: LatLng(80, east),
+          ),
+          minZoom: 2,
+          maxZoom: 2,
+        );
+        expect({for (final tile in world.tiles(2)) tile.x}, {0, 1, 2, 3});
+        expect(world.tileCount(2), 16);
+        expect(world.tileRange(2).west, 0);
+        expect(world.tileRange(2).east, 3);
+      }
+      // Nearly all around, from the second column on: the first one too.
+      const nearly = MapRegion(
+        bounds: LatLngBounds(
+          southwest: LatLng(1, -80),
+          northeast: LatLng(2, 275),
+        ),
+        maxZoom: 2,
+      );
+      expect({for (final tile in nearly.tiles(2)) tile.x}, {0, 1, 2, 3});
+      expect(nearly.tileCount(2), 4);
     });
 
     test('goes across the antimeridian', () {
@@ -699,6 +792,26 @@ void main() {
       expect(server.requests, hasLength(3));
       expect(download.errors.single, contains('HTTP 500'));
       expect(download.errors.single, isNot(contains('SECRET')));
+
+      // Without any of the query: not every secret has a name the cache
+      // knows.
+      final other = cache.download(
+        'other',
+        const MapRegion(
+          bounds: LatLngBounds(
+            southwest: LatLng(52.5, 13.3),
+            northeast: LatLng(52.51, 13.31),
+          ),
+          minZoom: 10,
+          maxZoom: 10,
+        ),
+        urls: [Uri.parse('https://files.example.com/style.json?auth=SECRET')],
+      );
+      await other.done;
+      expect(
+        other.errors.single,
+        'HTTP 500 (https://files.example.com/style.json)',
+      );
     });
 
     test('can be stopped', () async {
@@ -910,6 +1023,20 @@ void main() {
       expect(download.errors, isEmpty);
       // Asked once each, not again.
       expect(asked, region.tileCount(11) + region.tileCount(12));
+
+      // Offline they are nothing there, as they are online.
+      limited.policy = MapCachePolicy.cacheOnly;
+      final fetcher = TileFetcher(client: limited.client);
+      final resolved = await fetcher.resolve(
+        const RasterTileSource.wmts(
+          'https://wmts.example.com/wmts',
+          layer: 'a',
+        ),
+      );
+      for (final tile in region.tiles(12)) {
+        expect(await fetcher.fetch(resolved, tile), isNull);
+      }
+      expect(asked, region.tileCount(11) + region.tileCount(12));
     });
 
     test('takes the picture of an image overlay that lies in it', () async {
@@ -967,6 +1094,39 @@ void main() {
       expect(offline.statusCode, 200);
       expect(server.requests, hasLength(1));
     });
+
+    test(
+      'a region of the whole world takes the picture of an overlay',
+      () async {
+        final server = Server();
+        final cache = MapCache(httpClient: server.client);
+        final result = await cache
+            .download(
+              'world',
+              const MapRegion(
+                bounds: LatLngBounds(
+                  southwest: LatLng(-80, -180),
+                  northeast: LatLng(80, 180),
+                ),
+                maxZoom: 0,
+              ),
+              layers: const [
+                ImageOverlayLayer.url(
+                  'https://images.example.com/plan.png',
+                  corners: ImageCorners.bounds(
+                    LatLngBounds(
+                      southwest: LatLng(52.5, 13.3),
+                      northeast: LatLng(52.51, 13.31),
+                    ),
+                  ),
+                ),
+              ],
+            )
+            .done;
+        expect(result.total, 1);
+        expect(server.requests.single.url.path, '/plan.png');
+      },
+    );
 
     test('a picture that is not there counts as failed', () async {
       final server = Server()..status = 404;

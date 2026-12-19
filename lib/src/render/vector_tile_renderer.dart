@@ -464,10 +464,15 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     if (templates == null || source == null) return;
     // Until the sprite sheet is there, or has failed.
     if (!_spritesSettled) return;
-    if (!identical(_readyStyle, _style)) {
-      _readyStyle = _style;
+    // A style that differs only in its trims (a line that is travelled
+    // along, every frame) needs nothing new.
+    final readyStyle = _readyStyle;
+    if (readyStyle == null ||
+        !identical(readyStyle, _style) &&
+            !onlyTrimsDiffer(readyStyle, _style)) {
       host.report(MapLayerReady(layer));
     }
+    _readyStyle = _style;
 
     // Meshes are laid on the terrain when they are built: when the terrain
     // appears, goes or changes, build them again. The old ones stay as
@@ -771,6 +776,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         final mesh = _TileMesh(id, styleZoom, _generation)
           ..tileSize = WebMercator.tileSizeUnits(id.z);
         _meshes[key] = mesh;
+        if (_restated.remove(key) case final old?) _forget(old);
         _markReady(mesh);
         if (_floors != null) _levelsByTile[id] = const {};
         continue;
@@ -826,7 +832,8 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     }
     for (final id in remove) {
       _raw.remove(id);
-      _levelsByTile.remove(id);
+      // A tile drawn from its mesh keeps telling its levels.
+      if (!_readyByTile.containsKey(id)) _levelsByTile.remove(id);
     }
   }
 
@@ -839,9 +846,6 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     final mesh = _TileMesh(id, styleZoom, generation)
       ..stateVersion = host.controller.featureStateVersion(_style.source);
     _meshes[key] = mesh;
-    // A tile built again for a feature state that no label depends on
-    // keeps its labels, which would otherwise fade in again.
-    final keepsLabels = _restated.containsKey(key) && !_labelsReadState;
     _activeBuilds++;
     try {
       final data = await buildTileMeshInBackground(
@@ -852,7 +856,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
           style: _style,
           buildFlat: !layer.labelsOnly,
           buildExtrusions: !layer.labelsOnly,
-          buildLabels: _hasLabels && !keepsLabels,
+          buildLabels: _hasLabels,
           terrain: terrain,
           sprites: _sprites?.images,
           spriteWidth: _sprites?.width ?? 0,
@@ -867,20 +871,23 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       mesh.stateIds = data.stateIds;
       // A tile built again for a feature state takes the place of the one
       // that stood in meanwhile.
-      if (_restated.remove(key) case final old?) {
-        _forget(old);
-        if (keepsLabels) {
-          mesh
-            ..labels = old.labels
-            ..pendingLabels = old.pendingLabels;
-        }
-      }
+      final old = _restated.remove(key);
+      if (old != null) _forget(old);
       if (data.levels case final levels? when _floors != null) {
         _levelsByTile[id] = levels;
       }
       _upload(mesh, data, terrain);
-      if (data.labels.isNotEmpty) mesh.pendingLabels = data.labels;
+      // Labels that no state changes keep their faded-in pictures; they
+      // would otherwise appear again.
+      final oldLabels = old?.labels;
+      if (oldLabels != null && !_labelsReadState) {
+        mesh.labels = oldLabels;
+      } else if (data.labels.isNotEmpty) {
+        mesh.pendingLabels = data.labels;
+      }
       _markReady(mesh);
+      // Its buildings already stand.
+      if (old != null) mesh.rise = old.rise;
     } catch (error, stack) {
       // Shown as an empty tile rather than retried: the same bytes would
       // fail the same way.
@@ -1093,6 +1100,15 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   }
 
   void _evict() {
+    // Stand-ins for tiles of a feature state that left the view before
+    // they were built again, or whose style was replaced.
+    _restated.removeWhere((key, old) {
+      final unused = old.generation == _generation
+          ? old.lastUsedFrame < _frame - 60
+          : old.lastUsedFrame < _frame - 30;
+      if (unused) _forget(old);
+      return unused;
+    });
     if (_meshes.length <= _maxMeshes) {
       // Still drop meshes of styles that are no longer current once their
       // replacements are on screen.
@@ -1115,13 +1131,6 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       _meshes.remove((mesh.id, mesh.styleZoom, mesh.generation));
       _forget(mesh);
     }
-    // Stand-ins for tiles of a feature state that left the view before
-    // they were built again.
-    _restated.removeWhere((key, old) {
-      if (old.lastUsedFrame >= _frame - 60) return false;
-      _forget(old);
-      return true;
-    });
   }
 
   // Whether the style reads feature states, and whether labels do.
@@ -1168,7 +1177,10 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     final list = _readyByTile[mesh.id];
     if (list == null) return;
     list.remove(mesh);
-    if (list.isEmpty) _readyByTile.remove(mesh.id);
+    if (list.isEmpty) {
+      _readyByTile.remove(mesh.id);
+      if (!_raw.containsKey(mesh.id)) _levelsByTile.remove(mesh.id);
+    }
   }
 
   void _dropAllMeshes() {
@@ -1180,17 +1192,27 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   }
 
   // The tiles that were read to answer hit tests: the last few, each with
-  // the bytes it was read from.
-  final _read = <TileId, (Uint8List, MvtTile)>{};
+  // the bytes it was read from and the version of the feature states its
+  // features have.
+  final _read = <TileId, (Uint8List, MvtTile, int)>{};
 
   MvtTile? _tileOf(TileId id) {
     final bytes = _raw[id]?.bytes;
     if (bytes == null) return null;
     final known = _read.remove(id);
-    final tile = known != null && identical(known.$1, bytes)
-        ? known.$2
-        : MvtTile.decode(bytes);
-    _read[id] = (bytes, tile);
+    final reused = known != null && identical(known.$1, bytes);
+    final tile = reused ? known.$2 : MvtTile.decode(bytes);
+    // Taps and hover find what is drawn: features shown or hidden by their
+    // state as the tiles show them.
+    var version = reused ? known.$3 : -1;
+    if (_readsState) {
+      final now = host.controller.featureStateVersion(_style.source);
+      if (now != version) {
+        applyFeatureStates(tile, host.controller.statesOf(_style.source));
+        version = now;
+      }
+    }
+    _read[id] = (bytes, tile, version);
     if (_read.length > 8) _read.remove(_read.keys.first);
     return tile;
   }
@@ -1303,9 +1325,11 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     final hits = <MapHit>[];
     final seen = <String>{};
     void add(MapFeatureHit hit) {
-      // A feature is cut into the tiles it crosses: once is enough.
-      final key = '${hit.styleLayer.id}|${hit.id}|${hit.properties}';
-      if (seen.add(key)) hits.add(hit);
+      // A feature is cut into the tiles it crosses: once is enough. Only a
+      // feature with an id (or of the app's data) can be told apart from
+      // another one that looks the same.
+      final id = hit.stateId;
+      if (id == null || seen.add('${hit.styleLayer.id}|$id')) hits.add(hit);
     }
 
     if (_hasLabels) {

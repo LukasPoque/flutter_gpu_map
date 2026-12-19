@@ -1,5 +1,9 @@
 ## Unreleased
 
+* Fixed: after a long flight over the globe the map could draw nothing
+  or flicker. flutter_scene raised the near plane of the camera to the
+  nearest bounds it saw and kept it beyond the far plane; the map now
+  keeps its own near plane (`Scene.fitNearPlane` is off).
 * Feature state: `MapController.setFeatureState(layer, id, {'hover':
   true})` gives a feature of a vector layer values that the style can
   depend on with `Filter.state('hover')`, for a highlight under the mouse
@@ -106,7 +110,9 @@
   Web Mercator (`GoogleMapsCompatible`), from a RESTful template or with
   GetTile requests in key-value pairs. `tileMatrix` takes identifiers such
   as `EPSG:3857:{z}`. A tile outside the area of the layer
-  (`TileOutOfRange`) counts as empty.
+  (`TileOutOfRange`) counts as empty, also offline: the cache keeps it as
+  a tile that is not there. In a RESTful template, `parameters` fill the
+  placeholders of their names, such as a dimension `{Time}`.
 * Tile addresses understand `{bbox-epsg-3857}`, the bounding box of the
   tile, as MapLibre does. Style documents with such raster sources are no
   longer left out.
@@ -130,7 +136,10 @@
   an archive with brotli or zstd compression, or of the wrong kind for its
   source, shows nothing and says why once in the log. `PMTilesReader` opens
   an archive for its header and metadata. A MapLibre style document can
-  name an archive as `pmtiles://<url>`.
+  name an archive as `pmtiles://<url>`. A broken archive (numbers of 2^53
+  or more, a directory or metadata larger than 16 MiB, data that cannot be
+  unpacked) throws a `PMTilesException`, and so does an archive that
+  changes on its server again while it is read anew.
 * `RasterTileSource.memory` takes a function that reads image tiles, as
   `VectorTileSource.memory` does for vector tiles: for MBTiles files, for
   example, as the README shows. Gzipped tiles from such a function are
@@ -170,11 +179,32 @@
   ...); GPX routes and tracks keep a height and a time for each point
   (`elevations`, `times`). FlatGeobuf files and shapefiles are read in
   longitude and latitude (WGS 84) only; other coordinate systems are refused
-  with a `FormatException`.
-* Own data: properties that are not texts, numbers or booleans (lists,
-  dates) are no longer written into the tiles of a `MapData`. Style layers
-  could not use them, and a `DateTime` stopped the tile from being made.
-  `MapFeatureHit.feature` still has them.
+  with a `FormatException`. Broken records are left out, on the web too; a
+  TopoJSON polygon with a broken hole keeps its outline.
+* **Breaking:** Own data: properties that are not texts, numbers or
+  booleans (lists, maps, dates) are no longer written into the tiles of a
+  `MapData`. Before, lists and maps went in as their JSON text: style
+  layers could show or compare that text, and `MapFeatureHit.properties`
+  and `renderedFeatures` had it; a `DateTime` stopped the tile from being
+  made. `MapFeatureHit.feature` still has every property as it was given.
+  The way back: read such values from `hit.feature!.properties`, or put
+  the text into the properties yourself, for example
+  `{...properties, 'tags': jsonEncode(properties['tags'])}`.
+* Region downloads of an area all around the world (west -180, east 180)
+  fetched only the first column of tiles; they take every column now, and
+  the picture of an `ImageOverlayLayer.url` on it.
+* `MapCache.defaultKey` also leaves out the signatures of presigned
+  addresses: `X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`,
+  `X-Amz-Date` and `X-Amz-Expires` (Amazon S3), `X-Goog-Signature`,
+  `X-Goog-Credential`, `X-Goog-Date` and `X-Goog-Expires` (Google Cloud
+  Storage). They are not written to the store, and a file is found again
+  after its address was signed anew. Answers stored under such addresses
+  are downloaded once more.
+* `MapCache.defaultKey` no longer throws for a query parameter whose name
+  escapes bytes that are not UTF-8 (`%FF`); every request to such an
+  address failed.
+* The errors of a region download (`MapDownload.errors`) show addresses
+  without their query, whatever its parameters are called.
 * Indoor maps: `IndoorLayer` shows the inside of buildings from
   [indoor=](https://indoorequal.org), OpenStreetMap data of rooms,
   corridors, platforms, walls, doors, steps, escalators, elevators, shops

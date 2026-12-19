@@ -219,7 +219,7 @@ controller.animateTo(padding: const EdgeInsets.only(bottom: 300));
 | Two-finger vertical drag | Tilt |
 | Right-button drag, or Ctrl + drag | Turn and tilt |
 | Double tap | Zoom in |
-| Arrow keys, `+`, `-`, Shift + arrows | Pan, zoom, turn and tilt (when the map has the focus) |
+| Arrow keys, `+`, `-`, Shift + arrows | Pan, zoom, turn and tilt (after a click with the mouse into the map, or with Tab) |
 
 ### Layers
 
@@ -285,7 +285,8 @@ const RasterTileLayer(
 
 A raster layer can also show a WMTS layer. The tile matrix set of the layer
 must be Web Mercator (`GoogleMapsCompatible`). Give the RESTful template of
-the layer:
+the layer. In the template, `parameters` fill the placeholders with the
+same name, for example `{Time}`:
 
 ```dart
 const RasterTileSource.wmts(
@@ -417,7 +418,9 @@ traffic is the traffic at the time when the tile loaded. Traffic changes
 frequently. Do not keep it in the cache.
 
 The error messages of tile requests do not show the query of the address.
-The cache does not keep the `key`, `apiKey`, and `token` parameters.
+The cache does not keep the `key`, `apiKey`, and `token` parameters. It
+also does not keep the signatures of presigned addresses
+(`X-Amz-Signature`, `X-Goog-Signature`).
 
 ### Tile archives: PMTiles and MBTiles
 
@@ -447,6 +450,8 @@ GpuMap(
 - The zoom levels and the attribution come from the archive.
 - Use an archive with gzip compression or no compression. The widget does
   not read brotli or zstd compression.
+- A broken archive gives a `PMTilesException`. The widget does not read a
+  directory or metadata that is larger than 16 MiB.
 - `PMTilesReader.open(archive)` gives the header and the metadata of an
   archive. Use it to find the type of the tiles and the area of the archive.
 - In a MapLibre style document, write the address of an archive as

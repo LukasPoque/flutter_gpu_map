@@ -144,15 +144,13 @@ class _TopologyReader {
     }
   }
 
+  /// Adds the polygon of [rings], the outline first. A broken hole is left
+  /// out; a broken outline leaves out the polygon.
   void _polygon(Object? rings, FeatureParts parts) {
-    if (rings is! List) return;
-    final lines = <List<LatLng>>[];
-    for (final ring in rings) {
-      final line = _line(ring);
-      if (line == null) return;
-      lines.add(line);
-    }
-    parts.addPolygon(lines);
+    if (rings is! List || rings.isEmpty) return;
+    final outline = _line(rings.first);
+    if (outline == null) return;
+    parts.addPolygon([outline, for (final ring in rings.skip(1)) ?_line(ring)]);
   }
 
   LatLng? _position(Object? value) {
@@ -171,7 +169,9 @@ class _TopologyReader {
     if (indexes is! List) return null;
     final out = <LatLng>[];
     for (final index in indexes) {
-      if (index is! num || index != index.roundToDouble()) return null;
+      if (index is! num || !index.isFinite || index != index.roundToDouble()) {
+        return null;
+      }
       final i = index.toInt();
       final reversed = i < 0;
       final k = reversed ? ~i : i;

@@ -62,9 +62,24 @@ final _restPlaceholders = RegExp(
   caseSensitive: false,
 );
 
+/// The placeholders of a RESTful template that the source fills itself, in
+/// lower case.
+const _ownPlaceholders = {
+  'tilematrixset',
+  'tilematrix',
+  'tilerow',
+  'tilecol',
+  'style',
+  'layer',
+};
+
 /// The tile URL template of a WMTS source. A [url] with `{TileMatrix}`,
 /// `{TileRow}` or `{TileCol}` is a RESTful template; any other is the
 /// address of GetTile requests in key-value pairs (KVP).
+///
+/// In a RESTful template, [parameters] fill the placeholders of their
+/// names, in any case (a dimension such as `{Time}`); the others go into
+/// the query, as they do for KVP requests.
 String wmtsTemplate(
   String url, {
   required String layer,
@@ -76,6 +91,17 @@ String wmtsTemplate(
 }) {
   if (_restPlaceholders.hasMatch(url)) {
     var template = url;
+    final query = <String, String>{};
+    // First, so that a value cannot hold a placeholder of the source.
+    for (final MapEntry(:key, :value) in parameters.entries) {
+      final placeholder = RegExp(RegExp.escape('{$key}'), caseSensitive: false);
+      if (!_ownPlaceholders.contains(key.toLowerCase()) &&
+          placeholder.hasMatch(template)) {
+        template = template.replaceAll(placeholder, _encodePath(value));
+      } else {
+        query[key] = value;
+      }
+    }
     for (final (name, value) in [
       ('TileMatrixSet', tileMatrixSet),
       ('TileMatrix', tileMatrix),
@@ -89,7 +115,7 @@ String wmtsTemplate(
         value,
       );
     }
-    return _withQuery(template, const [], parameters);
+    return _withQuery(template, const [], query);
   }
   return _withQuery(url, [
     ('SERVICE', 'WMTS'),
@@ -132,18 +158,22 @@ String _withQuery(
   final kept = [
     if (start >= 0)
       for (final part in url.substring(start + 1).split('&'))
-        if (part.isNotEmpty && !names.contains(_name(part))) part,
+        if (part.isNotEmpty && !names.contains(queryName(part))) part,
   ];
   return '$base?${[...kept, ...added].join('&')}';
 }
 
-/// The name of the query parameter [part] (`name=value`), in lower case.
-String _name(String part) {
+/// The name of the query parameter [part] (`name=value`), decoded and in
+/// lower case; as it is written, in lower case, when it cannot be decoded.
+String queryName(String part) {
   final name = part.split('=').first;
   try {
     return Uri.decodeQueryComponent(name).toLowerCase();
   } on ArgumentError {
-    // A broken escape: compared as it is written.
+    // A broken escape.
+    return name.toLowerCase();
+  } on FormatException {
+    // Escapes of bytes that are not UTF-8.
     return name.toLowerCase();
   }
 }
@@ -154,6 +184,11 @@ String _name(String part) {
 String _encode(String value) => Uri.encodeQueryComponent(
   value,
 ).replaceAll('%3A', ':').replaceAll('%2C', ',').replaceAll('%2F', '/');
+
+/// [value] encoded for a segment of a path, with `:` and `,` left as they
+/// are: times such as `2026-12-19T06:00:00Z` stay readable.
+String _encodePath(String value) =>
+    Uri.encodeComponent(value).replaceAll('%3A', ':').replaceAll('%2C', ',');
 
 /// Whether [bytes] are a text document that starts with a tag, XML or
 /// HTML: never a tile, but what servers send to report an error.

@@ -19,6 +19,7 @@ import '../terrain/map_terrain.dart';
 import '../tiles/pmtiles.dart';
 import '../tiles/tile_source.dart';
 import '../widgets/map_sky.dart';
+import '../layers/map_event.dart' show withoutSecrets;
 import 'css_color.dart';
 import 'filter.dart';
 import 'map_style.dart';
@@ -147,14 +148,17 @@ abstract final class MapStyleJson {
           final data = value['data'];
           if (data is! String) continue;
           try {
+            // An address, not a template: its escapes stay as they are.
             geoJson[key] = await _downloadJson(
-              Uri.decodeFull(base.resolve(data).toString()),
+              data.contains('://') ? data : base.resolve(data).toString(),
               client,
               headers,
             );
           } on Exception catch (error) {
+            geoJson[key] = _notThere;
             onWarning?.call(
-              'The GeoJSON of source "$key" is not there: $error',
+              'The GeoJSON of source "$key" is not there: '
+              '${withoutSecrets('$error')}',
             );
           }
         }
@@ -561,6 +565,9 @@ class _StyleReader {
     if (known != null) return known;
     var data = source['data'];
     if (data is String) {
+      if (identical(geoJson[id], _notThere)) {
+        throw _Unsupported('the GeoJSON of its source "$id" is not there');
+      }
       if (!geoJson.containsKey(id)) {
         throw _Unsupported(
           'the GeoJSON of its source "$id" is at an address, which only '
@@ -2091,3 +2098,6 @@ class _StyleReader {
     return fallback ? Filter.notIn(key, no) : Filter.isIn(key, yes);
   }
 }
+
+// Stands for a GeoJSON source whose download failed.
+const _notThere = Object();

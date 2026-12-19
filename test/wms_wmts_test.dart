@@ -175,6 +175,22 @@ void main() {
       expect(plain, startsWith('https://example.com/wms?SERVICE=WMS&'));
     });
 
+    test('a parameter of the address whose name is not UTF-8 is kept as '
+        'it is', () async {
+      final resolved = await fetcher.resolve(
+        const RasterTileSource.wms(
+          'https://example.com/wms?%FF=1&map=a&service=WFS',
+          layers: ['a'],
+        ),
+      );
+      final url = '${resolved.urlFor(const TileId(0, 0, 0))}';
+      expect(
+        url,
+        startsWith('https://example.com/wms?%FF=1&map=a&SERVICE=WMS&'),
+      );
+      expect(url, isNot(contains('WFS')));
+    });
+
     test('names are encoded, and stay readable', () async {
       final resolved = await fetcher.resolve(
         const RasterTileSource.wms(
@@ -367,6 +383,41 @@ void main() {
         '${rest.urlFor(tile)}',
         'https://example.com/14/5373/8802.png?key=SECRET&time=2020',
       );
+    });
+
+    test('a RESTful template takes dimensions from the parameters', () async {
+      final rest = await fetcher.resolve(
+        const RasterTileSource.wmts(
+          'https://example.com/wmts/{Layer}/{Style}/{Time}/{TileMatrixSet}/'
+          '{TileMatrix}/{TileRow}/{TileCol}.png?key=SECRET',
+          layer: 'clouds',
+          tileMatrixSet: 'g',
+          parameters: {
+            'TIME': '2026-12-19T06:00:00Z',
+            'elevation': '500',
+            'Style': 'not here',
+          },
+        ),
+      );
+      expect(
+        '${rest.urlFor(tile)}',
+        'https://example.com/wmts/clouds/default/2026-12-19T06:00:00Z/g/14/'
+            '5373/8802.png?key=SECRET&elevation=500&Style=not+here',
+      );
+      // Values are written for a path: a slash or a space does not change
+      // its shape.
+      final ranged = await fetcher.resolve(
+        const RasterTileSource.wmts(
+          'https://example.com/wmts/{time}/{TileMatrix}/{TileRow}/'
+          '{TileCol}.png',
+          layer: 'a',
+          parameters: {'Time': '2026-01-01/2026-02-01 {z}'},
+        ),
+      );
+      final url = ranged.urlFor(tile);
+      expect(url.pathSegments[1], '2026-01-01/2026-02-01 {z}');
+      expect(url.pathSegments, hasLength(5));
+      expect(url.hasQuery, isFalse);
     });
 
     test('sources compare by value and can be const', () {

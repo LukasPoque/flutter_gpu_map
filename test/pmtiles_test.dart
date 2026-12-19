@@ -196,6 +196,36 @@ Uint8List writeArchive(
       .toBytes();
 }
 
+/// An archive of 30000 bytes, without compression, whose root directory
+/// has the [entries] of `[tileId, offset, length, runLength]`. Its
+/// metadata, leaf directories and tiles all start at byte 20000; the
+/// header says the metadata takes [metadata] bytes.
+Uint8List archiveOfRoot(List<List<int>> entries, {int metadata = 0}) {
+  final root = encodeDirectory(entries);
+  final header = ByteData(127);
+  final magic = utf8.encode('PMTiles');
+  for (var i = 0; i < magic.length; i++) {
+    header.setUint8(i, magic[i]);
+  }
+  header
+    ..setUint8(7, 3)
+    ..setUint64(8, 127, Endian.little)
+    ..setUint64(16, root.length, Endian.little)
+    ..setUint64(24, 20000, Endian.little)
+    ..setUint64(32, metadata, Endian.little)
+    ..setUint64(40, 20000, Endian.little)
+    ..setUint64(48, 10000, Endian.little)
+    ..setUint64(56, 20000, Endian.little)
+    ..setUint64(64, 10000, Endian.little)
+    ..setUint8(97, 1)
+    ..setUint8(98, 1)
+    ..setUint8(99, 1)
+    ..setUint8(101, 3);
+  return Uint8List(30000)
+    ..setAll(0, header.buffer.asUint8List())
+    ..setAll(127, root);
+}
+
 /// Zoom 0 to 3, every tile named by its address, except the western half
 /// of zoom 3: a sea of equal tiles, one run in the archive.
 final Map<TileId, List<int>> world = {
@@ -215,6 +245,10 @@ class RangeServer {
   String? etag;
   bool ignoresRanges = false;
   int? status;
+
+  /// Whether every answer has a tag of its own, as if the file changed
+  /// between any two requests.
+  bool etagOfEachAnswer = false;
   final requests = <http.BaseRequest>[];
 
   List<String?> get ranges => [for (final r in requests) r.headers['range']];
@@ -223,7 +257,9 @@ class RangeServer {
     requests.add(request);
     // Requests made at the same time overlap.
     await Future<void>.delayed(Duration.zero);
-    final headers = {'etag': ?etag};
+    final headers = {
+      'etag': ?(etagOfEachAnswer ? '"${requests.length}"' : etag),
+    };
     if (status case final status?) return http.Response('', status);
     final range = request.headers['range'];
     if (range == null || ignoresRanges) {
@@ -473,6 +509,20 @@ void main() {
       ]);
       expect(tiles, world.values.toList());
       await reader.close();
+
+      // A tile that is said to be larger than the file.
+      final broken = File('${folder.path}/broken.pmtiles')
+        ..writeAsBytesSync(
+          archiveOfRoot([
+            [0, 0, 1 << 40, 1],
+          ]),
+        );
+      final other = await PMTilesReader.open(PMTilesArchive.file(broken.path));
+      await expectLater(
+        other.tile(const TileId(0, 0, 0)),
+        throwsA(isA<PMTilesException>()),
+      );
+      await other.close();
     });
 
     test('from an asset, read once', () async {
@@ -701,6 +751,143 @@ void main() {
         expect(lines.single, contains('zstd.pmtiles'));
       },
     );
+
+    test('numbers of 2^53 and more in the header are refused', () {
+      final file = writeArchive(world);
+      for (final (at, high) in [
+        (8, 0x80000000), // past what an int holds
+        (16, 0xFFFFFFFF),
+        (56, 0x00200000), // 2^53: past what the web counts exactly
+      ]) {
+        final header = Uint8List.fromList(file.sublist(0, 127));
+        ByteData.sublistView(header).setUint32(at + 4, high, Endian.little);
+        expect(
+          () => PMTilesHeader.parse(header),
+          throwsA(isA<PMTilesException>()),
+          reason: 'byte $at',
+        );
+      }
+      final header = Uint8List.fromList(file.sublist(0, 127));
+      ByteData.sublistView(header).setUint32(60, 0x001FFFFF, Endian.little);
+      expect(PMTilesHeader.parse(header).tileDataOffset, greaterThan(1 << 52));
+    });
+
+    test('a broken archive is a PMTilesException, also when it points '
+        'past its end', () async {
+      final file = writeArchive(world, leafSize: 4);
+      final far = Uint8List.fromList(file);
+      ByteData.sublistView(far).setUint32(12, 0xFFFFFFFF, Endian.little);
+      await expectLater(
+        PMTilesReader.open(PMTilesArchive.bytes(far)),
+        throwsA(isA<PMTilesException>()),
+      );
+      // Offsets and lengths in a directory, likewise.
+      expect(
+        () => PMTilesDirectory.decode(
+          encodeDirectory([
+            [1, 1 << 60, 10, 1],
+          ]),
+        ),
+        throwsA(isA<PMTilesException>()),
+      );
+      expect(
+        () => PMTilesDirectory.decode(
+          encodeDirectory([
+            [1, 0, 1 << 53, 1],
+          ]),
+        ),
+        throwsA(isA<PMTilesException>()),
+      );
+    });
+
+    test('archives with broken bytes throw a PMTilesException or '
+        'nothing', () async {
+      final random = math.Random(11);
+      final files = [
+        writeArchive(
+          world,
+          internalCompression: 1,
+          tileCompression: 1,
+          leafSize: 4,
+        ),
+        writeArchive(world, leafSize: 4),
+      ];
+      for (var round = 0; round < 1000; round++) {
+        final bytes = Uint8List.fromList(files[round % 2]);
+        for (var k = 0; k <= random.nextInt(3); k++) {
+          bytes[8 + random.nextInt(bytes.length - 8)] = random.nextInt(256);
+        }
+        try {
+          final reader = await PMTilesReader.open(PMTilesArchive.bytes(bytes));
+          for (final tile in world.keys) {
+            await reader.tile(tile);
+          }
+        } on PMTilesException {
+          // What the reader may throw.
+        }
+      }
+    });
+
+    test('a directory or metadata of more than 16 MiB is not read', () async {
+      final server = RangeServer(
+        archiveOfRoot([
+          [0, 0, 10, 0],
+        ], metadata: 64 << 20),
+      );
+      await expectLater(
+        openPMTiles(const PMTilesArchive.url(url), client: server.client),
+        throwsA(
+          isA<PMTilesException>().having(
+            (e) => e.message,
+            'message',
+            contains('metadata'),
+          ),
+        ),
+      );
+      expect(server.ranges, ['bytes=0-16383']);
+
+      server.file = archiveOfRoot([
+        [0, 0, 64 << 20, 0],
+      ]);
+      final reader = await openPMTiles(
+        const PMTilesArchive.url(url),
+        client: server.client,
+      );
+      await expectLater(
+        reader.tile(const TileId(1, 0, 0)),
+        throwsA(
+          isA<PMTilesException>().having(
+            (e) => e.message,
+            'message',
+            contains('director'),
+          ),
+        ),
+      );
+      expect(server.ranges, ['bytes=0-16383', 'bytes=0-16383']);
+    });
+
+    test('an archive that changes with every request is an error that '
+        'says so', () async {
+      final server = RangeServer(
+        writeArchive(world, leafSize: 4),
+        etag: '"first"',
+      );
+      final reader = await openPMTiles(
+        const PMTilesArchive.url(url),
+        client: server.client,
+      );
+      server.etagOfEachAnswer = true;
+      await expectLater(
+        reader.tile(const TileId(3, 7, 7)),
+        throwsA(
+          isA<PMTilesException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('changed'), contains(url)),
+          ),
+        ),
+      );
+    });
 
     test('an archive of the wrong kind for its source', () async {
       final lines = printed();

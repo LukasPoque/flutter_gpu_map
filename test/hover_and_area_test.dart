@@ -125,7 +125,7 @@ void main() {
     );
 
     test('tells a layer where the pointer is over it, and when it left', () {
-      final tracker = HoverTracker();
+      final tracker = HoverTracker<MapLayer>();
       final calls = <(MapLayer, double?)>[];
       void report(MapLayer layer, MapHit? hit) =>
           calls.add((layer, hit?.position.latitude));
@@ -145,7 +145,7 @@ void main() {
     });
 
     test('says goodbye to every layer when the pointer leaves the map', () {
-      final tracker = HoverTracker();
+      final tracker = HoverTracker<MapLayer>();
       final calls = <(MapLayer, double?)>[];
       tracker.update({route: hitOn(route, 1), city: hitOn(city, 2)}, (l, h) {});
       tracker.leave((layer, hit) => calls.add((layer, hit?.position.latitude)));
@@ -155,7 +155,7 @@ void main() {
     });
 
     test('takes the cursor of the topmost layer under the pointer', () {
-      final tracker = HoverTracker();
+      final tracker = HoverTracker<MapLayer>();
       final cursors = {
         route: SystemMouseCursors.click,
         city: SystemMouseCursors.help,

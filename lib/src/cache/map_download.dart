@@ -14,6 +14,7 @@ import '../layers/contour_layer.dart';
 import '../layers/heatmap_layer.dart';
 import '../layers/hillshade_layer.dart';
 import '../layers/image_overlay_layer.dart';
+import '../layers/map_event.dart' show withoutSecrets;
 import '../layers/map_layer.dart';
 import '../layers/raster_tile_layer.dart';
 import '../layers/tiles3d_layer.dart';
@@ -48,21 +49,32 @@ class MapRegion {
 
   /// The first and last column and row of the tiles of zoom [z] that touch
   /// the area. When the area crosses the antimeridian, the first column is
-  /// higher than the last.
+  /// higher than the last; when it goes all around the world, they are the
+  /// first and the last column of the zoom level.
   ({int west, int east, int north, int south}) tileRange(int z) {
     final n = 1 << z;
-    int column(double lng) =>
-        (WebMercator.xFromLng(LatLng(0, lng).wrapped.longitude) * n)
-            .floor()
-            .clamp(0, n - 1);
     int row(double lat) =>
         (WebMercator.yFromLat(lat) * n).floor().clamp(0, n - 1);
-    return (
-      west: column(bounds.southwest.longitude),
-      east: column(bounds.northeast.longitude),
-      north: row(bounds.northeast.latitude),
-      south: row(bounds.southwest.latitude),
-    );
+    final north = row(bounds.northeast.latitude);
+    final south = row(bounds.southwest.latitude);
+    final (:west, :east) = _span();
+    // Columns counted on from the first, past the antimeridian.
+    final first = (WebMercator.xFromLng(west) * n).floor().clamp(0, n - 1);
+    final last = (WebMercator.xFromLng(east) * n).floor();
+    if (last - first + 1 >= n) {
+      return (west: 0, east: n - 1, north: north, south: south);
+    }
+    return (west: first, east: last % n, north: north, south: south);
+  }
+
+  /// The west edge of the area in `[-180, 180)` and its east edge east of
+  /// it, past 180 when the area crosses the antimeridian (given as west 170,
+  /// east -170, or as west 170, east 190).
+  ({double west, double east}) _span() {
+    final west = LatLng(0, bounds.southwest.longitude).wrapped.longitude;
+    var width = bounds.northeast.longitude - bounds.southwest.longitude;
+    if (width < 0) width += 360;
+    return (west: west, east: west + math.min(width, 360));
   }
 
   /// The tiles of zoom [z] that touch the area.
@@ -391,15 +403,24 @@ class _Downloader implements MapDownload {
     _pump();
   }
 
-  /// What to note for [error]: never an address with a key in it.
-  static String _describe(Object error) => switch (error) {
+  /// What to note for [error]: never an address with its query, where keys
+  /// and signatures are, whatever their names.
+  static String _describe(Object error) => withoutSecrets(switch (error) {
     http.ClientException() => '${error.message} (${_shown(error.uri)})',
     TileFetchException() => '${error.message} (${_shown(error.uri)})',
     PMTilesException() => error.message,
     _ => '$error',
-  };
+  });
 
-  static String _shown(Uri? uri) => uri == null ? '' : MapCache.defaultKey(uri);
+  /// [uri] without its query, its fragment and a user with a password.
+  static String _shown(Uri? uri) => uri == null
+      ? ''
+      : Uri(
+          scheme: uri.scheme,
+          host: uri.host,
+          port: uri.hasPort ? uri.port : null,
+          path: uri.path,
+        ).toString();
 
   /// Does [work], twice more when it fails.
   Future<T> _retry<T>(Future<T> Function() work) async {
@@ -415,7 +436,7 @@ class _Downloader implements MapDownload {
 
   /// Downloads [uri], twice more when it fails. A file that is not there
   /// counts as done: there is nothing to have. So does a tile outside the
-  /// area of a WMTS layer.
+  /// area of a WMTS layer, which the cache keeps as a file not there.
   Future<Uint8List> _get(
     Uri uri, {
     Map<String, String> headers = const {},
@@ -503,16 +524,12 @@ class _Downloader implements MapDownload {
     final quad = ImageQuad.fromCorners(layer.corners);
     if (url == null || quad == null) return;
     final bounds = _region.bounds;
-    double x(double lng) =>
-        WebMercator.xFromLng(LatLng(0, lng).wrapped.longitude);
-    final west = x(bounds.west);
-    var east = x(bounds.east);
-    // Across the antimeridian.
-    if (east < west) east += 1;
+    // East of west, also across the antimeridian and all around the world.
+    final span = _region._span();
     if (!quad.touches(
-      west,
+      WebMercator.xFromLng(span.west),
       WebMercator.yFromLat(bounds.north),
-      east,
+      WebMercator.xFromLng(span.east),
       WebMercator.yFromLat(bounds.south),
     )) {
       return;

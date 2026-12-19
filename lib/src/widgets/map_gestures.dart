@@ -169,6 +169,15 @@ class _MapGesturesState extends State<MapGestures> {
   /// Where the last pointer came down.
   Offset? _downAt;
 
+  // The pointers on the map now, of every kind.
+  final Set<int> _down = {};
+
+  // A pinch lost a finger and the other one still rests on the map: the
+  // recognizer starts a gesture of one finger, which goes on the pinch and
+  // is not a new drag.
+  bool _afterPinch = false;
+  bool _continued = false;
+
   /// Something of a layer that is being dragged instead of the map.
   MapLayerDrag? _itemDrag;
 
@@ -192,9 +201,16 @@ class _MapGesturesState extends State<MapGestures> {
   void _onPointerDown(PointerDownEvent event) {
     _trackpad = false;
     _buttons = event.buttons;
-    _downAt = event.localPosition;
-    // A click into the map gives it the keyboard.
-    if (widget.enabled && _on.keyboard && !_focus.hasFocus) {
+    _down.add(event.pointer);
+    // Where a drag of one finger may take an item; a second finger makes
+    // the gesture a pinch.
+    _downAt = _down.length == 1 ? event.localPosition : null;
+    // A click into the map gives it the keyboard. A finger does not: it
+    // would take the focus from a text field and close the soft keyboard.
+    if (event.kind == PointerDeviceKind.mouse &&
+        widget.enabled &&
+        _on.keyboard &&
+        !_focus.hasFocus) {
       _focus.requestFocus();
     }
     if (event.kind == PointerDeviceKind.mouse) {
@@ -204,7 +220,10 @@ class _MapGesturesState extends State<MapGestures> {
     }
   }
 
-  void _onPointerUp(PointerEvent event) => _mouseDown.remove(event.pointer);
+  void _onPointerUp(PointerEvent event) {
+    _mouseDown.remove(event.pointer);
+    _down.remove(event.pointer);
+  }
 
   void _onPointerHover(PointerHoverEvent event) {
     // A mouse that hovers has no button down.
@@ -223,8 +242,18 @@ class _MapGesturesState extends State<MapGestures> {
   /// to let one pointer go, so they are replaced.
   void _dropLostPointers() {
     _mouseDown.clear();
+    _down.clear();
     _controller.gestureActive = false;
+    // The new recognizers will not end the drag of an item.
+    _endItemDrag();
     setState(() => _epoch++);
+  }
+
+  void _endItemDrag() {
+    final itemDrag = _itemDrag;
+    if (itemDrag == null) return;
+    _itemDrag = null;
+    itemDrag.end(_lastFocal);
   }
 
   /// Takes the context menu of the browser away while the mouse is over a
@@ -246,13 +275,21 @@ class _MapGesturesState extends State<MapGestures> {
   void didUpdateWidget(MapGestures oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!_orbits) _takeMenu(false);
+    // Gestures switched off in the middle of a drag of an item: it ends,
+    // after this build.
+    if (!widget.enabled && _itemDrag != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _endItemDrag());
+    }
   }
 
   void _onScaleStart(ScaleStartDetails details) {
     final keyboard = HardwareKeyboard.instance;
     final dragAt = widget.dragAt;
     _itemDrag = null;
+    _continued = _afterPinch;
+    _afterPinch = false;
     if (dragAt != null &&
+        !_continued &&
         details.pointerCount == 1 &&
         (_buttons & kSecondaryMouseButton) == 0 &&
         !keyboard.isControlPressed) {
@@ -294,7 +331,10 @@ class _MapGesturesState extends State<MapGestures> {
       return;
     }
     if (details.pointerCount < 2) {
-      if (_on.drag) _controller.drag(_lastFocal, focal);
+      // The finger left over from a pinch does not end following.
+      final keepsFollowing =
+          _continued && _controller.followMode != MapFollowMode.none;
+      if (_on.drag && !keepsFollowing) _controller.drag(_lastFocal, focal);
       _lastFocal = focal;
       return;
     }
@@ -345,16 +385,22 @@ class _MapGesturesState extends State<MapGestures> {
   }
 
   void _onScaleEnd(ScaleEndDetails details) {
-    final itemDrag = _itemDrag;
-    if (itemDrag != null) {
-      _itemDrag = null;
-      itemDrag.end(_lastFocal);
+    if (_itemDrag != null) {
+      _endItemDrag();
       return;
     }
     _controller.gestureActive = false;
-    if (_on.drag && !_orbit && _pointers == 1 && !_trackpad) {
+    // A finger of a pinch lifted, another still rests on the map.
+    _afterPinch = details.pointerCount > 0;
+    final following = _controller.followMode != MapFollowMode.none;
+    if (_on.drag &&
+        !_orbit &&
+        _pointers == 1 &&
+        !_trackpad &&
+        !(_continued && following)) {
       _controller.fling(details.velocity.pixelsPerSecond);
     }
+    if (!_afterPinch) _continued = false;
   }
 
   @override
@@ -456,8 +502,11 @@ class _MapGesturesState extends State<MapGestures> {
     final enabled = widget.enabled;
     final child = widget.child;
     final onHover = widget.onHover;
+    final keys = enabled && _on.keyboard;
     return Focus(
       focusNode: _focus,
+      canRequestFocus: keys,
+      skipTraversal: !keys,
       onKeyEvent: _onKey,
       child: _gestures(onTap, onLongPress, enabled, child, onHover),
     );

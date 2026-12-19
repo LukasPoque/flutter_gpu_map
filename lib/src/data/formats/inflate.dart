@@ -1,8 +1,9 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 /// Decompresses raw DEFLATE data (RFC 1951), as zip archives hold it, from
 /// [start] to [end] of [input]. [sizeHint] is the size of the result, when
-/// it is known.
+/// it is known; it is not trusted beyond what the data can make.
 ///
 /// Written in Dart so that it works the same on every platform and without
 /// waiting: the platforms' own decoders are `dart:io` on one side and an
@@ -101,7 +102,16 @@ final _fixedDistances = _Huffman(List.filled(30, 5));
 
 class _Inflater {
   _Inflater(this.input, this.position, this.end, int sizeHint)
-    : out = Uint8List(sizeHint > 0 ? sizeHint : 1 << 16);
+    : out = Uint8List(_firstSize(sizeHint, end - position));
+
+  /// The room made for the result at first: [sizeHint], but no more than
+  /// [length] bytes of DEFLATE data can make (1032 bytes of one at most)
+  /// and no more than 64 MiB. The size comes from the archive, and a broken
+  /// one may claim gigabytes; more room is made when it is needed.
+  static int _firstSize(int sizeHint, int length) {
+    if (sizeHint <= 0) return 1 << 16;
+    return math.min(sizeHint, math.min(length * 1032 + 1024, 1 << 26));
+  }
 
   final Uint8List input;
   int position;

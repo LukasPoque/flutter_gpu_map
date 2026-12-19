@@ -42,7 +42,9 @@ List<String> _parse(String text) {
     }
     final range = _range.firstMatch(part);
     if (range == null) continue;
-    final a = int.parse(range.group(1)!), b = int.parse(range.group(2)!);
+    final a = int.tryParse(range.group(1)!), b = int.tryParse(range.group(2)!);
+    // A number too large to be a level.
+    if (a == null || b == null) continue;
     final low = a < b ? a : b, high = a < b ? b : a;
     if (high - low >= _maxRange) continue;
     for (var level = low; level <= high; level++) {

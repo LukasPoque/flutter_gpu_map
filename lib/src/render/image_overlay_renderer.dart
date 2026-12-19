@@ -12,6 +12,7 @@ import '../geo/tile_id.dart';
 import '../geo/web_mercator.dart';
 import '../geometry/image_quad.dart';
 import '../layers/image_overlay_layer.dart';
+import '../layers/map_event.dart';
 import '../layers/map_layer.dart';
 import '../terrain/terrain_grid.dart';
 import '../terrain/terrain_provider.dart';
@@ -237,6 +238,7 @@ class ImageOverlayRenderer extends MapLayerRenderer<ImageOverlayLayer> {
       _loadedGeneration = generation;
       _failures = 0;
       _loading = false;
+      host.report(MapLayerReady(layer));
       host.requestFrame();
     } catch (error) {
       if (!current()) return;
@@ -248,10 +250,20 @@ class ImageOverlayRenderer extends MapLayerRenderer<ImageOverlayLayer> {
           'flutter_gpu_map: could not load the picture of an image overlay: '
           '${_describe(error)}',
         );
+        host.report(MapLoadError.of(error, layer: layer));
       }
       host.requestFrame();
     }
   }
+
+  /// Waiting for the picture (unless it failed) or fading it in: the map's
+  /// MapRendered waits, so that a snapshot shows the picture.
+  @override
+  bool get isLoading =>
+      _quad != null &&
+      layer.opacity > 0 &&
+      ((_loadedGeneration != _generation && _failures == 0) ||
+          (_texture != null && _fade < 1));
 
   @override
   void frame(MapFrame frame) {

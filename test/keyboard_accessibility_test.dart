@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/rendering.dart' show SemanticsAction;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -50,8 +51,9 @@ void main() {
     ),
   );
 
+  // A click with the mouse gives the map the keyboard (a finger does not).
   Future<void> focusMap(WidgetTester tester) async {
-    await tester.tap(find.byType(GpuMap));
+    await tester.tap(find.byType(GpuMap), kind: PointerDeviceKind.mouse);
     await tester.pumpAndSettle();
   }
 

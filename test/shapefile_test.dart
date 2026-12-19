@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
@@ -464,6 +465,43 @@ void main() {
         isEmpty,
       ]);
       expect(MapFeature.fromShapefile(shp: shp(point, const [])), isEmpty);
+    });
+
+    // Reads past the end of a record throw a RangeError on native platforms
+    // and an ArgumentError on the web: both are caught.
+    test('a record of a point cut off is left out', () {
+      // The type and one coordinate of two: 12 bytes.
+      final broken =
+          (_Body()
+                ..i32(point)
+                ..f64(13.4))
+              .take();
+      final features = MapFeature.fromShapefile(
+        shp: shp(point, [broken, pointRecord(point, 13.5, 52.6)]),
+      );
+      expect(features.single.geometry.single.single, const LatLng(52.6, 13.5));
+    });
+
+    test('files with broken bytes throw a FormatException or nothing', () {
+      final random = math.Random(5);
+      final good = shp(polygon, [
+        for (var i = 0; i < 5; i++)
+          partsRecord(polygon, [
+            [(0, 0), (0, 1), (1, 1), (1, 0), (0, 0)],
+            [(0.2, 0.2), (0.4, 0.2), (0.4, 0.4), (0.2, 0.2)],
+          ]),
+      ]);
+      for (var round = 0; round < 2000; round++) {
+        final bytes = Uint8List.fromList(good);
+        for (var k = 0; k <= random.nextInt(4); k++) {
+          bytes[100 + random.nextInt(bytes.length - 100)] = random.nextInt(256);
+        }
+        try {
+          MapFeature.fromShapefile(shp: bytes);
+        } on FormatException {
+          // What the reader may throw.
+        }
+      }
     });
   });
 

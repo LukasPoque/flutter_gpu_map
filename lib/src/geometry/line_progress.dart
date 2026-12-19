@@ -206,12 +206,26 @@ Float64List progressAlong(Float64List line, double start, double end) {
       for (var k = first; k < at.length && at[k] < high; k++) at[k],
     ];
     if (p0 > p1) inside.setAll(0, inside.reversed.toList());
-    for (final value in inside) {
-      final t = (value - p0) / (p1 - p0);
+    final dx = line[i * 2 + 2] - line[i * 2];
+    final dz = line[i * 2 + 3] - line[i * 2 + 1];
+    final length = math.sqrt(dx * dx + dz * dz);
+    var before = 0.0;
+    for (var k = 0; k < inside.length; k++) {
+      final value = inside[k];
+      var t = (value - p0) / (p1 - p0);
+      var at = value;
+      if (k + 1 < inside.length && inside[k + 1] == value) {
+        // Two stops at one place: a sudden change. The first point stands
+        // a millimeter before it with the color of the side it comes from;
+        // two points at one place would be one.
+        t -= math.min(1e-3 / length, (t - before) / 2);
+        at = p0 < p1 ? value - 1e-9 : value + 1e-9;
+      }
+      before = t;
       points
-        ..add(line[i * 2] + (line[i * 2 + 2] - line[i * 2]) * t)
-        ..add(line[i * 2 + 1] + (line[i * 2 + 3] - line[i * 2 + 1]) * t);
-      values.add(value);
+        ..add(line[i * 2] + dx * t)
+        ..add(line[i * 2 + 1] + dz * t);
+      values.add(at);
     }
   }
   return (
