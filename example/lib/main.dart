@@ -75,11 +75,16 @@ const _terrestrisWms = RasterTileSource.wms(
 
 const _brandenburgGate = LatLng(52.5163, 13.3777);
 
+/// Berlin's main station, whose floors are mapped in OpenStreetMap.
+const _hauptbahnhof = LatLng(52.5251, 13.3694);
+
 /// Keys for the services that need one. Keep them out of the source: put
-/// `GOOGLE_MAPS_API_KEY=...` and `CESIUM_ION_TOKEN=...` in a file and run
-/// with `--dart-define-from-file=<that file>`.
+/// `GOOGLE_MAPS_API_KEY=...`, `CESIUM_ION_TOKEN=...` and
+/// `INDOOREQUAL_API_KEY=...` in a file and run with
+/// `--dart-define-from-file=<that file>`.
 const _googleKey = String.fromEnvironment('GOOGLE_MAPS_API_KEY');
 const _ionToken = String.fromEnvironment('CESIUM_ION_TOKEN');
+const _indoorKey = String.fromEnvironment('INDOOREQUAL_API_KEY');
 
 /// What the 3D Tiles mode shows: Google's photorealistic model of the Earth
 /// (with a key), or one of the free sample tilesets of the 3D Tiles
@@ -172,6 +177,11 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   /// Data of the app's own on the map (`&shapes=1`): a route, an area with
   /// a hole, and places from GeoJSON.
   bool _shapes = false;
+
+  /// The floors of buildings from indoor= (`&indoor=1`, with a key), and
+  /// the level they show.
+  bool _indoor = false;
+  final _floors = MapFloorController();
 
   static const _route = [
     LatLng(52.51628, 13.37771),
@@ -873,6 +883,12 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
             setState(() => _travelled = elapsed.inMilliseconds / 20000 % 1),
       )..start();
     }
+    _indoor = query['indoor'] == '1';
+    if (_indoor && _indoorKey.isEmpty) {
+      _cacheStatus =
+          'Indoor maps need a free key from indoorequal.com: '
+          'INDOOREQUAL_API_KEY in the file of --dart-define-from-file';
+    }
     _bounded = query['bounds'] == '1';
     final padding = (query['padding'] ?? '')
         .split(',')
@@ -940,7 +956,9 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     _openCache(downloadView: query['download'] == '1');
     // &style=https://tiles.openfreemap.org/styles/liberty
     if (query['style'] case final url?) _loadStyle(url);
-    final start = _cameraFor(_demo);
+    final start = _indoor
+        ? const MapCamera(center: _hauptbahnhof, zoom: 18)
+        : _cameraFor(_demo);
     final lat = number('lat'), lng = number('lng');
     _ui = query['ui'] != '0';
     // &file=gpx: a small file of the app's own, read into MapData.
@@ -1284,6 +1302,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     _eventSubscription?.cancel();
     _travel?.dispose();
     _controller.dispose();
+    _floors.dispose();
     super.dispose();
   }
 
@@ -1466,6 +1485,25 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   bool get _photorealistic =>
       _demo == Demo.tiles3d && _tileset == Tileset.google;
 
+  /// Whether the map shows the floors of buildings.
+  bool get _showsIndoor => _indoor && _indoorKey.isNotEmpty && !_photorealistic;
+
+  /// [style] as the map under the floors of buildings: without its points
+  /// of interest, which the indoor layer names on their own level.
+  MapStyle _underIndoor(MapStyle style) {
+    if (!_showsIndoor) return style;
+    // The same object for the same style: layers compare styles by
+    // identity.
+    return _withoutPlaces[style] ??= style.copyWith(
+      layers: [
+        for (final layer in style.layers)
+          if (layer.sourceLayer != 'poi') layer,
+      ],
+    );
+  }
+
+  static final _withoutPlaces = Expando<MapStyle>('without places');
+
   /// Asks for a Cesium ion asset and puts it on the map.
   Future<void> _pickIonAsset() async {
     final text = TextEditingController(text: '${_ionAsset ?? ''}');
@@ -1527,19 +1565,29 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
       VectorTileLayer(
         onTap: _onFeatureTap,
         onHover: _hoverInfo ? _onFeatureHover : null,
-        style:
-            _jsonStyle ??
-            (_circles ? _withCircles : null) ??
-            (_base == BaseMap.cyclingVector
-                ? MapStyles.cycling(
-                    buildings3d: _demo != Demo.flat,
-                    fontFamily: _font,
-                  )
-                : MapStyles.openFreeMap(
-                    theme: _dark ? MapTheme.dark : MapTheme.light,
-                    buildings3d: _demo != Demo.flat,
-                    fontFamily: _font,
-                  )),
+        style: _underIndoor(
+          _jsonStyle ??
+              (_circles ? _withCircles : null) ??
+              (_base == BaseMap.cyclingVector
+                  ? MapStyles.cycling(
+                      buildings3d: _demo != Demo.flat && !_showsIndoor,
+                      fontFamily: _font,
+                    )
+                  : MapStyles.openFreeMap(
+                      theme: _dark ? MapTheme.dark : MapTheme.light,
+                      // The floors of a building lie on the ground: no 3D
+                      // building may stand over them.
+                      buildings3d: _demo != Demo.flat && !_showsIndoor,
+                      fontFamily: _font,
+                    )),
+        ),
+      ),
+    if (_showsIndoor)
+      IndoorLayer(
+        apiKey: _indoorKey,
+        floors: _floors,
+        fontFamily: _font,
+        onTap: _onFeatureTap,
       ),
     if (_plan case final plan? when !_photorealistic) plan,
     if (_heat && !_photorealistic)
@@ -1845,6 +1893,26 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
                     ),
                   ),
                 ),
+                if (_showsIndoor)
+                  SafeArea(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: MapFloorSwitcher(
+                          controller: _floors,
+                          builder: (context, levels, level, select) =>
+                              levels.isEmpty
+                              ? const SizedBox.shrink()
+                              : _FloorButtons(
+                                  levels: levels,
+                                  level: level,
+                                  onSelected: select,
+                                ),
+                        ),
+                      ),
+                    ),
+                  ),
                 if (_cacheStatus case final status?)
                   SafeArea(
                     child: Align(
@@ -2090,6 +2158,58 @@ class _CoveredArea extends StatelessWidget {
             child: panel,
           ),
       ],
+    );
+  }
+}
+
+/// The look of the floor switcher: one button per level, the top floor
+/// first, the level shown filled in.
+class _FloorButtons extends StatelessWidget {
+  const _FloorButtons({
+    required this.levels,
+    required this.level,
+    required this.onSelected,
+  });
+
+  final List<String> levels;
+  final String level;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      elevation: 2,
+      borderRadius: BorderRadius.circular(20),
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        // Tall buildings scroll.
+        constraints: const BoxConstraints(maxHeight: 360),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final each in levels)
+                SizedBox(
+                  width: 44,
+                  height: 40,
+                  child: TextButton(
+                    style: TextButton.styleFrom(
+                      padding: EdgeInsets.zero,
+                      shape: const RoundedRectangleBorder(),
+                      backgroundColor: each == level ? colors.primary : null,
+                      foregroundColor: each == level
+                          ? colors.onPrimary
+                          : colors.onSurface,
+                    ),
+                    onPressed: () => onSelected(each),
+                    child: Text(each),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

@@ -68,6 +68,7 @@ More start parameters:
 | `shapes=1` | Data of the app's own: a route (`PolylineLayer`), an area with a hole (`PolygonLayer`) and named places from GeoJSON (`DataLayer`). |
 | `lines=1` | Lines of every kind over Berlin: a boulevard from green to red (`gradient`), a ride colored by its speed (`pointColors`), two routes side by side on one street (`offset`), a street of arrows (`pattern`), a tour whose travelled part disappears behind a dot (`trim`), and flights along great circles (`geodesic`; zoom out). |
 | `file=gpx` | A small file read into `MapData` and drawn with a `DataLayer`: `kml`, `kmz`, `gpx`, `topojson`, `fgb` (FlatGeobuf) or `shp` (a shapefile). The files are made up for the example and lie in the Tiergarten in Berlin. The KML file draws its lines and areas in its own colors; for the GPX file the bottom line shows the length, time and climb of the track. |
+| `indoor=1` | The floors of Berlin's main station from indoor= (`IndoorLayer`), with a floor switcher on the right (`MapFloorSwitcher`). Needs a key, see below; without one the app says so. |
 | `markers=5000` | That many markers on the GPU over Berlin (`MarkerLayer`), in clusters; `cluster=0` shows every one. |
 | `image=1` | A floor plan the app paints, laid on four skewed corners around the place the map starts at (`ImageOverlayLayer`). With `terrain=1` it lies on the mountains. |
 | `markers=5000` | That many markers on the GPU over Berlin (`MarkerLayer`), in clusters; `cluster=0` shows every one. Every place has a number of seats; a tap on a cluster shows their sum and the most in one place (`ClusterTotal`). |
@@ -97,12 +98,14 @@ and seats the cluster holds.
 ## Keys
 
 Google's Photorealistic 3D Tiles need a Google Maps Platform key with the
-Map Tiles API enabled, Cesium ion assets an ion access token. Put them in a
-file that stays out of version control (the repository ignores `.env`):
+Map Tiles API enabled, Cesium ion assets an ion access token, indoor maps a
+free key of [indoor=](https://indoorequal.com). Put them in a file that
+stays out of version control (the repository ignores `.env`):
 
 ```
 GOOGLE_MAPS_API_KEY=...
 CESIUM_ION_TOKEN=...
+INDOOREQUAL_API_KEY=...
 ```
 
 and hand it to the build:
@@ -116,6 +119,13 @@ flutter run -d macos --dart-define-from-file=../.env \
 asset on top (a mesh or a point cloud), and `replace=0` leaves what is under
 that asset in place, to compare. Without the keys the menu entries are left
 out.
+
+`indoor=1` starts in Berlin's main station at zoom 18 (unless `lat`, `lng`
+and `zoom` say otherwise), on a map without 3D buildings:
+
+```sh
+flutter run -d macos --dart-define-from-file=../.env --dart-define='MAP_QUERY=indoor=1'
+```
 
 ## Cache and offline use
 

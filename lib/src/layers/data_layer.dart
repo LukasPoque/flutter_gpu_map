@@ -82,6 +82,7 @@ class DataLayer extends VectorTileLayer {
     super.onTap,
     super.onHover,
     super.cursor,
+    super.floors,
   });
 
   /// What to draw.

@@ -128,6 +128,16 @@ This code shows a full interactive map. The map data comes from
   A static file host is sufficient.
 - You can read MBTiles files and other tile stores with a function of your
   application.
+### Indoor maps
+
+- The indoor layer shows the inside of buildings: rooms, corridors, walls,
+  doors, stairs, elevators, shops, and names.
+- The data comes from [indoor=](https://indoorequal.org). The indoor=
+  server needs a free API key.
+- The layer shows one level of the buildings. A floor switcher shows the
+  levels in view. Your application builds the look of the switcher.
+- Your data can have levels too. A filter selects the features of one
+  level.
 
 ### Cache and offline use
 
@@ -775,6 +785,25 @@ GpuMap(
           IconButton(onPressed: zoom.canZoomIn ? zoom.zoomIn : null, icon: const Icon(Icons.add)),
           IconButton(onPressed: zoom.canZoomOut ? zoom.zoomOut : null, icon: const Icon(Icons.remove)),
         ]),
+### Indoor maps
+
+```dart
+final floors = MapFloorController();
+
+GpuMap(
+  layers: [
+    VectorTileLayer(style: MapStyles.openFreeMap(buildings3d: false)),
+    IndoorLayer(apiKey: '...', floors: floors),
+  ],
+  children: [
+    MapFloorSwitcher(
+      controller: floors,
+      builder: (context, levels, level, select) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final each in levels)
+            TextButton(onPressed: () => select(each), child: Text(each)),
+        ],
       ),
     ),
   ],
@@ -813,6 +842,12 @@ it. Wait for `MapRendered` to get the image with all of the data.
 await controller.events.firstWhere((event) => event is MapRendered);
 final image = await controller.snapshot();
 ```
+Get the API key at [indoorequal.com](https://indoorequal.com). The layer
+shows the rooms from zoom level 17. Use a base map without 3D buildings.
+
+For your data, use `Filter.onLevel('1')` in a style layer. Give the
+controller to the layer of your data. The controller then knows the levels
+of your data.
 
 ### Camera limits and events
 
@@ -888,6 +923,8 @@ connection, download the file and use `PMTilesArchive.file`.
 - Obey the terms of each data service. Many tile servers do not permit bulk
   downloads.
 - Do not keep Google 3D Tiles in the cache longer than their headers permit.
+- The indoor layer shows the attribution that indoor= requires: indoor=,
+  OpenMapTiles, and OpenStreetMap.
 
 ## Example application
 

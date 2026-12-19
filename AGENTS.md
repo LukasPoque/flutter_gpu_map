@@ -58,6 +58,7 @@ What it draws:
 | Own data | GeoJSON, lines and areas of the app, drawn like a vector map; markers on the GPU with clusters |
 | Image overlays | One picture on four corners of the map: a scanned map, a floor plan, a drone photo, turned and skewed in perspective |
 | Own data | GeoJSON, lines and areas of the app, drawn like a vector map; markers on the GPU with clusters; KML, KMZ, GPX, TopoJSON, FlatGeobuf and shapefiles read in Dart |
+| Indoor maps | The floors of buildings from indoor=, one level at a time, with the logic of a floor switcher; levels as a filter for own data too |
 | Taps | What a tap hits on a vector map, on own data and on markers, with the feature's properties |
 | Camera limits | An area the camera stays in, gestures that can be turned off one by one, an event when the camera rests |
 | Custom layers | Your own flutter_scene nodes on the map |
@@ -107,7 +108,7 @@ Rules that matter most (details in [Developing](#6-developing)):
 ```
 lib/flutter_gpu_map.dart      the public API: export list only
 lib/src/
-  widgets/                    GpuMap, MapGestures, MapMarker
+  widgets/                    GpuMap, MapGestures, MapMarker, MapFloorSwitcher
   camera/                     MapCamera, MapController, MapViewport, MapGlobe
   geo/                        LatLng, LatLngBounds, TileId, WebMercator,
                               ImageCorners
@@ -162,6 +163,7 @@ Where things are, by task:
 | Files of own data: KML, KMZ, GPX, TopoJSON, FlatGeobuf, shapefiles | `lib/src/data/formats/`, entry points in `map_feature.dart` and `map_data.dart` |
 | Markers and clusters | `lib/src/layers/marker_layer.dart`, `lib/src/data/clustering.dart` |
 | A picture on four corners | `lib/src/layers/image_overlay_layer.dart`, `render/image_overlay_renderer.dart`, `geometry/image_quad.dart` |
+| Indoor maps, levels, floor switcher | `lib/src/layers/indoor_layer.dart`, `style/indoor_style.dart`, `style/levels.dart`, `layers/map_floor_controller.dart`, `widgets/map_floor_switcher.dart` |
 | What a tap hits on a vector layer | `lib/src/geometry/feature_query.dart`, `hitTest` in `vector_tile_renderer.dart` |
 | Gesture switches, camera bounds, idle event | `map_gestures.dart`, `map_controller.dart`, `_checkIdle` in `gpu_map.dart` |
 | Vector tile → triangles | `lib/src/geometry/tile_builder.dart`, `line_mesher.dart` |
@@ -1820,6 +1822,105 @@ about 90 MB. Of an animated picture the first frame is shown. A new
 picture fades in over a quarter second; a changed picture replaces the old
 one when it is there.
 
+### 4.19 Indoor maps and floors
+
+`IndoorLayer` shows the inside of buildings from
+[indoor=](https://indoorequal.org): OpenStreetMap data of rooms,
+corridors, platforms, columns, walls, doors, steps, escalators, elevators,
+toilets, shops and their names, one level at a time. indoor='s server
+needs a free API key from [indoorequal.com](https://indoorequal.com); a
+server of your own, run with indoor='s open source backend
+([indoorequal/indoorequal](https://github.com/indoorequal/indoorequal)),
+needs none.
+
+```dart
+final floors = MapFloorController();   // shows level '0' first
+
+GpuMap(
+  layers: [
+    VectorTileLayer(style: MapStyles.openFreeMap(buildings3d: false)),
+    IndoorLayer(apiKey: '...', floors: floors),
+  ],
+  children: [
+    MapFloorSwitcher(
+      controller: floors,
+      builder: (context, levels, level, select) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final each in levels)
+            TextButton(onPressed: () => select(each), child: Text(each)),
+        ],
+      ),
+    ),
+  ],
+)
+
+IndoorLayer(url: 'https://indoor.example.com/')   // a server of your own
+floors.select('-1');                                // from code
+```
+
+| Parameter | |
+| --- | --- |
+| `apiKey` | The key for `tiles.indoorequal.org`, sent as `key` with every request. |
+| `url` | The TileJSON of another server with indoor='s schema. |
+| `floors` | A `MapFloorController`: the level shown, and the levels in view. |
+| `level` | The level shown without a controller; `'0'` by default. |
+| `language`, `fontFamily` | Names in a language (`name:de`), and their font. |
+| `onTap` | What was tapped: a room, a shop, a name (4.18). |
+
+Levels are written as OpenStreetMap writes them: `'0'` is the ground floor,
+`'1'` the one above, `'-1'` the one below, `'0.5'` a mezzanine. indoor= has
+rooms in its tiles from zoom 17 on; the layer draws nothing before that and
+downloads no tiles there. Put it on a map without 3D buildings: a building
+of the map below stands over its floors. The credit line names indoor=,
+OpenMapTiles and OpenStreetMap, as indoor= asks. A region download (4.9)
+takes the layer like any vector layer; check indoor='s terms first.
+
+**Floors.** `MapFloorController` is a `ChangeNotifier` with the level
+shown (`level`, `select`) and the levels in view (`levels`, the top floor
+first). The layers that have it tell it the levels of the features in
+their tiles in view. Another level is drawn from the tiles that are
+loaded; nothing is downloaded again. When the levels in view change and
+the level shown is not among them, the controller shows the ground floor,
+or the level nearest to it; while nothing is in view (zoomed out) it keeps
+its level.
+
+`MapFloorSwitcher` is the logic of a floor switcher, and the app builds
+its look: the builder gets the levels in view, the level shown and a
+function that shows another one, and runs again when they change. While no
+level is in view the list is empty. The package builds it from
+widgets of `package:flutter/widgets.dart`, without Material or
+Cupertino.
+
+**Levels of your own data.** `Filter.onLevel(level)` filters by level in
+any style layer: a feature on several levels (`level=0;1`, or the range
+`-1-2`) shows on each of them, and levels compare as numbers (`1.0` is
+`1`). `key` reads another property than `level`. A `VectorTileLayer` or
+`DataLayer` with `floors` tells the controller its levels; the app builds
+the layer again with the new level:
+
+```dart
+ListenableBuilder(
+  listenable: floors,
+  builder: (context, _) => GpuMap(
+    layers: [
+      const VectorTileLayer(),
+      DataLayer(
+        data: building,             // GeoJSON whose features have "level"
+        floors: floors,
+        styles: [
+          FillStyle(id: 'rooms', filter: Filter.onLevel(floors.level), color: const ZoomColor(Color(0xFFFBF0D9))),
+          SymbolStyle(id: 'names', filter: Filter.onLevel(floors.level), textProperties: const ['name']),
+        ],
+      ),
+    ],
+  ),
+)
+```
+
+`MapFloorController.levelsOf('0;2-3')` reads a level value the same way:
+`['0', '2', '3']`.
+
 ## 5. How it works
 
 ### 5.1 Coordinates
@@ -2382,6 +2483,32 @@ written from it, not ported:
 (`pmtilesProblem`) and resolves to a `ResolvedTileSource` with the archive;
 `fetch` reads tiles from the open reader. An archive that cannot be shown
 resolves to a source without tiles and is reported once.
+### 5.18 Levels and floors
+
+`style/levels.dart` reads level values (`levelsOf`): numbers, lists
+separated by `;`, ranges of whole levels, each level once and in one form
+(`1.0` and `01` are `1`), with a small cache because a tile repeats the
+same few values. `Filter.onLevel` matches with it.
+
+When a vector layer has `floors`, the build of each tile also lists the
+levels of all features of the tile (`TileBuildJob.levelKey`,
+`TileMeshData.levels`), off the UI thread like the meshes.
+`VectorTileRenderer` keeps them per tile, and at the end of every frame
+gives the levels of the tiles of the cover to the controller
+(`reportFloorLevels`), which merges the layers and tells its listeners
+only when something changed. The renderer listens to the controller: when
+the level changes it takes `layer.effectiveStyle` again. `IndoorLayer`
+makes a style per level (`style/indoor_style.dart`), kept per address,
+level, language and font so that a level is always the same object. A new
+style is a new generation of meshes, built from the downloaded bytes, with
+the old ones as stand-ins until then (5.4).
+
+indoor='s backend writes one feature per level: it splits lists, ranges
+and `repeat_on` before it writes a tile, and the `level` of a feature is a
+text such as `"0"`. For its tiles the filter compares one text; lists and
+ranges are for data of your own. A vector layer whose style layers all
+hide at the zoom of the view (indoor= before 17) downloads and draws no
+tiles.
 
 ## 6. Developing
 
@@ -2456,6 +2583,10 @@ query, taps, gesture switches, camera bounds and the idle event, and the
 readers of files (KML, KMZ, GPX, TopoJSON, FlatGeobuf, shapefiles; the zip
 archives, FlatGeobuf files and shapefiles are written by small writers in
 the tests, the DEFLATE data by `dart:io`). `tooling_test.dart`
+slicing, the layers made from shapes), clusters and markers, the feature
+query, taps, gesture switches, camera bounds and the idle event, indoor
+maps (levels, the level filter, the floor controller and switcher, the
+indoor style, with tiles built in the test). `tooling_test.dart`
 tests the scripts in `tool/`.
 
 Practice:
@@ -2496,6 +2627,7 @@ command line at every `&`.
 | `markers` | A number: that many markers on the GPU over Berlin; `cluster=0` shows them all |
 | `image` | `1`: a plan painted by the app, on four skewed corners around the place the map starts at |
 | `markers` | A number: that many markers on the GPU over Berlin; `cluster=0` shows them all. Every place has seats; a tap on a cluster shows their sum and the most in one place (`ClusterTotal`), then zooms in |
+| `indoor` | `1`: the floors of Berlin's main station from indoor=, with a floor switcher; needs `INDOOREQUAL_API_KEY` |
 | `bounds` | `1`: keeps the camera over Berlin |
 | `padding` | `left,top,right,bottom` in pixels, e.g. `0,0,0,300`: a panel covers that part, the camera center moves to the middle of the rest |
 | `gestures` | `flat`: no turning and tilting |
@@ -2573,13 +2705,15 @@ camera path and take a picture at every step:
 ### 6.6 API keys
 
 Google's Photorealistic 3D Tiles need a Google Maps Platform key with the
-Map Tiles API; Cesium ion assets need an ion access token. Both are optional
-and only used by the example.
+Map Tiles API; Cesium ion assets need an ion access token; indoor maps from
+indoor='s server need its free API key. All are optional and only used by
+the example.
 
 ```
 # .env in the repository root; ignored by git
 GOOGLE_MAPS_API_KEY=...
 CESIUM_ION_TOKEN=...
+INDOOREQUAL_API_KEY=...
 ```
 
 Pass the file with `--dart-define-from-file=../.env`. Rules:
@@ -2872,6 +3006,16 @@ shortest complete example, and the store tests in
   scaled down. Its edges are not smoothed. The corners must make a convex
   shape. Taps do not report the picture. Of a style document's sources,
   `image` is read; `video` and `canvas` are not.
+* **Indoor maps:** one level at a time, flat on the ground: no floors
+  stacked in 3D, and the 3D buildings of a map below stand over them. The
+  built-in style marks places with dots and names, without icons (indoor='s
+  sprite is not used), and leaves out indoor='s `heat` layer, which shows
+  where indoor data is at lower zooms. The levels in view are those of the
+  tiles in view, which reach beyond the screen (a tile of zoom 17 is some
+  hundred meters wide); when they change and lack the level shown, the
+  controller changes the level. `Filter.onLevel` reads one property: for
+  `repeat_on` in data of your own add a second filter (`Filter.any`).
+  Levels that are not numbers (`level=G`) are not read.
 * **Camera bounds** keep the center inside, not the edges of the view; use
   `minZoom` against zooming out of the area.
 * **WMS and WMTS:** only Web Mercator (EPSG:3857, the
@@ -2896,4 +3040,5 @@ shortest complete example, and the store tests in
   metadata.
 * **Not verified by hand:** pinch, twist and two-finger tilt (scripts
   cannot send them; the controller and the gesture switches are tested in
-  widget tests), live drag on the globe.
+  widget tests), live drag on the globe, indoor maps from indoor='s server
+  on screen.

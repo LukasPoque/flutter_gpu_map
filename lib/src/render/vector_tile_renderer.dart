@@ -16,6 +16,7 @@ import '../geometry/tile_mesh.dart';
 import '../labels/label_atlas.dart';
 import '../labels/label_placer.dart';
 import '../labels/label_set.dart';
+import '../layers/map_floor_controller.dart';
 import '../layers/map_hit.dart';
 import '../layers/map_event.dart';
 import '../layers/map_layer.dart';
@@ -170,6 +171,12 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   // tile may hold thousands.
   bool _hasMarkers = false;
 
+  // The floors the layer reports its levels to, the level it was styled
+  // for, and the levels of the features of each tile that was built.
+  MapFloorController? _floors;
+  String? _floorLevel;
+  final _levelsByTile = <TileId, Set<String>>{};
+
   @override
   String? get attribution => _source?.attribution ?? _style.source.attribution;
 
@@ -193,8 +200,50 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       _fetcher = TileFetcher(client: host.httpClient);
     }
     _inspectStyle();
+    _watchFloors();
     _loadMaterials();
     _resolveSource();
+  }
+
+  /// Follows the floors of the layer: listens for another level, and
+  /// leaves a controller the layer no longer has.
+  void _watchFloors() {
+    final floors = layer.floors;
+    final old = _floors;
+    if (identical(floors, old)) return;
+    if (old != null) {
+      old.removeListener(_floorChanged);
+      forgetFloorLevels(old, this);
+    }
+    _floors = floors;
+    _floorLevel = floors?.level;
+    floors?.addListener(_floorChanged);
+    if (old?.key != floors?.key) {
+      // Tiles list the levels of a property only when they are built for a
+      // controller that reads it.
+      _levelsByTile.clear();
+      if (floors != null) _generation++;
+    }
+  }
+
+  void _floorChanged() {
+    final level = _floors?.level;
+    if (level == _floorLevel || !isAttached) return;
+    _floorLevel = level;
+    // A layer whose style shows one level makes the style for the new one.
+    _restyle();
+  }
+
+  /// Tells the floors the levels of the tiles of [cover].
+  void _reportLevels(Iterable<TileId> cover) {
+    final floors = _floors;
+    if (floors == null) return;
+    final levels = <String>{};
+    for (final id in cover) {
+      final known = _levelsByTile[id];
+      if (known != null) levels.addAll(known);
+    }
+    reportFloorLevels(floors, this, levels);
   }
 
   /// Loads the sprite sheet of the current style, if it names one. Tiles and
@@ -267,6 +316,12 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       _generation++;
       host.requestFrame();
     }
+    _watchFloors();
+    _restyle();
+  }
+
+  /// Takes the style of the layer, when it is another one than before.
+  void _restyle() {
     final style = layer.effectiveStyle;
     if (identical(style, _style)) return;
     if (onlyTrimsDiffer(_style, style)) {
@@ -287,6 +342,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     _generation++;
     if (sourceChanged) {
       _raw.clear();
+      _levelsByTile.clear();
       _source = null;
       _resolveFailures = 0;
       _resolveRetryAt = 0;
@@ -419,6 +475,17 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     final viewport = frame.viewport;
     final zoom = viewport.camera.zoom;
     final styleZoom = zoom.floor().clamp(0, _maxOverzoom);
+    if (!_style.layers.any((l) => l.isVisibleAt(styleZoom))) {
+      // Nothing of the style shows at this zoom (an indoor map zoomed out):
+      // no tile is worth downloading or drawing.
+      _slots.removeWhere((_, slot) {
+        _release(slot);
+        return true;
+      });
+      _reportLevels(const []);
+      if (_frame % 30 == 0) _evict();
+      return;
+    }
     final cover = viewport.coverTiles(
       minZoom: source.minZoom,
       maxZoom: source.maxZoom,
@@ -640,6 +707,9 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
           return raw == null || raw.loading || !raw.failed;
         });
     if (_frame % 30 == 0) _evict();
+    // Last: a floor switcher may pick another level, which styles the
+    // tiles again.
+    _reportLevels(cover.map((covered) => covered.id));
   }
 
   /// A ready mesh of [id] to show while the wanted one is missing: the
@@ -690,6 +760,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
           ..tileSize = WebMercator.tileSizeUnits(id.z);
         _meshes[key] = mesh;
         _markReady(mesh);
+        if (_floors != null) _levelsByTile[id] = const {};
         continue;
       }
       if (_activeBuilds < _maxConcurrentBuilds) _build(key, bytes, terrain);
@@ -741,7 +812,10 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       if (_raw.length - remove.length <= max) break;
       if (!entry.value.loading) remove.add(entry.key);
     }
-    remove.forEach(_raw.remove);
+    for (final id in remove) {
+      _raw.remove(id);
+      _levelsByTile.remove(id);
+    }
   }
 
   Future<void> _build(
@@ -767,9 +841,13 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
           sprites: _sprites?.images,
           spriteWidth: _sprites?.width ?? 0,
           spriteHeight: _sprites?.height ?? 0,
+          levelKey: _floors?.key,
         ),
       );
       if (!isAttached || _meshes[key] != mesh) return;
+      if (data.levels case final levels? when _floors != null) {
+        _levelsByTile[id] = levels;
+      }
       _upload(mesh, data, terrain);
       if (data.labels.isNotEmpty) mesh.pendingLabels = data.labels;
       _markReady(mesh);
@@ -1305,9 +1383,16 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
 
   @override
   void dispose() {
+    final floors = _floors;
+    if (floors != null) {
+      floors.removeListener(_floorChanged);
+      forgetFloorLevels(floors, this);
+      _floors = null;
+    }
     _dropAllMeshes();
     _raw.clear();
     _read.clear();
+    _levelsByTile.clear();
     _fetcher.close();
     super.dispose();
   }

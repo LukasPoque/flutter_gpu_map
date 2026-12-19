@@ -175,6 +175,15 @@ void main() {
     });
   });
 
+  test('a failed request does not show the key', () {
+    final error = TileFetchException(
+      Uri.parse('https://tiles.example.com/planet?key=SECRET&lang=de'),
+      'HTTP 403',
+    );
+    expect(error.toString(), isNot(contains('SECRET')));
+    expect(error.toString(), contains('https://tiles.example.com/planet'));
+  });
+
   test('ready-made styles are memoized', () {
     expect(identical(MapStyles.openFreeMap(), MapStyles.openFreeMap()), isTrue);
     expect(

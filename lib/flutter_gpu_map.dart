@@ -34,6 +34,8 @@ export 'src/layers/heatmap_layer.dart';
 export 'src/layers/hillshade_layer.dart' show HillshadeLayer;
 export 'src/layers/map_event.dart' hide RenderTracker;
 export 'src/layers/image_overlay_layer.dart';
+export 'src/layers/indoor_layer.dart';
+export 'src/layers/map_floor_controller.dart' show MapFloorController;
 export 'src/layers/map_hit.dart';
 export 'src/layers/user_location_layer.dart';
 export 'src/geometry/puck_mesh.dart' show UserLocationStyle;
@@ -66,6 +68,7 @@ export 'src/tiles/pmtiles.dart'
 export 'src/tiles/raster_sources.dart';
 export 'src/tiles3d/cutout.dart' show MapCutout, MapCutoutFloor;
 export 'src/tiles/tile_source.dart';
+export 'src/widgets/map_floor_switcher.dart';
 export 'src/widgets/map_gestures.dart' show MapInteractions;
 export 'src/widgets/map_controls.dart';
 export 'src/widgets/map_marker.dart';

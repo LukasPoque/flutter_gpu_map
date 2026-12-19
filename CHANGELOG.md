@@ -167,6 +167,24 @@
   dates) are no longer written into the tiles of a `MapData`. Style layers
   could not use them, and a `DateTime` stopped the tile from being made.
   `MapFeatureHit.feature` still has them.
+* Indoor maps: `IndoorLayer` shows the inside of buildings from
+  [indoor=](https://indoorequal.org), OpenStreetMap data of rooms,
+  corridors, platforms, walls, doors, steps, escalators, elevators, shops
+  and names, one level at a time, in a style of its own. indoor='s server
+  needs a free API key (`apiKey`); a server of your own (`url`) needs none.
+  The credit line names indoor=, OpenMapTiles and OpenStreetMap.
+* Floors: `MapFloorController` holds the level a map shows and learns the
+  levels of the features in view; `MapFloorSwitcher` rebuilds a floor
+  switcher of the app's own look when they change. Another level is drawn
+  from the tiles already loaded. `VectorTileLayer` and `DataLayer` take a
+  controller too (`floors`).
+* `Filter.onLevel` filters features by the level of a building, as
+  OpenStreetMap writes it: a feature on `0;1` or on the range `-1-2` shows
+  on each of those levels. For data of your own as well.
+* A vector layer whose style layers all hide at the zoom of the view no
+  longer downloads tiles there.
+* The error message of a failed tile request no longer shows the query of
+  the address, where API keys are.
 
 ## 0.1.1
 

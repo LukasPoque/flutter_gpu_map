@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'equality.dart';
 
 import '../mvt/vector_tile.dart';
+import 'levels.dart';
 
 /// Selects which features of a source layer a style layer draws.
 ///
@@ -59,6 +60,19 @@ sealed class Filter {
 
   /// Matches features that do not pass [filter].
   const factory Filter.not(Filter filter) = _Not;
+
+  /// Matches features on [level] of a building: those whose property [key]
+  /// names that level, as OpenStreetMap writes levels. A feature on several
+  /// levels (`0;1`, or the range `-1-2`) matches each of them; levels are
+  /// compared as numbers, so `1`, `1.0` and the number 1 are one level.
+  /// Features without a level match no level.
+  ///
+  /// ```dart
+  /// FillStyle(id: 'rooms', filter: Filter.onLevel('1'))
+  /// ```
+  ///
+  /// A `MapFloorController` holds the level a floor switcher shows.
+  const factory Filter.onLevel(String level, {String key}) = _OnLevel;
 
   /// Whether [feature] passes this filter.
   bool matches(MvtFeature feature);
@@ -267,4 +281,21 @@ class _Not extends Filter {
 
   @override
   bool matches(MvtFeature feature) => !filter.matches(feature);
+}
+
+class _OnLevel extends Filter {
+  const _OnLevel(this.level, {this.key = 'level'});
+  final String level;
+  final String key;
+  @override
+  List<Object?> get _parts => [canonicalLevel(level), key];
+
+  @override
+  bool matches(MvtFeature feature) {
+    final value = feature[key];
+    if (value == null) return false;
+    // Most data has one level per feature, written as the level is asked.
+    if (value == level) return true;
+    return levelsOf(value).contains(canonicalLevel(level));
+  }
 }

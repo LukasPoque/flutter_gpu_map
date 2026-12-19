@@ -5,6 +5,7 @@ import '../geo/tile_id.dart';
 import '../geo/web_mercator.dart';
 import '../mvt/vector_tile.dart';
 import '../style/css_color.dart';
+import '../style/levels.dart';
 import '../style/map_style.dart';
 import '../style/line_trims.dart';
 import '../style/sprite_sheet.dart';
@@ -35,6 +36,7 @@ class TileBuildJob {
     this.sprites,
     this.spriteWidth = 0,
     this.spriteHeight = 0,
+    this.levelKey,
   }) : style = style.layersOnly;
 
   /// The decompressed vector tile.
@@ -70,6 +72,12 @@ class TileBuildJob {
 
   /// The size of the sprite sheet in pixels.
   final int spriteWidth, spriteHeight;
+
+  /// The feature property that holds the level of a feature (`level`), for
+  /// a layer that reports the levels it has in view: the build then lists
+  /// the levels of the tile in [TileMeshData.levels]. Null for a layer that
+  /// does not.
+  final String? levelKey;
 }
 
 /// How a polygon is tiled with a pattern: the size of one repeat in scene
@@ -256,7 +264,9 @@ class _TileBuilder {
 
   /// Takes the finished meshes. Call once, after every [buildLayer].
   TileMeshData finish() {
+    final levelKey = job.levelKey;
     return TileMeshData(
+      levels: levelKey == null ? null : levelsIn(tile, levelKey),
       flat: FlatMeshData(
         positions: positions.takeBytes(),
         extrusions: extrusions.takeBytes(),

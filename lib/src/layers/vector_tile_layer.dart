@@ -6,6 +6,7 @@ import '../data/map_data.dart';
 import '../render/vector_tile_renderer.dart';
 import '../style/map_style.dart';
 import '../style/map_styles.dart';
+import 'map_floor_controller.dart';
 import 'map_hit.dart';
 import 'map_layer.dart';
 
@@ -36,6 +37,7 @@ class VectorTileLayer extends MapLayer {
     this.onTap,
     this.onHover,
     this.cursor,
+    this.floors,
   });
 
   /// What to draw and where the tiles come from. Defaults to
@@ -89,6 +91,16 @@ class VectorTileLayer extends MapLayer {
   /// The mouse cursor over what this layer draws. Left out, it is a hand
   /// ([SystemMouseCursors.click]) for a layer that takes taps.
   final MouseCursor? cursor;
+
+  /// The floors of a building map: the layer tells this controller the
+  /// levels of the features in its tiles in view (read from the property
+  /// [MapFloorController.key]), for a floor switcher. When its level
+  /// changes, the layer takes [effectiveStyle] again, which an
+  /// `IndoorLayer` makes for that level; the tiles are not downloaded again.
+  ///
+  /// For a style of your own, filter by the level with `Filter.onLevel`
+  /// and build the layer again when the level changes.
+  final MapFloorController? floors;
 
   /// For a layer that draws data of the app's own: that data.
   MapData? get mapData => null;

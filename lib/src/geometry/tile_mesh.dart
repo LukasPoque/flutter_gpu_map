@@ -171,6 +171,7 @@ class TileMeshData {
     required this.extrusion,
     required this.labels,
     required this.tileSize,
+    this.levels,
   });
 
   /// The flat layers.
@@ -184,4 +185,8 @@ class TileMeshData {
 
   /// The side of the tile in scene units (Mercator meters).
   final double tileSize;
+
+  /// Every level a feature of the tile is on, when the build was asked for
+  /// them (`TileBuildJob.levelKey`); null otherwise.
+  final Set<String>? levels;
 }
