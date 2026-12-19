@@ -1,5 +1,15 @@
 ## Unreleased
 
+* Camera padding: `MapController.padding` (and `GpuMap.padding`) is the
+  part of the map that the app covers, such as a bottom sheet or a side
+  panel. The camera center is drawn in the middle of what is left free, and
+  every camera move, `fitBounds`, zooming without a focal point and the
+  momentum of a drag work there. `animateTo` and `flyTo` take a `padding`
+  to move it along with the camera. `MapViewport.padding`,
+  `centerOnScreen` and `frustum` tell custom layers about it.
+* The tiles of a view now reach every corner of the screen: the far end of
+  the view was measured along the top edge only.
+
 ## 0.1.1
 
 * Windows: the file cache (`FileCacheStore`) no longer fails with "Access

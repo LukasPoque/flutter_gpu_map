@@ -159,6 +159,13 @@ controller.animateTo(bearing: 0, pitch: 0);
 controller.screenToLatLng(const Offset(100, 200));
 ```
 
+When a sheet or a panel covers a part of the map, set the padding. The
+center of the map then moves to the middle of the free part.
+
+```dart
+controller.animateTo(padding: const EdgeInsets.only(bottom: 300));
+```
+
 | Gesture | Effect |
 | --- | --- |
 | Drag | Pan |

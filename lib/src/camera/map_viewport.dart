@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' show Offset, Size;
 
+import 'package:flutter/painting.dart' show EdgeInsets;
 import 'package:vector_math/vector_math.dart' show Matrix4;
 
 import '../geo/lat_lng.dart';
@@ -82,6 +83,10 @@ class MapViewport {
   /// zoomed out; see [globe]. [hazeStart] and [hazeEnd] say where a view
   /// that reaches the horizon fades and ends ([fadeDistance],
   /// [horizonDistance]), as multiples of [distance].
+  ///
+  /// [padding] is the part of the widget that the app covers (a sheet, a
+  /// panel): the camera center is drawn in the middle of what is left
+  /// ([centerOnScreen]) instead of in the middle of the widget.
   MapViewport(
     this.camera,
     this.size, {
@@ -89,8 +94,10 @@ class MapViewport {
     MapProjection projection = MapProjection.globe,
     this.hazeStart = 5,
     this.hazeEnd = 9,
+    this.padding = EdgeInsets.zero,
   }) : centerElevation = terrain?.centerElevation ?? 0,
-       globe = MapGlobe.of(camera, projection) {
+       globe = MapGlobe.of(camera, projection),
+       centerOnScreen = _middleOf(size, padding) {
     final c = WebMercator.project(camera.center.wrapped);
     centerX = c.x;
     centerY = c.y;
@@ -100,6 +107,14 @@ class MapViewport {
     // logical pixels.
     _distancePixels = height / 2 / math.tan(fieldOfView / 2);
     distance = _distancePixels * unitsPerPixel;
+    _cx = centerOnScreen.dx;
+    _cy = centerOnScreen.dy;
+    // The edges of the picture, as tangents of their angle from the line of
+    // sight: the same on both sides when the center is in the middle.
+    _tanLeft = -_cx / _distancePixels;
+    _tanRight = (size.width - _cx) / _distancePixels;
+    _tanUp = _cy / _distancePixels;
+    _tanDown = -(size.height - _cy) / _distancePixels;
 
     final b = camera.bearing * math.pi / 180;
     final p = camera.pitch.clamp(0.0, 89.0) * math.pi / 180;
@@ -123,6 +138,35 @@ class MapViewport {
 
   /// The vertical field of view in radians (about 36.9°, as in MapLibre).
   static const double fieldOfView = 0.6435011087932844;
+
+  // The middle of what [padding] leaves free, kept on the widget when the
+  // padding is wider than it.
+  static Offset _middleOf(Size size, EdgeInsets padding) => Offset(
+    (padding.left + (size.width - padding.horizontal) / 2).clamp(
+      0.0,
+      size.width,
+    ),
+    (padding.top + (size.height - padding.vertical) / 2).clamp(
+      0.0,
+      size.height,
+    ),
+  );
+
+  /// The part of the widget that the app covers, in logical pixels.
+  final EdgeInsets padding;
+
+  /// Where the camera center is drawn: the middle of the widget, or of
+  /// what [padding] leaves free.
+  final Offset centerOnScreen;
+
+  late final double _cx, _cy;
+  late final double _tanLeft, _tanRight, _tanUp, _tanDown;
+
+  /// The edges of the picture as tangents of their angles from the line of
+  /// sight, along the camera's right and up directions: left and down are
+  /// negative. Symmetric without [padding].
+  ({double left, double right, double down, double up}) get frustum =>
+      (left: _tanLeft, right: _tanRight, down: _tanDown, up: _tanUp);
 
   /// The camera pose.
   final MapCamera camera;
@@ -178,10 +222,27 @@ class MapViewport {
   }();
 
   double get _flatFarDistance {
-    final p = camera.pitch.clamp(0.0, 89.0) * math.pi / 180;
-    final topAngle = p + fieldOfView / 2;
-    if (topAngle >= math.pi / 2 - 0.01) return horizonDistance;
-    var toTop = (eyeY - centerElevation) / math.cos(topAngle);
+    // The corner of the picture that meets level ground furthest away. With
+    // padding the camera center is not in the middle of the widget, and a
+    // bottom corner can lie further than the top edge.
+    var toTop = 0.0;
+    for (final corner in [
+      Offset.zero,
+      Offset(size.width, 0),
+      Offset(0, size.height),
+      Offset(size.width, size.height),
+    ]) {
+      final xc = (corner.dx - _cx) / _distancePixels;
+      final yc = -(corner.dy - _cy) / _distancePixels;
+      final dx = viewX + rightX * xc + upX * yc;
+      final dy = viewY + upY * yc;
+      final dz = viewZ + rightZ * xc + upZ * yc;
+      final length = math.sqrt(dx * dx + dy * dy + dz * dz);
+      // Within a hundredth of a radian of the horizon, or above it.
+      if (dy >= -0.01 * length) return horizonDistance;
+      final reach = (centerElevation - eyeY) / dy * length;
+      if (reach > toTop) toTop = reach;
+    }
     if (terrain != null && globe.isFlat) {
       // Ground that lies lower than the ground in the middle of the view is
       // met further along the line of sight: from a summit, the valley
@@ -239,12 +300,15 @@ class MapViewport {
     final vx = x - eyeX, vy = y - eyeY, vz = z - eyeZ;
     final depth = vx * viewX + vy * viewY + vz * viewZ;
     if (depth < -radius) return false;
-    final a = size.width / 2 / _distancePixels;
-    final b = size.height / 2 / _distancePixels;
-    final across = (vx * rightX + vz * rightZ).abs();
-    if ((across - a * depth) / math.sqrt(1 + a * a) > radius) return false;
-    final along = (vx * upX + vy * upY + vz * upZ).abs();
-    if ((along - b * depth) / math.sqrt(1 + b * b) > radius) return false;
+    // How far the center lies outside each edge plane of the view.
+    double outside(double offset, double tangent) =>
+        (offset - tangent * depth) / math.sqrt(1 + tangent * tangent);
+    final across = vx * rightX + vz * rightZ;
+    if (outside(across, _tanRight) > radius) return false;
+    if (-outside(across, _tanLeft) > radius) return false;
+    final along = vx * upX + vy * upY + vz * upZ;
+    if (outside(along, _tanUp) > radius) return false;
+    if (-outside(along, _tanDown) > radius) return false;
     return true;
   }
 
@@ -295,8 +359,8 @@ class MapViewport {
     Offset point, {
     double? planeY,
   }) {
-    final xc = (point.dx - size.width / 2) / _distancePixels;
-    final yc = -(point.dy - size.height / 2) / _distancePixels;
+    final xc = (point.dx - _cx) / _distancePixels;
+    final yc = -(point.dy - _cy) / _distancePixels;
     final dx = viewX + rightX * xc + upX * yc;
     final dy = viewY + upY * yc;
     final dz = viewZ + rightZ * xc + upZ * yc;
@@ -324,8 +388,8 @@ class MapViewport {
   ({double x, double y, double z, double dx, double dy, double dz}) rayThrough(
     Offset point,
   ) {
-    final xc = (point.dx - size.width / 2) / _distancePixels;
-    final yc = -(point.dy - size.height / 2) / _distancePixels;
+    final xc = (point.dx - _cx) / _distancePixels;
+    final yc = -(point.dy - _cy) / _distancePixels;
     return (
       x: eyeX,
       y: eyeY,
@@ -396,10 +460,7 @@ class MapViewport {
     if (depth <= 1e-9) return null;
     final xc = (vx * rightX + vz * rightZ) / depth;
     final yc = (vx * upX + vy * upY + vz * upZ) / depth;
-    return Offset(
-      size.width / 2 + xc * _distancePixels,
-      size.height / 2 - yc * _distancePixels,
-    );
+    return Offset(_cx + xc * _distancePixels, _cy - yc * _distancePixels);
   }
 
   /// The screen position of scene point ([x], [y], [z]), or null if it is
@@ -414,10 +475,7 @@ class MapViewport {
     if (depth <= 1e-9) return null;
     final xc = (vx * rightX + vz * rightZ) / depth;
     final yc = (vx * upX + vy * upY + vz * upZ) / depth;
-    return Offset(
-      size.width / 2 + xc * _distancePixels,
-      size.height / 2 - yc * _distancePixels,
-    );
+    return Offset(_cx + xc * _distancePixels, _cy - yc * _distancePixels);
   }
 
   /// The geographic coordinate under screen point [point], or null if the
@@ -503,7 +561,7 @@ class MapViewport {
       if (s == null || _groundDistance(s.x, s.z) > farDistance) {
         // Above the horizon or beyond the fade: clamp along the same ray
         // direction on the ground.
-        final xc = (corner.dx - size.width / 2) / _distancePixels;
+        final xc = (corner.dx - _cx) / _distancePixels;
         final dirX = _fx + rightX * xc, dirZ = _fz + rightZ * xc;
         final length = math.sqrt(dirX * dirX + dirZ * dirZ);
         s = (
@@ -586,8 +644,6 @@ class MapViewport {
     double maxZ,
     double height,
   ) {
-    final a = size.width / 2 / _distancePixels;
-    final b = size.height / 2 / _distancePixels;
     final low = terrain?.minHeight ?? 0.0;
     final high = (terrain?.maxHeight ?? 0.0) + height;
     var behind = 0, left = 0, right = 0, above = 0, below = 0;
@@ -600,10 +656,10 @@ class MapViewport {
       final xc = vx * rightX + vz * rightZ;
       final yc = vx * upX + vy * upY + vz * upZ;
       if (depth <= 0) behind++;
-      if (xc < -a * depth) left++;
-      if (xc > a * depth) right++;
-      if (yc > b * depth) above++;
-      if (yc < -b * depth) below++;
+      if (xc < _tanLeft * depth) left++;
+      if (xc > _tanRight * depth) right++;
+      if (yc > _tanUp * depth) above++;
+      if (yc < _tanDown * depth) below++;
     }
     return behind < 8 && left < 8 && right < 8 && above < 8 && below < 8;
   }
@@ -697,8 +753,6 @@ class MapViewport {
     final idealZoom = zoom.floor().clamp(minZoom, maxZoom);
     final result = <CoveredTile>[];
     const worldSize = WebMercator.worldSize;
-    final a = size.width / 2 / _distancePixels;
-    final b = size.height / 2 / _distancePixels;
     // Half a turn east or west of the middle: beyond it the flat map only
     // repeats what the globe shows once.
     const half = worldSize / 2;
@@ -731,10 +785,10 @@ class MapViewport {
           final yc = vx * upX + vy * upY + vz * upZ;
           count++;
           if (depth <= 0) behind++;
-          if (xc < -a * depth) west++;
-          if (xc > a * depth) east++;
-          if (yc > b * depth) above++;
-          if (yc < -b * depth) below++;
+          if (xc < _tanLeft * depth) west++;
+          if (xc > _tanRight * depth) east++;
+          if (yc > _tanUp * depth) above++;
+          if (yc < _tanDown * depth) below++;
           final d = math.sqrt(vx * vx + vy * vy + vz * vz);
           if (d < nearest) nearest = d;
         }

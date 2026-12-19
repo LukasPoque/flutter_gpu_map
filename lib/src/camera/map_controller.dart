@@ -41,6 +41,7 @@ class MapController extends ChangeNotifier {
   double _maxPitch = 60;
   double _hazeStart = 5;
   double _hazeEnd = 9;
+  EdgeInsets _padding = EdgeInsets.zero;
 
   MapViewport _view(MapCamera camera, Size size) => MapViewport(
     camera,
@@ -49,6 +50,7 @@ class MapController extends ChangeNotifier {
     projection: _projection,
     hazeStart: _hazeStart,
     hazeEnd: _hazeEnd,
+    padding: _padding,
   );
 
   _CameraAnimation? _animation;
@@ -58,6 +60,22 @@ class MapController extends ChangeNotifier {
 
   /// Where the map is looking right now.
   MapCamera get camera => _camera;
+
+  /// The part of the map that the app covers, in logical pixels: a sheet
+  /// at the bottom, a panel at the side. The camera center is drawn in the
+  /// middle of what is left free, and every camera move, [fitBounds] and
+  /// the zoom without a focal point work there.
+  ///
+  /// Setting it moves the picture at once; [animateTo] and [flyTo] take a
+  /// `padding` to move it along with the camera, for a sheet that slides
+  /// open.
+  EdgeInsets get padding => _padding;
+
+  set padding(EdgeInsets value) {
+    if (value == _padding) return;
+    _padding = value;
+    notifyListeners();
+  }
 
   /// The size of the attached map in logical pixels, or null while the
   /// controller is not attached to a laid-out map.
@@ -103,12 +121,14 @@ class MapController extends ChangeNotifier {
   }
 
   /// Glides to a camera that differs from the current one in the given
-  /// fields. The future completes when the animation ends or is interrupted.
+  /// fields, and to [padding] when it is given. The future completes when
+  /// the animation ends or is interrupted.
   Future<void> animateTo({
     LatLng? center,
     double? zoom,
     double? bearing,
     double? pitch,
+    EdgeInsets? padding,
     Duration duration = const Duration(milliseconds: 600),
     Curve curve = Curves.easeInOutCubic,
   }) {
@@ -127,7 +147,15 @@ class MapController extends ChangeNotifier {
       return rest(from, to, e).copyWith(
         center: WebMercator.unproject(a.x + dx * e, a.y + (b.y - a.y) * e),
       );
-    });
+    }, padding: _paddingTo(padding, curve));
+  }
+
+  // How the padding moves during an animation toward [target], or null when
+  // it stays.
+  EdgeInsets Function(double t)? _paddingTo(EdgeInsets? target, Curve curve) {
+    if (target == null || target == _padding) return null;
+    final from = _padding;
+    return (t) => EdgeInsets.lerp(from, target, curve.transform(t))!;
   }
 
   /// Flies to a camera that differs from the current one in the given
@@ -135,11 +163,13 @@ class MapController extends ChangeNotifier {
   /// journey stays readable.
   ///
   /// The duration follows from the distance unless [duration] is given.
+  /// [padding], when given, is reached on the way.
   Future<void> flyTo({
     LatLng? center,
     double? zoom,
     double? bearing,
     double? pitch,
+    EdgeInsets? padding,
     Duration? duration,
     Curve curve = Curves.easeInOut,
   }) {
@@ -196,6 +226,7 @@ class MapController extends ChangeNotifier {
         zoom: to.zoom,
         bearing: to.bearing,
         pitch: to.pitch,
+        padding: padding,
         duration: duration ?? const Duration(milliseconds: 400),
       );
     }
@@ -216,11 +247,12 @@ class MapController extends ChangeNotifier {
         bearing: turn.bearing,
         pitch: turn.pitch,
       );
-    });
+    }, padding: _paddingTo(padding, curve));
   }
 
   /// Shows all of [bounds], leaving [padding] logical pixels free at the
-  /// edges. Animates unless [duration] is [Duration.zero].
+  /// edges of what the controller's own [MapController.padding] leaves
+  /// free. Animates unless [duration] is [Duration.zero].
   ///
   /// Does nothing until the map has been laid out.
   Future<void> fitBounds(
@@ -235,14 +267,17 @@ class MapController extends ChangeNotifier {
     var spanX = ne.x - sw.x;
     if (spanX < 0) spanX += 1;
     final spanY = (sw.y - ne.y).abs();
-    final width = math.max(size.width - padding.horizontal, 1.0);
-    final height = math.max(size.height - padding.vertical, 1.0);
+    final free = _padding + padding;
+    final width = math.max(size.width - free.horizontal, 1.0);
+    final height = math.max(size.height - free.vertical, 1.0);
     final zoomX = math.log(width / (spanX * WebMercator.tileSize)) / math.ln2;
     final zoomY = math.log(height / (spanY * WebMercator.tileSize)) / math.ln2;
     var zoom = math.min(zoomX, zoomY);
     if (!zoom.isFinite) zoom = _camera.zoom;
     zoom = zoom.clamp(_minZoom, math.min(_maxZoom, 18.0));
     // Shift the center so the bounds sit in the middle of the padded area.
+    // The camera center is already drawn in the middle of what the
+    // controller's padding leaves free; only [padding] moves it from there.
     final scale = WebMercator.tileSize * math.pow(2, zoom);
     final centerX =
         sw.x + spanX / 2 - (padding.left - padding.right) / 2 / scale;
@@ -457,13 +492,18 @@ class MapController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _start(Duration duration, MapCamera Function(double t) at) {
+  Future<void> _start(
+    Duration duration,
+    MapCamera Function(double t) at, {
+    EdgeInsets Function(double t)? padding,
+  }) {
     stop();
     if (duration <= Duration.zero) {
+      if (padding != null) this.padding = padding(1);
       _set(at(1));
       return Future.value();
     }
-    final animation = _CameraAnimation(duration, at);
+    final animation = _CameraAnimation(duration, at, padding);
     _animation = animation;
     notifyListeners();
     return animation.completer.future;
@@ -594,6 +634,8 @@ class MapController extends ChangeNotifier {
       animation.elapsed += dt;
       final t = (animation.elapsed / (animation.duration.inMicroseconds / 1e6))
           .clamp(0.0, 1.0);
+      final padding = animation.padding;
+      if (padding != null) this.padding = padding(t);
       _set(animation.at(t));
       if (t >= 1 && identical(_animation, animation)) {
         _animation = null;
@@ -606,7 +648,7 @@ class MapController extends ChangeNotifier {
       if (size == null) {
         _fling = Offset.zero;
       } else {
-        final center = size.center(Offset.zero);
+        final center = _view(_camera, size).centerOnScreen;
         drag(center, center + _fling * dt);
         _fling *= math.exp(-dt * 5.5);
         if (_fling.distance < 12) {
@@ -647,10 +689,11 @@ class MapController extends ChangeNotifier {
 }
 
 class _CameraAnimation {
-  _CameraAnimation(this.duration, this.at);
+  _CameraAnimation(this.duration, this.at, this.padding);
 
   final Duration duration;
   final MapCamera Function(double t) at;
+  final EdgeInsets Function(double t)? padding;
   final Completer<void> completer = Completer<void>();
   double elapsed = 0;
 }

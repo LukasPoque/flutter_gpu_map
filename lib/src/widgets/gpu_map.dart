@@ -14,6 +14,7 @@ import '../camera/map_camera.dart';
 import '../camera/map_controller.dart';
 import '../camera/map_globe.dart';
 import '../camera/map_viewport.dart';
+import '../camera/scene_camera.dart';
 import '../geo/lat_lng.dart';
 import '../geo/web_mercator.dart';
 import '../layers/map_hit.dart';
@@ -65,6 +66,7 @@ class GpuMap extends StatefulWidget {
     this.interactive = true,
     this.interactions = MapInteractions.all,
     this.cameraBounds,
+    this.padding,
     this.minZoom = 0,
     this.maxZoom = 22,
     this.maxPitch,
@@ -117,6 +119,13 @@ class GpuMap extends StatefulWidget {
   /// code alike. Null (the default) is the whole world. Use [minZoom] to
   /// keep the user from zooming out of it.
   final LatLngBounds? cameraBounds;
+
+  /// The part of the map that the app covers, such as a bottom sheet or a
+  /// side panel: the camera center is drawn in the middle of what is left
+  /// free. Null leaves the [controller]'s padding as it is; to animate it
+  /// with a sheet that slides, set `MapController.padding` or pass a
+  /// `padding` to `MapController.animateTo` instead.
+  final EdgeInsets? padding;
 
   /// The lowest zoom level the camera can reach.
   final double minZoom;
@@ -217,7 +226,7 @@ class _GpuMapState extends State<GpuMap>
   final List<Node> _inScene = [];
   TerrainProvider? _terrain;
   MapController? _ownController;
-  PerspectiveCamera _sceneCamera = PerspectiveCamera();
+  Camera _sceneCamera = PerspectiveCamera();
 
   // The body of the globe: the land of a vector map and the caps at the
   // poles. Shown while the map is bent.
@@ -276,6 +285,8 @@ class _GpuMapState extends State<GpuMap>
     if (widget.controller == null) _ownController = MapController();
     final initial = widget.initialCamera;
     if (initial != null) _controller.jumpTo(initial);
+    final padding = widget.padding;
+    if (padding != null) _controller.padding = padding;
     _controller
       ..addListener(_onCameraChanged)
       ..hitTester = _hitTest;
@@ -327,6 +338,12 @@ class _GpuMapState extends State<GpuMap>
       _controller
         ..addListener(_onCameraChanged)
         ..hitTester = _hitTest;
+    }
+    final padding = widget.padding;
+    if (padding != null &&
+        (padding != oldWidget.padding ||
+            oldWidget.controller != widget.controller)) {
+      _controller.padding = padding;
     }
     if (oldWidget.sky != widget.sky) requestFrame();
     if (!identical(oldWidget.cache, widget.cache)) {
@@ -580,6 +597,7 @@ class _GpuMapState extends State<GpuMap>
       projection: widget.projection,
       hazeStart: widget.sky?.hazeStart ?? MapSky.defaultHazeStart,
       hazeEnd: widget.sky?.hazeEnd ?? MapSky.defaultHazeEnd,
+      padding: _controller.padding,
     );
     final haze = _updateSky(_scene!, viewport);
     terrain?.frame(viewport, _background, haze: haze);
@@ -636,15 +654,12 @@ class _GpuMapState extends State<GpuMap>
         (globe.mix == 0) != (_paintedGlobe == 0)) {
       setState(() => _paintedGlobe = globe.mix);
     }
-    _sceneCamera = PerspectiveCamera(
-      fovRadiansY: MapViewport.fieldOfView,
-      position: Vector3(viewport.eyeX, viewport.eyeY, viewport.eyeZ),
-      target: Vector3(0, viewport.centerElevation, 0),
-      up: Vector3(viewport.upX, viewport.upY, viewport.upZ),
-      fovNear: viewport.distance * 0.02,
+    _sceneCamera = sceneCameraOf(
+      viewport,
+      near: viewport.distance * 0.02,
       // Under a sky of the app's own the ground reaches nearly to the
       // horizon, so that little of the sky's lower half is left to see.
-      fovFar: ownSky
+      far: ownSky
           ? math.max(viewport.farDistance * 1.5, viewport.distance * 80)
           : viewport.farDistance * 1.5,
     );

@@ -236,6 +236,16 @@ class _MapPageState extends State<MapPage> {
   bool _flatGestures = false;
   bool _events = false;
 
+  /// `&padding=0,0,0,300` (left, top, right, bottom): a panel covers that
+  /// part of the map, and the camera center moves to the middle of the
+  /// rest.
+  EdgeInsets? _padding;
+
+  Widget? get _coveredArea => switch (_padding) {
+    final padding? => _CoveredArea(padding),
+    null => null,
+  };
+
   /// Place and street names on Google's 3D model (`&labels=0` for none).
   bool _labels = true;
 
@@ -407,6 +417,18 @@ class _MapPageState extends State<MapPage> {
     _labels = query['labels'] != '0';
     _shapes = query['shapes'] == '1';
     _bounded = query['bounds'] == '1';
+    final padding = (query['padding'] ?? '')
+        .split(',')
+        .map(double.tryParse)
+        .toList();
+    if (padding.length == 4 && padding.every((v) => v != null && v >= 0)) {
+      _padding = EdgeInsets.fromLTRB(
+        padding[0]!,
+        padding[1]!,
+        padding[2]!,
+        padding[3]!,
+      );
+    }
     _flatGestures = query['gestures'] == 'flat';
     _events = query['events'] == '1';
     _markers = _randomMarkers(int.tryParse(query['markers'] ?? '') ?? 0);
@@ -912,6 +934,7 @@ class _MapPageState extends State<MapPage> {
         interactions: _flatGestures
             ? const MapInteractions(rotate: false, tilt: false)
             : MapInteractions.all,
+        padding: _padding,
         cameraBounds: _bounded
             ? const LatLngBounds(
                 southwest: LatLng(52.34, 13.09),
@@ -930,8 +953,9 @@ class _MapPageState extends State<MapPage> {
             : null,
         layers: _document?.layers ?? _layers,
         children: !_ui
-            ? const []
+            ? [?_coveredArea]
             : [
+                ?_coveredArea,
                 const MapMarker(
                   position: _brandenburgGate,
                   alignment: Alignment.bottomCenter,
@@ -1075,6 +1099,54 @@ class _MapPageState extends State<MapPage> {
                 ),
               ],
       ),
+    );
+  }
+}
+
+/// The part of the map that `&padding=` covers, shown as a panel.
+class _CoveredArea extends StatelessWidget {
+  const _CoveredArea(this.padding);
+
+  final EdgeInsets padding;
+
+  @override
+  Widget build(BuildContext context) {
+    const panel = ColoredBox(color: Color(0x99FFFFFF));
+    return Stack(
+      children: [
+        if (padding.left > 0)
+          Positioned(
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: padding.left,
+            child: panel,
+          ),
+        if (padding.right > 0)
+          Positioned(
+            right: 0,
+            top: 0,
+            bottom: 0,
+            width: padding.right,
+            child: panel,
+          ),
+        if (padding.top > 0)
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 0,
+            height: padding.top,
+            child: panel,
+          ),
+        if (padding.bottom > 0)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: padding.bottom,
+            child: panel,
+          ),
+      ],
     );
   }
 }

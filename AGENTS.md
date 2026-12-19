@@ -68,7 +68,7 @@ State: version 0.1.1.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 520 tests, no GPU and no network needed |
+| Tests | `test/`, 535 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -225,6 +225,7 @@ tilted, gestures, the attribution line, and a globe when zoomed out.
 | `interactive` | true | Gestures on or off. |
 | `interactions` | `MapInteractions.all` | Which gestures move the camera: `drag`, `pinchZoom`, `scrollZoom`, `doubleTapZoom`, `rotate`, `tilt`. |
 | `cameraBounds` | null | A `LatLngBounds` the center of the camera is kept in, by gestures and from code. |
+| `padding` | null | The part of the map the app covers (a sheet, a panel); the camera center is drawn in the middle of the rest. Sets `MapController.padding`. |
 | `minZoom`, `maxZoom` | 0, 22 | Limits of the camera zoom. |
 | `maxPitch` | 80, or 60 without a sky | Steepest tilt in degrees. From about 72° the horizon is in view. |
 | `sky` | `MapSky()` | The sky above the horizon; null for none. See 4.12. |
@@ -266,6 +267,22 @@ controller.visibleBounds;
 ```
 
 The controller is a `ChangeNotifier`.
+
+**Padding.** A sheet over the lower part of the map, or a panel at its
+side, covers part of the view. `controller.padding` says which part; the
+camera center is then drawn in the middle of what is left free:
+
+```dart
+controller.padding = const EdgeInsets.only(left: 320);      // at once
+controller.animateTo(padding: const EdgeInsets.only(bottom: 300)); // with a sheet
+controller.flyTo(center: place, zoom: 15, padding: sheetOpen);
+```
+
+`fitBounds` fits into what the padding leaves free (its own `padding` is a
+margin inside that), zooming without a focal point (buttons, keyboard)
+zooms around the padded center, and a fling coasts from there. Tiles,
+labels and hit testing still cover the whole widget. `GpuMap.padding` sets
+a fixed value from the widget.
 
 Gestures:
 
@@ -1166,12 +1183,19 @@ animations, or a renderer that called `host.requestFrame()`.
 `MapViewport` is immutable and holds the geometry of one camera pose:
 eye position, conversions between screen, map and scene, the list of tiles
 in view (`coverTiles`), visible bounds, far plane. The far end of the view
-(`farDistance`) is where the top of the screen meets the ground: on level
-ground a matter of the tilt, on terrain found by following the line of
+(`farDistance`) is where the furthest corner of the screen meets the
+ground: on level ground a matter of the tilt (and of the padding), on terrain found by following the line of
 sight through the upper part of the screen down to the ground, which from
 a summit lies far below and far away. With terrain or a ground
 layer it works on the real surface (`ViewportTerrain`, `MapGroundSurface`),
 with the globe on the sphere.
+
+With padding (`MapController.padding`), the camera center is drawn off
+the middle of the widget: the viewport keeps the eye and the scale, and
+shifts the picture. Every conversion between screen and scene goes through
+`centerOnScreen`, the edges of the view are four separate tangents
+(`frustum`), and the scene is drawn through flutter_scene's
+`OffAxisProjection` (`sceneCameraOf` in `camera/scene_camera.dart`).
 
 `MapController` holds the camera, runs animations (`flyTo`, `animateTo`,
 flings) and implements the anchored gestures: the point under the pointer
@@ -1607,6 +1631,7 @@ command line at every `&`.
 | `shapes` | `1`: a route, an area with a hole and named places of the app's own |
 | `markers` | A number: that many markers on the GPU over Berlin; `cluster=0` shows them all |
 | `bounds` | `1`: keeps the camera over Berlin |
+| `padding` | `left,top,right,bottom` in pixels, e.g. `0,0,0,300`: a panel covers that part, the camera center moves to the middle of the rest |
 | `gestures` | `flat`: no turning and tilting |
 | `events` | `1`: prints when the camera comes to rest |
 | `probe` | `1`: prints what lies under the middle of the screen (hit test); `probe=x,y` asks about that point |

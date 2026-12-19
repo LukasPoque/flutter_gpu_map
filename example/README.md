@@ -67,6 +67,7 @@ More start parameters:
 | `shapes=1` | Data of the app's own: a route (`PolylineLayer`), an area with a hole (`PolygonLayer`) and named places from GeoJSON (`DataLayer`). |
 | `markers=5000` | That many markers on the GPU over Berlin (`MarkerLayer`), in clusters; `cluster=0` shows every one. |
 | `bounds=1` | The camera stays over Berlin (`cameraBounds`). |
+| `padding=0,0,0,300` | A panel covers the lower 300 pixels; the camera center is in the middle of the rest (`GpuMap.padding`). Left, top, right, bottom. |
 | `gestures=flat` | No turning and tilting (`MapInteractions`). |
 | `events=1` | Prints when the camera comes to rest (`onCameraIdle`). |
 | `probe=1` | Prints what lies under the middle of the screen, as a tap there would; `probe=x,y` asks about that point. |
