@@ -13,6 +13,7 @@ import '../labels/label_atlas.dart';
 import '../labels/label_placer.dart';
 import '../labels/label_set.dart';
 import '../layers/contour_layer.dart';
+import '../layers/map_event.dart';
 import '../layers/map_layer.dart';
 import '../style/map_style.dart';
 import '../style/style_layer.dart';
@@ -183,6 +184,15 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
     _tiles.clear();
   }
 
+  bool _materialFailed = false;
+  bool _loading = true;
+
+  @override
+  bool get isLoading => _loading;
+
+  // The elevation source that was last reported ready.
+  ResolvedTileSource? _readySource;
+
   Future<void> _loadMaterial() async {
     try {
       final template = await FmatTemplate.load('flat');
@@ -192,6 +202,7 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
       _labelTemplate = labelTemplate;
       host.requestFrame();
     } catch (error, stack) {
+      _materialFailed = true;
       FlutterError.reportError(
         FlutterErrorDetails(
           exception: error,
@@ -220,6 +231,9 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
       _resolveFailures++;
       _resolveRetryAt = _clock + _backoff(_resolveFailures);
       debugPrint('flutter_gpu_map: could not read elevation source: $error');
+      if (_resolveFailures == 1) {
+        host.report(MapLoadError.of(error, layer: layer));
+      }
       host.requestFrame();
     } finally {
       _resolving = false;
@@ -244,12 +258,21 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
     }
     final viewport = frame.viewport;
     final labelTemplate = _labelTemplate;
+    // A source that failed is not waited for; it is tried again later.
+    _loading =
+        viewport.camera.zoom >= layer.minZoom &&
+        ((source == null && (_resolving || _resolveFailures == 0)) ||
+            (template == null && !_materialFailed));
     if (template == null ||
         labelTemplate == null ||
         source == null ||
         viewport.camera.zoom < layer.minZoom) {
       _releaseAll();
       return;
+    }
+    if (!identical(_readySource, source)) {
+      _readySource = source;
+      host.report(MapLayerReady(layer));
     }
 
     final terrain = switch (host.terrain) {
@@ -267,6 +290,7 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
     _wanted = {for (final covered in cover) covered.id};
     final draws = <_DrawKey>{};
     var waiting = false;
+    var pending = false;
     for (final covered in cover) {
       final id = covered.id;
       var own = _tiles[id];
@@ -281,7 +305,15 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
         draws.add((covered.wrap, own, id));
         continue;
       }
-      if (own == null && _schedule(source, id)) waiting = true;
+      if (own != null) {
+        // Its lines are being traced.
+        pending = true;
+      } else if (_schedule(source, id)) {
+        // Its elevation tile failed: not waited for.
+        waiting = true;
+      } else if (!(_tiles[id]?.ready ?? false)) {
+        pending = true;
+      }
       // Meanwhile: this tile as it was drawn before, or the part of a
       // loaded ancestor.
       final previous = _stale.where((t) => t.id == id).firstOrNull;
@@ -418,6 +450,7 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
     }
 
     if (waiting || animating) host.requestFrame();
+    _loading = pending || animating;
     if (_frame % 30 == 0) _evict();
   }
 
@@ -609,6 +642,14 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
           dem.tile = await decodeElevationImage(bytes, encoding, 0);
         } on Object {
           debugPrint('flutter_gpu_map: could not decode elevation tile $id');
+          if (isAttached) {
+            host.report(
+              MapLoadError(
+                message: 'could not decode elevation tile $id',
+                layer: layer,
+              ),
+            );
+          }
         }
       }
       dem
@@ -620,7 +661,10 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
         ..failed = true
         ..failures += 1
         ..retryAt = _clock + _backoff(dem.failures);
-      if (dem.failures == 1) debugPrint('flutter_gpu_map: $error');
+      if (dem.failures == 1) {
+        debugPrint('flutter_gpu_map: $error');
+        if (isAttached) host.report(MapLoadError.of(error, layer: layer));
+      }
     } finally {
       _activeLoads--;
       if (isAttached) host.requestFrame();

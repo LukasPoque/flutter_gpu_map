@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -235,6 +236,7 @@ class _MapPageState extends State<MapPage> {
   bool _bounded = false;
   bool _flatGestures = false;
   bool _events = false;
+  StreamSubscription<MapEvent>? _eventSubscription;
 
   /// `&padding=0,0,0,300` (left, top, right, bottom): a panel covers that
   /// part of the map, and the camera center moves to the middle of the
@@ -431,6 +433,13 @@ class _MapPageState extends State<MapPage> {
     }
     _flatGestures = query['gestures'] == 'flat';
     _events = query['events'] == '1';
+    if (_events) {
+      // What the map loads: layers that are ready, views that are drawn,
+      // downloads that failed (without keys).
+      _eventSubscription = _controller.events.listen(
+        (event) => debugPrint('Event: $event'),
+      );
+    }
     _markers = _randomMarkers(int.tryParse(query['markers'] ?? '') ?? 0);
     _cluster = query['cluster'] != '0';
     if (query['document'] case final document?) _loadDocument(document);
@@ -607,6 +616,7 @@ class _MapPageState extends State<MapPage> {
 
   @override
   void dispose() {
+    _eventSubscription?.cancel();
     _controller.dispose();
     super.dispose();
   }

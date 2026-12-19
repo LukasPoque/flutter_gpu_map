@@ -8,6 +8,7 @@ import '../camera/map_controller.dart';
 import '../camera/map_viewport.dart';
 import '../terrain/map_terrain.dart';
 import '../tiles3d/cutout.dart';
+import 'map_event.dart';
 import 'map_hit.dart';
 
 /// Something drawn on a `GpuMap`: a description of what to show, the way
@@ -67,6 +68,11 @@ abstract interface class MapLayerHost {
   /// Tells the map that [MapLayerRenderer.attribution] or
   /// [MapLayerRenderer.background] changed.
   void layerMetadataChanged();
+
+  /// Passes [event] on to `MapController.events`: a layer that is ready
+  /// ([MapLayerReady]) or a download that failed ([MapLoadError]). Never
+  /// put a key or token into an event.
+  void report(MapEvent event);
 }
 
 /// One frame of the map, as handed to [MapLayerRenderer.frame].
@@ -156,6 +162,12 @@ abstract class MapLayerRenderer<T extends MapLayer> {
 
   /// Called before every frame the map draws.
   void frame(MapFrame frame);
+
+  /// Whether the layer is still waiting for data of the current view
+  /// (tiles, a style, a tileset) or still fading it in. The map reports
+  /// [MapRendered] only after a frame in which no layer is loading. What
+  /// failed to load is not waited for. False by default.
+  bool get isLoading => false;
 
   /// The credit line this layer's data requires, if any.
   String? get attribution => null;

@@ -7,6 +7,7 @@ import 'package:vector_math/vector_math.dart';
 
 import '../geo/tile_id.dart';
 import '../geo/web_mercator.dart';
+import '../layers/map_event.dart';
 import '../layers/map_layer.dart';
 import '../terrain/terrain_grid.dart';
 import '../terrain/terrain_provider.dart';
@@ -156,6 +157,15 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
     host.requestFrame();
   }
 
+  bool _materialFailed = false;
+  bool _loading = true;
+
+  @override
+  bool get isLoading => _loading;
+
+  // The tile source that was last reported ready.
+  ResolvedTileSource? _readySource;
+
   Future<void> _loadMaterial() async {
     try {
       final template = await FmatTemplate.load('raster');
@@ -163,6 +173,7 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
       _template = template;
       host.requestFrame();
     } catch (error, stack) {
+      _materialFailed = true;
       FlutterError.reportError(
         FlutterErrorDetails(
           exception: error,
@@ -191,6 +202,9 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
       _resolveFailures++;
       _resolveRetryAt = _clock + _backoff(_resolveFailures);
       debugPrint('flutter_gpu_map: could not read tile source: $error');
+      if (_resolveFailures == 1) {
+        host.report(MapLoadError.of(error, layer: layer));
+      }
       host.requestFrame();
     } finally {
       _resolving = false;
@@ -218,7 +232,15 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
         host.requestFrame();
       }
     }
+    // A source that failed is not waited for; it is tried again later.
+    _loading =
+        (source == null && (_resolving || _resolveFailures == 0)) ||
+        (template == null && !_materialFailed);
     if (template == null || source == null) return;
+    if (!identical(_readySource, source)) {
+      _readySource = source;
+      host.report(MapLayerReady(layer));
+    }
 
     final viewport = frame.viewport;
     final cover = viewport.coverTiles(
@@ -323,6 +345,14 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
     });
 
     if (animating) host.requestFrame();
+    _loading =
+        draws.keys.any((key) => key.$2.fade < 1 && key.$2.id == key.$3) ||
+        wanted.any((id) {
+          final tile = _tiles[id];
+          // Not asked for yet, or on its way; a failed download is not
+          // waited for, nor a tile that turned out to be empty.
+          return tile == null || tile.loading;
+        });
     if (_frame % 30 == 0) _evict();
   }
 
@@ -398,6 +428,14 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
           // Not an image we can read. The same bytes would fail again, so
           // the tile stays empty rather than being retried.
           debugPrint('flutter_gpu_map: could not decode tile ${tile.id}');
+          if (isAttached) {
+            host.report(
+              MapLoadError(
+                message: 'could not decode tile ${tile.id}',
+                layer: layer,
+              ),
+            );
+          }
         }
       }
       tile
@@ -409,7 +447,10 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
         ..failed = true
         ..failures += 1
         ..retryAt = _clock + _backoff(tile.failures);
-      if (tile.failures == 1) debugPrint('flutter_gpu_map: $error');
+      if (tile.failures == 1) {
+        debugPrint('flutter_gpu_map: $error');
+        if (isAttached) host.report(MapLoadError.of(error, layer: layer));
+      }
     } finally {
       _activeLoads--;
       if (isAttached) host.requestFrame();

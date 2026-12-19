@@ -376,6 +376,21 @@ GpuMap(
 `onCameraIdle` operates when the camera stops after a gesture or an
 animation.
 
+The events of the controller tell you what the map loads:
+
+```dart
+controller.events.listen((event) {
+  switch (event) {
+    case MapLayerReady():  // A layer has its source.
+    case MapRendered():    // All of the view is on the screen.
+    case MapLoadError(:final message, :final uri):
+      showError('$message ($uri)');
+  }
+});
+```
+
+A `MapLoadError` does not contain API keys or tokens.
+
 ### Cache and offline use
 
 ```dart

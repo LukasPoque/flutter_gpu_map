@@ -113,10 +113,13 @@ class _Slot {
 /// that grid, so what layers drape on the ground lies exactly on it.
 class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
   /// Creates the terrain described by [config]. [onChanged] is called when
-  /// new heights arrive and the map should draw again.
+  /// new heights arrive and the map should draw again, [onError] when the
+  /// elevation source or an elevation tile cannot be loaded (once per tile
+  /// until it loads again).
   TerrainProvider(
     MapTerrain config, {
     required this.onChanged,
+    this.onError,
     http.Client? httpClient,
     ElevationDecoder decoder = decodeElevationImage,
   }) : _config = config,
@@ -143,6 +146,17 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
 
   /// Called when the terrain has new data to show.
   final VoidCallback onChanged;
+
+  /// Called when the elevation source or an elevation tile cannot be
+  /// loaded.
+  final void Function(Object error)? onError;
+
+  /// Whether elevation data is still on its way: the source, or tiles
+  /// that were asked for. What failed is not waited for.
+  bool get isLoading =>
+      (_source == null && _resolveFailures == 0 && !_disposed) ||
+      _queue.isNotEmpty ||
+      _activeLoads > 0;
 
   /// The root of the bare ground. The map adds it to its scene.
   final Node node = Node(name: 'terrain');
@@ -257,6 +271,7 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
       _resolveFailures++;
       _resolveRetryAt = _clock + _backoff(_resolveFailures);
       debugPrint('flutter_gpu_map: could not read elevation source: $error');
+      if (_resolveFailures == 1) onError?.call(error);
       onChanged();
     } finally {
       _resolving = false;
@@ -618,6 +633,9 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
           debugPrint(
             'flutter_gpu_map: could not decode elevation tile $id: $error',
           );
+          onError?.call(
+            FormatException('could not decode elevation tile $id: $error'),
+          );
         }
       }
       dem
@@ -629,7 +647,10 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
         ..failed = true
         ..failures += 1
         ..retryAt = _clock + _backoff(dem.failures);
-      if (dem.failures == 1) debugPrint('flutter_gpu_map: $error');
+      if (dem.failures == 1) {
+        debugPrint('flutter_gpu_map: $error');
+        onError?.call(error);
+      }
     } finally {
       _activeLoads--;
       if (!_disposed) {

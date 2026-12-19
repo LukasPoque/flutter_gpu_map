@@ -30,6 +30,7 @@ export 'src/layers/contour_layer.dart';
 export 'src/layers/data_layer.dart';
 export 'src/layers/heatmap_layer.dart';
 export 'src/layers/hillshade_layer.dart' show HillshadeLayer;
+export 'src/layers/map_event.dart' hide RenderTracker;
 export 'src/layers/map_hit.dart';
 export 'src/layers/map_layer.dart';
 export 'src/layers/marker_layer.dart';

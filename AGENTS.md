@@ -68,7 +68,7 @@ State: version 0.1.1.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 535 tests, no GPU and no network needed |
+| Tests | `test/`, 544 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -300,6 +300,24 @@ Gestures:
 north up and flat. Without `doubleTapZoom` a single tap is reported at
 once instead of after the wait for a second tap. `controller.isMoving`
 says whether a gesture, momentum or an animation is under way.
+
+**Events.** `controller.events` is a broadcast stream of what happens
+while the map loads (camera moves stay with `onCameraChanged` and
+`onCameraIdle`):
+
+| Event | When |
+| --- | --- |
+| `MapLayerReady(layer)` | A layer has what it needs before it can draw: its tile source, its style's sprite sheet, the root of its tileset. Again after its source or style changed. |
+| `MapRendered(camera)` | Everything in view is drawn: no layer and no terrain waits for data or is still fading it in, and the camera rests. Once each time the map gets there, after the frame that shows it. |
+| `MapLoadError` | A download or a decoding failed: `message`, `layer` (null for the terrain), `uri` without its query, `statusCode`. Once per tile, source or file until it loads again; network failures are retried with a growing delay. |
+
+```dart
+await controller.events.firstWhere((event) => event is MapRendered);
+```
+
+A failed tile does not hold `MapRendered` back. Nothing in an event holds a
+key or a token: addresses lose their query, fragment and user part, and
+messages are cut at the query of any address in them.
 
 In a browser, the right button and (on macOS) Ctrl + click open the
 context menu, which would take the gesture that turns the map. While the
@@ -805,6 +823,7 @@ What a renderer can use:
 | `host.terrain` | Ground heights, or null without terrain. |
 | `host.httpClient` | The client of the map's cache; use it for downloads, do not close it. |
 | `host.requestFrame()` | Ask for another frame. The map stops drawing when nothing changes. |
+| `isLoading`, `host.report(event)` | Whether the layer still waits for data of the view (the map's `MapRendered` waits for it), and reporting `MapLayerReady` and `MapLoadError` to `controller.events`. |
 | `host.layerMetadataChanged()` | Tell the map that `attribution` or `background` changed. |
 | `order`, `groundRenderOrder`, `overlayRenderOrder` | The layer's place in the list, and the `Node.renderOrder` for content on the ground and for content over everything. |
 | `attribution`, `background` | Credit line and background color the layer asks for. |
@@ -1179,6 +1198,15 @@ the way Flutter matches elements to widgets (`canUpdate`, `updateLayer`,
 camera and the widget size, calls `frame(MapFrame)` on every renderer, and
 draws the scene. The map draws only while something changes: camera moves,
 animations, or a renderer that called `host.requestFrame()`.
+
+After the renderers it asks whether anything still loads: each renderer's
+`isLoading` (tiles of the view not there yet, a source or sprite sheet on
+its way, content fading in; failed downloads do not count), the terrain's
+`isLoading`, and `controller.isMoving`. `RenderTracker`
+(`layers/map_event.dart`) turns that into one `MapRendered` per change of
+the view, sent after the frame that shows it. Renderers report
+`MapLayerReady` and `MapLoadError` through `host.report` where they
+already print their failures.
 
 `MapViewport` is immutable and holds the geometry of one camera pose:
 eye position, conversions between screen, map and scene, the list of tiles
@@ -1633,7 +1661,7 @@ command line at every `&`.
 | `bounds` | `1`: keeps the camera over Berlin |
 | `padding` | `left,top,right,bottom` in pixels, e.g. `0,0,0,300`: a panel covers that part, the camera center moves to the middle of the rest |
 | `gestures` | `flat`: no turning and tilting |
-| `events` | `1`: prints when the camera comes to rest |
+| `events` | `1`: prints when the camera comes to rest, and every map event (`controller.events`) |
 | `probe` | `1`: prints what lies under the middle of the screen (hit test); `probe=x,y` asks about that point |
 | `ui` | `0`: the map without the buttons, for recordings |
 | `lat`, `lng`, `zoom`, `pitch`, `bearing` | The camera |

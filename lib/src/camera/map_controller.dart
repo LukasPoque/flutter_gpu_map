@@ -7,6 +7,7 @@ import 'package:flutter/painting.dart' show EdgeInsets;
 
 import '../geo/lat_lng.dart';
 import '../geo/web_mercator.dart';
+import '../layers/map_event.dart';
 import '../layers/map_hit.dart';
 import 'map_camera.dart';
 import 'map_globe.dart';
@@ -60,6 +61,26 @@ class MapController extends ChangeNotifier {
 
   /// Where the map is looking right now.
   MapCamera get camera => _camera;
+
+  final StreamController<MapEvent> _events =
+      StreamController<MapEvent>.broadcast();
+
+  /// What happens while the map loads: layers that are ready, views that
+  /// are completely drawn, downloads that failed. See [MapEvent].
+  ///
+  /// A broadcast stream: any number of listeners, each hears what happens
+  /// after it started listening. It ends when the controller is disposed.
+  ///
+  /// ```dart
+  /// await controller.events.firstWhere((e) => e is MapRendered);
+  /// ```
+  Stream<MapEvent> get events => _events.stream;
+
+  /// Called by the map and its layers to report [event].
+  @internal
+  void emit(MapEvent event) {
+    if (!_events.isClosed) _events.add(event);
+  }
 
   /// The part of the map that the app covers, in logical pixels: a sheet
   /// at the bottom, a panel at the side. The camera center is drawn in the
@@ -684,6 +705,7 @@ class MapController extends ChangeNotifier {
     if (animation != null && !animation.completer.isCompleted) {
       animation.completer.complete();
     }
+    _events.close();
     super.dispose();
   }
 }

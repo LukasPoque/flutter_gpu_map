@@ -1,5 +1,12 @@
 ## Unreleased
 
+* `MapController.events`: a stream of what happens while the map loads.
+  `MapLayerReady` when a layer has its tile source, sprite sheet or
+  tileset; `MapRendered` once everything in view is drawn and the camera
+  rests (failed tiles do not hold it back); `MapLoadError` for every
+  download or decoding that fails, with the layer, the address without its
+  query, and the HTTP status. Custom layers take part through
+  `MapLayerRenderer.isLoading` and `MapLayerHost.report`.
 * Camera padding: `MapController.padding` (and `GpuMap.padding`) is the
   part of the map that the app covers, such as a bottom sheet or a side
   panel. The camera center is drawn in the middle of what is left free, and

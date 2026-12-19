@@ -69,7 +69,7 @@ More start parameters:
 | `bounds=1` | The camera stays over Berlin (`cameraBounds`). |
 | `padding=0,0,0,300` | A panel covers the lower 300 pixels; the camera center is in the middle of the rest (`GpuMap.padding`). Left, top, right, bottom. |
 | `gestures=flat` | No turning and tilting (`MapInteractions`). |
-| `events=1` | Prints when the camera comes to rest (`onCameraIdle`). |
+| `events=1` | Prints when the camera comes to rest (`onCameraIdle`), and what the map loads: layers that are ready, views that are drawn, failed downloads (`controller.events`). |
 | `probe=1` | Prints what lies under the middle of the screen, as a tap there would; `probe=x,y` asks about that point. |
 | `ui=0` | Shows the map without the buttons, for recordings. |
 | `haze=10,25` | Where the map fades into the sky and where it ends, in camera distances (5 and 9 without it). |

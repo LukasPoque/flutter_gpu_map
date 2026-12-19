@@ -17,6 +17,7 @@ import '../camera/map_viewport.dart';
 import '../camera/scene_camera.dart';
 import '../geo/lat_lng.dart';
 import '../geo/web_mercator.dart';
+import '../layers/map_event.dart';
 import '../layers/map_hit.dart';
 import '../layers/map_layer.dart';
 import '../render/fmat_template.dart';
@@ -309,6 +310,9 @@ class _GpuMapState extends State<GpuMap>
       terrain = _terrain = TerrainProvider(
         wanted,
         onChanged: requestFrame,
+        onError: (error) {
+          if (mounted) _controller.emit(MapLoadError.of(error));
+        },
         httpClient: widget.cache?.client,
       );
       scene.add(terrain.node);
@@ -474,6 +478,7 @@ class _GpuMapState extends State<GpuMap>
   void _syncLayers() {
     final scene = _scene;
     if (scene == null) return;
+    _rendered.changed();
     final layers = widget.layers;
     for (var i = 0; i < layers.length; i++) {
       final layer = layers[i];
@@ -509,11 +514,20 @@ class _GpuMapState extends State<GpuMap>
   }
 
   void _onCameraChanged() {
+    _rendered.changed();
     requestFrame();
     widget.onCameraChanged?.call(_controller.camera);
     _moved = true;
     _idleTimer?.cancel();
     _idleTimer = Timer(_idleAfter, _checkIdle);
+  }
+
+  /// Tells when a view is completely drawn, for [MapRendered].
+  final _rendered = RenderTracker();
+
+  @override
+  void report(MapEvent event) {
+    if (mounted) _controller.emit(event);
   }
 
   // The camera is at rest when nothing has moved it for this long and
@@ -671,6 +685,18 @@ class _GpuMapState extends State<GpuMap>
     );
     for (final renderer in _renderers) {
       renderer.frame(frame);
+    }
+    final busy =
+        _controller.isMoving ||
+        (_terrain?.isLoading ?? false) ||
+        _renderers.any((renderer) => renderer.isLoading);
+    if (_rendered.frame(busy: busy)) {
+      final camera = _controller.camera;
+      final controller = _controller;
+      // After the frame that shows it.
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (mounted) controller.emit(MapRendered(camera));
+      });
     }
 
     if (_frameRequested || _controller.isAnimating) {

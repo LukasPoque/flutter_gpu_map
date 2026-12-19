@@ -16,6 +16,7 @@ import '../labels/label_atlas.dart';
 import '../labels/label_placer.dart';
 import '../labels/label_set.dart';
 import '../layers/map_hit.dart';
+import '../layers/map_event.dart';
 import '../layers/map_layer.dart';
 import '../layers/vector_tile_layer.dart';
 import '../mvt/vector_tile.dart';
@@ -226,6 +227,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       );
     } on Exception catch (error) {
       debugPrint('flutter_gpu_map: could not load the sprite sheet: $error');
+      if (isAttached) host.report(MapLoadError.of(error, layer: layer));
     } finally {
       if (isAttached && _spriteUrl == url) {
         _spritesSettled = true;
@@ -326,6 +328,9 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       _resolveFailures++;
       _resolveRetryAt = _clock + _backoff(_resolveFailures);
       debugPrint('flutter_gpu_map: could not read tile source: $error');
+      if (_resolveFailures == 1) {
+        host.report(MapLoadError.of(error, layer: layer));
+      }
       host.requestFrame();
     } finally {
       _resolving = false;
@@ -338,6 +343,14 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
 
   static double _backoff(int failures) =>
       (1 << (failures - 1).clamp(0, 5)).toDouble();
+
+  bool _loading = true;
+
+  @override
+  bool get isLoading => _loading;
+
+  // The style that was last reported ready.
+  MapStyle? _readyStyle;
 
   @override
   void frame(MapFrame frame) {
@@ -356,9 +369,18 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         }
       }
     }
+    // A source that failed is not waited for; it is tried again later.
+    _loading =
+        (source == null && (_resolving || _resolveFailures == 0)) ||
+        (templates == null && _loadingMaterials) ||
+        !_spritesSettled;
     if (templates == null || source == null) return;
     // Until the sprite sheet is there, or has failed.
     if (!_spritesSettled) return;
+    if (!identical(_readyStyle, _style)) {
+      _readyStyle = _style;
+      host.report(MapLayerReady(layer));
+    }
 
     // Meshes are laid on the terrain when they are built: when the terrain
     // appears, goes or changes, build them again. The old ones stay as
@@ -445,6 +467,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     final view = Vector3(viewport.viewX, viewport.viewY, viewport.viewZ);
     final placed = <PlacedTile>[];
     var animating = false;
+    var labelsPending = false;
     for (final key in draws) {
       final (wrap, mesh, target) = key;
       mesh.lastUsedFrame = _frame;
@@ -549,9 +572,9 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
           ..setVec3('view_direction', view);
       } else if (_hasLabels &&
           target == mesh.id &&
-          mesh.pendingLabels != null &&
-          !_buildingLabels) {
-        _buildLabels(mesh, frame.pixelRatio);
+          mesh.pendingLabels != null) {
+        labelsPending = true;
+        if (!_buildingLabels) _buildLabels(mesh, frame.pixelRatio);
       }
     }
 
@@ -577,6 +600,15 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     }
 
     if (animating || wanted.isNotEmpty) host.requestFrame();
+    _loading =
+        animating ||
+        labelsPending ||
+        wanted.any((id) {
+          final raw = _raw[id];
+          // Not asked for yet, on its way, or downloaded and being built;
+          // a failed download is not waited for.
+          return raw == null || raw.loading || !raw.failed;
+        });
     if (_frame % 30 == 0) _evict();
   }
 
@@ -658,7 +690,10 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         ..failed = true
         ..failures += 1
         ..retryAt = _clock + _backoff(raw.failures);
-      if (raw.failures == 1) debugPrint('flutter_gpu_map: $error');
+      if (raw.failures == 1) {
+        debugPrint('flutter_gpu_map: $error');
+        if (isAttached) host.report(MapLoadError.of(error, layer: layer));
+      }
     } finally {
       _activeFetches--;
       if (isAttached) {

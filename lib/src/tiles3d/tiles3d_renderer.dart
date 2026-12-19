@@ -12,6 +12,7 @@ import '../camera/map_camera.dart';
 import '../camera/map_viewport.dart';
 import '../geo/lat_lng.dart';
 import '../geo/web_mercator.dart';
+import '../layers/map_event.dart';
 import '../layers/map_hit.dart';
 import '../layers/map_layer.dart';
 import '../layers/tiles3d_layer.dart';
@@ -396,6 +397,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       layer.onLoaded?.call(info);
       host
         ..layerMetadataChanged()
+        ..report(MapLayerReady(layer))
         ..requestFrame();
     } catch (error) {
       if (!isAttached || epoch != _epoch) return;
@@ -405,6 +407,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
         'flutter_gpu_map: could not read tileset '
         '${_shown(Uri.parse(layer.url))}: ${_describe(error)}',
       );
+      if (_rootFailures == 1) host.report(MapLoadError.of(error, layer: layer));
       host.requestFrame();
     } finally {
       _loadingRoot = false;
@@ -915,11 +918,18 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     if (changed.isNotEmpty) _untrimmed[tile] = changed;
   }
 
+  bool _loading = true;
+
+  @override
+  bool get isLoading => _loading;
+
   @override
   void frame(MapFrame frame) {
     _frame++;
     _clock += frame.deltaSeconds;
     final root = _root;
+    // A tileset that failed is not waited for; it is tried again later.
+    _loading = root == null && (_loadingRoot || _rootFailures == 0);
     if (root == null) {
       if (!_loadingRoot) {
         if (_clock >= _rootRetryAt) {
@@ -1041,6 +1051,15 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       }
       host.requestFrame();
     }
+    _loading =
+        _activeLoads > 0 ||
+        _requests.any(
+          (request) =>
+              (request.subtree
+                  ? request.tile.subtreeState
+                  : request.tile.state) !=
+              Tile3DState.failed,
+        );
     if (_frame % 30 == 0) _evict();
   }
 
@@ -1107,6 +1126,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
           'flutter_gpu_map: could not load a 3D Tiles subtree: '
           '${_describe(error)}',
         );
+        if (isAttached) host.report(MapLoadError.of(error, layer: layer));
       }
       _refreshIfExpired(error);
     } finally {
@@ -1241,6 +1261,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
           'flutter_gpu_map: could not load 3D tile '
           '${_shown(tile.contentUris.first)}: ${_describe(error)}',
         );
+        if (isAttached) host.report(MapLoadError.of(error, layer: layer));
       }
       _refreshIfExpired(error);
     } finally {
