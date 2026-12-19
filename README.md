@@ -470,6 +470,16 @@ location in the center. `MapFollowMode.heading` also turns the map to the
 heading. A drag of the map stops the follow mode. `MapLocateButton` gives
 the logic for a button that changes the mode.
 
+### Snapshot
+
+`MapController.snapshot` gives the map as an image, for example to share
+it. Wait for `MapRendered` to get the image with all of the data.
+
+```dart
+await controller.events.firstWhere((event) => event is MapRendered);
+final image = await controller.snapshot();
+```
+
 ### Camera limits and events
 
 ```dart

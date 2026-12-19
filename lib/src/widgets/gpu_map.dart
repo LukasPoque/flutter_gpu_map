@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_scene/scene.dart';
@@ -306,7 +308,8 @@ class _GpuMapState extends State<GpuMap>
     _controller
       ..addListener(_onCameraChanged)
       ..hitTester = _hitTest
-      ..featureQuerier = _featuresIn;
+      ..featureQuerier = _featuresIn
+      ..snapshotter = _snapshot;
     _syncTerrain();
     _syncLayers();
   }
@@ -355,11 +358,13 @@ class _GpuMapState extends State<GpuMap>
       previous
         ..terrain = null
         ..hitTester = null
-        ..featureQuerier = null;
+        ..featureQuerier = null
+        ..snapshotter = null;
       _controller
         ..addListener(_onCameraChanged)
         ..hitTester = _hitTest
-        ..featureQuerier = _featuresIn;
+        ..featureQuerier = _featuresIn
+        ..snapshotter = _snapshot;
     }
     final padding = widget.padding;
     if (padding != null &&
@@ -889,6 +894,57 @@ class _GpuMapState extends State<GpuMap>
     setState(() => _cursor = cursor);
   }
 
+  final _wholeKey = GlobalKey(debugLabel: 'map with its children');
+  final _mapKey = GlobalKey(debugLabel: 'map');
+
+  /// The map as a picture, for `MapController.snapshot`.
+  Future<ui.Image> _snapshot({
+    required bool withChildren,
+    double? pixelRatio,
+  }) async {
+    final ratio = pixelRatio ?? _pixelRatio;
+    final key = withChildren ? _wholeKey : _mapKey;
+    final boundary = key.currentContext?.findRenderObject();
+    if (boundary is! RenderRepaintBoundary || !mounted) {
+      throw StateError('The map is not on the screen.');
+    }
+    final image = await boundary.toImage(pixelRatio: ratio);
+    if (withChildren) return image;
+    // The credits of the data belong in every picture of the map.
+    final credits = {
+      for (final renderer in _renderers) ?renderer.attribution,
+      ?_terrain?.attribution,
+    }.join(' · ');
+    if (credits.isEmpty || !widget.showAttribution) return image;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder)
+      ..drawImage(image, Offset.zero, Paint())
+      ..scale(ratio);
+    final width = image.width / ratio, height = image.height / ratio;
+    final text = TextPainter(
+      text: TextSpan(
+        text: credits,
+        style: const TextStyle(fontSize: 10, color: Color(0xDD000000)),
+      ),
+      textDirection: TextDirection.ltr,
+      textAlign: TextAlign.right,
+    )..layout(maxWidth: math.max(width - 12, 1));
+    final box = Rect.fromLTWH(
+      width - text.width - 12,
+      height - text.height - 4,
+      text.width + 12,
+      text.height + 4,
+    );
+    canvas.drawRect(box, Paint()..color = const Color(0xB3FFFFFF));
+    text.paint(canvas, box.topLeft + const Offset(6, 2));
+    text.dispose();
+    final picture = recorder.endRecording();
+    final framed = await picture.toImage(image.width, image.height);
+    picture.dispose();
+    image.dispose();
+    return framed;
+  }
+
   // The picture of what is being dragged, under the finger.
   Widget? _dragPreview;
 
@@ -987,48 +1043,62 @@ class _GpuMapState extends State<GpuMap>
         return _GpuMapScope(
           controller: _controller,
           size: size,
-          child: ClipRect(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                ColoredBox(
-                  color: Color.lerp(
-                    _background,
-                    widget.spaceColor,
-                    _paintedGlobe,
-                  )!,
-                ),
-                MapGestures(
-                  controller: _controller,
-                  enabled: widget.interactive,
-                  interactions: widget.interactions,
-                  onTap: onTap == null && !layersTakeTaps ? null : _tapped,
-                  onLongPress: onLongPress == null
-                      ? null
-                      : (p) => onLongPress(_locate(p)),
-                  onHover: _hovered,
-                  cursor: _cursor,
-                  dragAt: _dragAt,
-                  child: scene == null
-                      ? _Unavailable('$_sceneError')
-                      : SceneView(
-                          scene,
-                          cameraBuilder: (_) => _sceneCamera,
-                          onTick: _onTick,
-                          autoTick: _active,
-                          // Hold the view back until the engine's shaders
-                          // are loaded.
-                          loadingBuilder: (_, _) => const SizedBox.expand(),
+          child: RepaintBoundary(
+            key: _wholeKey,
+            child: ClipRect(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  RepaintBoundary(
+                    key: _mapKey,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        ColoredBox(
+                          color: Color.lerp(
+                            _background,
+                            widget.spaceColor,
+                            _paintedGlobe,
+                          )!,
                         ),
-                ),
-                for (final renderer in _renderers) ?renderer.overlay,
-                ...widget.children,
-                ?_dragPreview,
-                if (widget.attributionBuilder case final build?)
-                  build(context, attributions.toList())
-                else if (widget.showAttribution && attributions.isNotEmpty)
-                  MapAttribution(attributions.join(' · ')),
-              ],
+                        MapGestures(
+                          controller: _controller,
+                          enabled: widget.interactive,
+                          interactions: widget.interactions,
+                          onTap: onTap == null && !layersTakeTaps
+                              ? null
+                              : _tapped,
+                          onLongPress: onLongPress == null
+                              ? null
+                              : (p) => onLongPress(_locate(p)),
+                          onHover: _hovered,
+                          cursor: _cursor,
+                          dragAt: _dragAt,
+                          child: scene == null
+                              ? _Unavailable('$_sceneError')
+                              : SceneView(
+                                  scene,
+                                  cameraBuilder: (_) => _sceneCamera,
+                                  onTick: _onTick,
+                                  autoTick: _active,
+                                  // Hold the view back until the engine's shaders
+                                  // are loaded.
+                                  loadingBuilder: (_, _) =>
+                                      const SizedBox.expand(),
+                                ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  for (final renderer in _renderers) ?renderer.overlay,
+                  ...widget.children,
+                  ?_dragPreview,
+                  if (widget.attributionBuilder case final build?)
+                    build(context, attributions.toList())
+                  else if (widget.showAttribution && attributions.isNotEmpty)
+                    MapAttribution(attributions.join(' · ')),
+                ],
+              ),
             ),
           ),
         );
@@ -1042,7 +1112,8 @@ class _GpuMapState extends State<GpuMap>
     _controller
       ..removeListener(_onCameraChanged)
       ..hitTester = null
-      ..featureQuerier = null;
+      ..featureQuerier = null
+      ..snapshotter = null;
     _renderers.forEach(_remove);
     _renderers.clear();
     _controller.terrain = null;

@@ -1,5 +1,7 @@
 ## Unreleased
 
+* `MapController.snapshot` takes a picture of the map, with its labels and
+  credit line, and with `withChildren` also the widgets over it.
 * Keyboard: while the map has the focus (after a click into it, or with
   Tab), the arrows pan, `+` and `-` zoom, and Shift with the arrows turns
   and tilts. `MapInteractions.keyboard` turns it off. Keys typed into text

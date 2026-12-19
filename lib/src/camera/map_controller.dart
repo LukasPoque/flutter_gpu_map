@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/animation.dart';
 import 'package:flutter/foundation.dart';
@@ -687,6 +688,37 @@ class MapController extends ChangeNotifier {
   /// Set by the map: asks its layers what lies under a point of the screen.
   @internal
   MapHit? Function(Offset point)? hitTester;
+
+  /// Set by the map: takes a picture of it.
+  @internal
+  Future<ui.Image> Function({required bool withChildren, double? pixelRatio})?
+  snapshotter;
+
+  /// The map as a picture, as large as it is on the screen times
+  /// [pixelRatio] (the screen's by default): everything the map draws,
+  /// its labels and its credit line. With [withChildren] also the widgets
+  /// over it (`GpuMap.children`: markers, popups, controls), exactly as
+  /// on the screen.
+  ///
+  /// It is the frame on the screen now; wait for a [MapRendered] after a
+  /// camera move for a picture with everything loaded:
+  ///
+  /// ```dart
+  /// controller.jumpTo(camera);
+  /// await controller.events.firstWhere((event) => event is MapRendered);
+  /// final image = await controller.snapshot();
+  /// final png = await image.toByteData(format: ui.ImageByteFormat.png);
+  /// ```
+  ///
+  /// Throws a [StateError] while the map is not on the screen. Dispose the
+  /// image when done with it.
+  Future<ui.Image> snapshot({bool withChildren = false, double? pixelRatio}) {
+    final take = snapshotter;
+    if (take == null) {
+      return Future.error(StateError('The map is not on the screen.'));
+    }
+    return take(withChildren: withChildren, pixelRatio: pixelRatio);
+  }
 
   /// Set by the map: asks its layers what they draw in an area of the
   /// screen.

@@ -68,7 +68,7 @@ State: version 0.1.1.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 605 tests, no GPU and no network needed |
+| Tests | `test/`, 607 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -317,6 +317,16 @@ less motion (`MediaQuery.disableAnimations`), `animateTo`, `flyTo` and
 north up and flat. Without `doubleTapZoom` a single tap is reported at
 once instead of after the wait for a second tap. `controller.isMoving`
 says whether a gesture, momentum or an animation is under way.
+
+**Snapshot.** `controller.snapshot({withChildren, pixelRatio})` gives a
+`ui.Image` of the map as it is on the screen now, at the screen's pixel
+ratio by default: the scene with its labels, and the credit line painted
+in the bottom right corner (data licenses ask for it on every picture);
+with `withChildren` the widgets of `GpuMap.children` too, exactly as on the
+screen. The map is drawn inside two `RepaintBoundary`s, one around the
+scene and one around everything, and `toImage` reads them. Wait for a
+`MapRendered` first for a picture with everything loaded. Throws a
+`StateError` while the map is not on the screen.
 
 **Events.** `controller.events` is a broadcast stream of what happens
 while the map loads (camera moves stay with `onCameraChanged` and
@@ -1767,6 +1777,7 @@ command line at every `&`.
 | `drag` | `1`: the red widget marker and, with `markers`, the violet GPU marker on the Brandenburg Gate can be dragged |
 | `popup` | `1`: a tap on the vector map opens a popup with what was tapped (`MapPopup`) |
 | `location` | `1`: a made-up walk around the Tiergarten as the location of the user, with a locate button |
+| `snapshot` | `1`: prints the size of a picture of the first view that is completely drawn |
 | `features` | `1`: prints how many features of each style layer are drawn, whenever a view is drawn (`renderedFeatures`) |
 | `ui` | `0`: the map without the buttons, for recordings |
 | `lat`, `lng`, `zoom`, `pitch`, `bearing` | The camera |

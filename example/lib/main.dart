@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
@@ -489,6 +490,19 @@ class _MapPageState extends State<MapPage> {
     _drag = query['drag'] == '1';
     if (query['location'] == '1') _startWalk();
     _popups = query['popup'] == '1';
+    // &snapshot=1: a picture of the first view that is completely drawn.
+    if (query['snapshot'] == '1') {
+      unawaited(() async {
+        await _controller.events.firstWhere((event) => event is MapRendered);
+        final image = await _controller.snapshot();
+        final png = await image.toByteData(format: ui.ImageByteFormat.png);
+        debugPrint(
+          'Snapshot: ${image.width} x ${image.height} pixels, '
+          '${png?.lengthInBytes ?? 0} bytes as PNG',
+        );
+        image.dispose();
+      }());
+    }
     if (_events || _listFeatures) {
       // What the map loads: layers that are ready, views that are drawn,
       // downloads that failed (without keys).
