@@ -95,7 +95,15 @@ class ProjectedFeature {
     return ProjectedFeature(
       feature.type,
       [for (final path in geometry) project(path)],
-      {...feature.properties, indexProperty: index},
+      {
+        // Style layers read texts, numbers and booleans. The rest (lists
+        // of a value per point, dates) is for the app, which gets the
+        // feature itself; in every tile it would only cost.
+        for (final entry in feature.properties.entries)
+          if (entry.value case String() || num() || bool())
+            entry.key: entry.value,
+        indexProperty: index,
+      },
       hole: [
         for (var i = 0; i < geometry.length; i++) feature.holes.contains(i),
       ],

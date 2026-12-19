@@ -11,6 +11,7 @@ import 'package:flutter_scene/scene.dart'
 import 'package:vector_math/vector_math.dart' show Vector3;
 
 import 'remote_stub.dart' if (dart.library.js_interop) 'remote_web.dart';
+import 'sample_files.dart';
 
 void main() => runApp(const ExampleApp());
 
@@ -304,6 +305,122 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         },
     ],
   });
+
+  /// The data of a small file of the app's own (`&file=gpx`): KML, KMZ,
+  /// GPX, TopoJSON, FlatGeobuf or a shapefile, with the style layers it is
+  /// drawn with.
+  MapData? _file;
+  List<StyleLayer> _fileStyles = const [];
+
+  /// Style layers for the data of a file: the colors of a KML file's own
+  /// styles where it has them, plain ones for the rest.
+  static List<StyleLayer> _stylesFor(MapData data) {
+    final fills = <String, double>{}, strokes = <String, double>{};
+    for (final feature in data.features) {
+      final properties = feature.properties;
+      if (properties['fill'] case final String fill) {
+        fills[fill] ??= (properties['fill-opacity'] as num?)?.toDouble() ?? 1;
+      }
+      if (properties['stroke'] case final String stroke) {
+        strokes[stroke] ??=
+            (properties['stroke-width'] as num?)?.toDouble() ?? 2;
+      }
+    }
+    Color color(String css, [double opacity = 1]) =>
+        (parseCssColor(css) ?? const Color(0xFF000000)).withValues(
+          alpha: opacity,
+        );
+    return [
+      const FillStyle(
+        id: 'areas',
+        filter: Filter.notHas('fill'),
+        color: ZoomColor(Color(0x552E7D32)),
+      ),
+      for (final MapEntry(key: fill, value: opacity) in fills.entries)
+        FillStyle(
+          id: 'fill $fill',
+          filter: Filter.eq('fill', fill),
+          color: ZoomColor(color(fill, opacity)),
+        ),
+      const LineStyle(
+        id: 'lines',
+        filter: Filter.notHas('stroke'),
+        color: ZoomColor(Color(0xFF1565C0)),
+        width: ZoomDouble(3),
+        cap: LineCap.round,
+        join: LineJoin.round,
+      ),
+      for (final MapEntry(key: stroke, value: width) in strokes.entries)
+        LineStyle(
+          id: 'stroke $stroke',
+          filter: Filter.eq('stroke', stroke),
+          color: ZoomColor(color(stroke)),
+          width: ZoomDouble(width),
+          cap: LineCap.round,
+          join: LineJoin.round,
+        ),
+      const CircleStyle(
+        id: 'points',
+        filter: Filter.geometry(GeometryType.point),
+        radius: ZoomDouble(6),
+        color: ZoomColor(Color(0xFFFFFFFF)),
+        strokeWidth: ZoomDouble(3),
+        strokeColor: ZoomColor(Color(0xFF1565C0)),
+      ),
+      const SymbolStyle(
+        id: 'names',
+        textProperties: ['name', 'NAME'],
+        size: ZoomDouble(13),
+        fontWeight: 700,
+        color: ZoomColor(Color(0xFF0D47A1)),
+        haloWidth: 2,
+      ),
+    ];
+  }
+
+  /// Reads the sample file of [format], and flies to it unless the start
+  /// parameters set the camera.
+  void _openFile(String format, {required bool fit}) {
+    try {
+      final data = readSampleFile(format);
+      _file = data;
+      _fileStyles = _stylesFor(data);
+      _cacheStatus = '$format: ${data.features.length} features';
+      // What a GPX track says about itself: length, time and climb.
+      for (final feature in data.features) {
+        if (feature.properties['kind'] != 'track') continue;
+        final times = feature.properties['times'] as List<List<DateTime?>>?;
+        final heights =
+            feature.properties['elevations'] as List<List<double?>>?;
+        var meters = 0.0, climb = 0.0;
+        for (final (i, line) in feature.paths.indexed) {
+          for (var k = 1; k < line.length; k++) {
+            meters += line[k - 1].distanceTo(line[k]);
+            final (h0, h1) = (heights?[i][k - 1], heights?[i][k]);
+            if (h0 != null && h1 != null && h1 > h0) climb += h1 - h0;
+          }
+        }
+        final stamps = [...?times?.expand((t) => t).nonNulls];
+        final minutes = stamps.length < 2
+            ? null
+            : stamps.last.difference(stamps.first).inMinutes;
+        _cacheStatus =
+            '${feature.properties['name']}: '
+            '${(meters / 1000).toStringAsFixed(1)} km'
+            '${minutes == null ? '' : ', $minutes min'}, '
+            '${climb.round()} m up';
+      }
+      debugPrint('File: $_cacheStatus');
+      final bounds = data.bounds;
+      if (fit && bounds != null) {
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => _controller.fitBounds(bounds, duration: Duration.zero),
+        );
+      }
+    } on Object catch (error) {
+      debugPrint('Could not read the $format sample: $error');
+    }
+  }
 
   /// Markers drawn on the GPU (`&markers=5000`): that many of them spread
   /// over Berlin, gathered into clusters unless `&cluster=0`. Each place
@@ -826,6 +943,10 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     final start = _cameraFor(_demo);
     final lat = number('lat'), lng = number('lng');
     _ui = query['ui'] != '0';
+    // &file=gpx: a small file of the app's own, read into MapData.
+    if (query['file'] case final format?) {
+      _openFile(format, fit: lat == null || lng == null);
+    }
     exposeCamera(
       (lat, lng, zoom, pitch, bearing) => _controller.jumpTo(
         MapCamera(
@@ -1574,6 +1695,8 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         ],
       ),
     ],
+    if (_file case final data? when !_photorealistic)
+      DataLayer(data: data, styles: _fileStyles, onTap: _onFeatureTap),
     if (_markers.isNotEmpty && !_photorealistic)
       MarkerLayer(
         markers: _markers,

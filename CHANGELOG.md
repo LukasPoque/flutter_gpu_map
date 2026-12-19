@@ -152,6 +152,21 @@
   `MarkerLayer.onClusterTap`). Only numbers count; a cluster where no point
   has one gets no total. A mean is that of all the points, also for a
   cluster made of clusters. `MapPin.properties` gives markers the values.
+* Files of your own data: `MapData` reads KML and KMZ (`MapData.kml`,
+  `MapData.kmz`), GPX (`MapData.gpx`), TopoJSON (`MapData.topoJson`),
+  FlatGeobuf (`MapData.flatGeobuf`) and shapefiles (`MapData.shapefile`), in
+  Dart, on every platform and without new dependencies.
+  `MapFeature.fromKml`, `fromKmz`, `fromGpx`, `fromTopoJson`,
+  `fromFlatGeobuf` and `fromShapefile` give the features. The style of a KML
+  placemark becomes properties (`stroke`, `stroke-width`, `fill`, `icon`,
+  ...); GPX routes and tracks keep a height and a time for each point
+  (`elevations`, `times`). FlatGeobuf files and shapefiles are read in
+  longitude and latitude (WGS 84) only; other coordinate systems are refused
+  with a `FormatException`.
+* Own data: properties that are not texts, numbers or booleans (lists,
+  dates) are no longer written into the tiles of a `MapData`. Style layers
+  could not use them, and a `DateTime` stopped the tile from being made.
+  `MapFeatureHit.feature` still has them.
 
 ## 0.1.1
 

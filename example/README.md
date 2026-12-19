@@ -67,6 +67,7 @@ More start parameters:
 | `labels=0` | Google's 3D Tiles without the names of the vector map on them. |
 | `shapes=1` | Data of the app's own: a route (`PolylineLayer`), an area with a hole (`PolygonLayer`) and named places from GeoJSON (`DataLayer`). |
 | `lines=1` | Lines of every kind over Berlin: a boulevard from green to red (`gradient`), a ride colored by its speed (`pointColors`), two routes side by side on one street (`offset`), a street of arrows (`pattern`), a tour whose travelled part disappears behind a dot (`trim`), and flights along great circles (`geodesic`; zoom out). |
+| `file=gpx` | A small file read into `MapData` and drawn with a `DataLayer`: `kml`, `kmz`, `gpx`, `topojson`, `fgb` (FlatGeobuf) or `shp` (a shapefile). The files are made up for the example and lie in the Tiergarten in Berlin. The KML file draws its lines and areas in its own colors; for the GPX file the bottom line shows the length, time and climb of the track. |
 | `markers=5000` | That many markers on the GPU over Berlin (`MarkerLayer`), in clusters; `cluster=0` shows every one. |
 | `image=1` | A floor plan the app paints, laid on four skewed corners around the place the map starts at (`ImageOverlayLayer`). With `terrain=1` it lies on the mountains. |
 | `markers=5000` | That many markers on the GPU over Berlin (`MarkerLayer`), in clusters; `cluster=0` shows every one. Every place has a number of seats; a tap on a cluster shows their sum and the most in one place (`ClusterTotal`). |

@@ -109,6 +109,8 @@ This code shows a full interactive map. The map data comes from
 - A line can change its color along its length or from point to point.
 - A line can move to one side, show a pattern, follow the shortest way on
   the globe, or hide the part that the user travelled.
+- The widget reads KML, KMZ, GPX, TopoJSON, FlatGeobuf, and shapefiles. It
+  does not need a native library for this.
 - A marker layer draws thousands of markers. It can collect adjacent
   markers into clusters.
 - An image overlay puts one picture on the map at four corners, for example
@@ -602,6 +604,27 @@ Use `ImageOverlayLayer.url(url, corners: corners)` to download the picture
 through the cache of the map. A region download then also saves the
 picture. A style document with an `image` source also gives an
 `ImageOverlayLayer`.
+### Files
+
+`MapData` reads KML, KMZ, GPX, TopoJSON, FlatGeobuf, and shapefiles. Each
+format has a constructor:
+
+```dart
+final run = MapData.gpx(gpxText);              // text or the bytes of the file
+final places = MapData.kml(kmlText);           // MapData.kmz(bytes) for KMZ
+final areas = MapData.topoJson(topoJsonText, object: 'districts');
+final sites = MapData.flatGeobuf(bytes);
+final parks = MapData.shapefile(shp: shpBytes, dbf: dbfBytes, prj: prjText, cpg: cpgText);
+```
+
+Draw the data with a `DataLayer`, as GeoJSON data. The features keep the
+properties of the file. A GPX track keeps the height and the time of each
+point in the properties `elevations` and `times`. A KML placemark keeps its
+style in properties, for example `stroke` and `fill`.
+
+FlatGeobuf files and shapefiles must use longitude and latitude (WGS 84).
+Convert other data first, for example with `ogr2ogr -t_srs EPSG:4326`. A
+file that the reader cannot use causes a `FormatException`.
 
 ### Markers
 

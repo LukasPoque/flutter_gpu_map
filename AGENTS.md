@@ -57,6 +57,7 @@ What it draws:
 | Own data | GeoJSON, lines and areas of the app, drawn like a vector map; lines with gradients, colors per point, trims and great circles; markers on the GPU with clusters |
 | Own data | GeoJSON, lines and areas of the app, drawn like a vector map; markers on the GPU with clusters |
 | Image overlays | One picture on four corners of the map: a scanned map, a floor plan, a drone photo, turned and skewed in perspective |
+| Own data | GeoJSON, lines and areas of the app, drawn like a vector map; markers on the GPU with clusters; KML, KMZ, GPX, TopoJSON, FlatGeobuf and shapefiles read in Dart |
 | Taps | What a tap hits on a vector map, on own data and on markers, with the feature's properties |
 | Camera limits | An area the camera stays in, gestures that can be turned off one by one, an event when the camera rests |
 | Custom layers | Your own flutter_scene nodes on the map |
@@ -128,6 +129,9 @@ lib/src/
                               decoders, Draco point clouds, selection,
                               renderer, footprints and cutouts, ECEF math, ion
   cache/                      MapCache, stores, region downloads
+  data/                       own data: MapData, MapFeature, clusters, tiles
+                              in memory; formats/: readers of KML, KMZ, GPX,
+                              TopoJSON, FlatGeobuf and shapefiles
 assets/materials/             the .fmat materials (GLSL inside)
 hook/build.dart               build hook that compiles the materials
 flutter_scene_generated/      compiled shader bundles; written by the hook,
@@ -155,6 +159,7 @@ Where things are, by task:
 | Style documents as map layers | `readDocument` in `lib/src/style/style_json.dart` |
 | Features of 3D models, hit testing | `lib/src/tiles3d/tile_features.dart`, `hitTest` in `tiles3d_renderer.dart` |
 | Own data: features, GeoJSON, tiles in memory | `lib/src/data/`, `lib/src/mvt/vector_tile_writer.dart`, `lib/src/layers/data_layer.dart` |
+| Files of own data: KML, KMZ, GPX, TopoJSON, FlatGeobuf, shapefiles | `lib/src/data/formats/`, entry points in `map_feature.dart` and `map_data.dart` |
 | Markers and clusters | `lib/src/layers/marker_layer.dart`, `lib/src/data/clustering.dart` |
 | A picture on four corners | `lib/src/layers/image_overlay_layer.dart`, `render/image_overlay_renderer.dart`, `geometry/image_quad.dart` |
 | What a tap hits on a vector layer | `lib/src/geometry/feature_query.dart`, `hitTest` in `vector_tile_renderer.dart` |
@@ -1360,6 +1365,59 @@ a line crosses the antimeridian the short way: its longitudes run on past
 ±180. Every shape of a `MapData` whose longitudes run past ±180 is drawn on
 both sides of the antimeridian, so a straight line across it is given as
 `[170, 190]` rather than `[170, -170]`, which goes the long way around.
+**Files.** `MapData` reads the files of GIS tools and GPS devices, in Dart
+on every platform (the web too) and without a native library:
+
+```dart
+MapData.kml(text)                             // or the bytes of a .kml file
+MapData.kmz(bytes)                            // a zip archive with KML
+MapData.gpx(text)                             // or the bytes of a .gpx file
+MapData.topoJson(text, object: 'districts')   // text or decoded; one object, or all
+MapData.flatGeobuf(bytes)
+MapData.shapefile(shp: shp, dbf: dbf, prj: prjText, cpg: cpgText)
+```
+
+`MapFeature.fromKml`, `fromKmz`, `fromGpx`, `fromTopoJson`,
+`fromFlatGeobuf` and `fromShapefile` give the features alone, for example
+to put several files into one `MapData`. A reader is in an app only when
+the app calls it. Input that is not the format throws a `FormatException`
+with what is wrong; broken features in a file that is otherwise sound are
+left out. A large file can be read in an isolate:
+`MapData(await compute(MapFeature.fromGpx, text))`.
+
+| Format | Features | Properties |
+| --- | --- | --- |
+| KML | Placemarks in documents and folders at any depth: points, lines, linear rings (as lines), polygons with holes, multi-geometries, `gx:Track` and `gx:MultiTrack`. A placemark of several kinds of geometry becomes a feature of each kind. Its `id` is the feature's id. | `name`, `description`; the `ExtendedData` (`Data` as text, `SchemaData` typed by its schema); the style, shared (`styleUrl`, style maps) or the placemark's own: `stroke`, `stroke-opacity`, `stroke-width`, `fill`, `fill-opacity`, `icon`, `icon-color`, `icon-scale`. Colors are `#rrggbb`, opacities 0 to 1. |
+| KMZ | The KML of the archive: `doc.kml`, else the first `.kml` file. | As KML. |
+| GPX 1.0, 1.1 | Waypoints as points, routes as lines, a track as one feature with a line per segment. | `kind` (`waypoint`, `route` or `track`), `name`, `cmt`, `desc`, `src`, `sym`, `type`, `link`, `number`; of a waypoint `ele` (meters) and `time` (`DateTime`). |
+| TopoJSON | Every geometry of every object, or of the object named `object`; quantized and delta-encoded arcs. The members of a `GeometryCollection` are features of their own. | The geometry's `properties` (members without any take the collection's); its `id` is the feature's id. |
+| FlatGeobuf | Every feature: points, lines, polygons, their multi kinds and collections. | The columns: whole numbers as `int`, other numbers as `double`, `Json` decoded, `DateTime` as `DateTime`, `Binary` as bytes. |
+| Shapefile | Every record: points, multipoints, polylines, polygons, and their Z and M kinds. Clockwise rings are outlines, the others holes of the outline they lie in. | The fields of the record's row in the `.dbf`: `C` as text, `N` and `F` as numbers, `L` as booleans, `D` as `DateTime`s. Texts in the code page of the `.cpg` (UTF-8, ISO-8859-1, Windows-1252), else ISO-8859-1. Empty values, and rows marked as deleted, are left out. |
+
+Lines whose points have heights or times (GPX routes and tracks, KML lines
+with altitudes, `gx:Track`) have the properties `elevations` (meters) and
+`times` (`DateTime`s): a list for each line, in the order of
+`feature.paths`, with a value or null for each point. Lists and dates stay
+with the feature for the app (`hit.feature`) and are not written into
+tiles, so style layers filter by texts, numbers and booleans only. The
+style of a KML file is used through filters, a style layer per color:
+
+```dart
+LineStyle(
+  id: 'red',
+  filter: Filter.eq('stroke', '#ff0000'),
+  color: ZoomColor(Color(0xFFFF0000)),
+)
+```
+
+FlatGeobuf files and shapefiles are read in longitude and latitude only:
+WGS 84, or a geographic system that agrees with it to a meter or two
+(ETRS89, NAD83 and the like), which is taken as WGS 84. A projected or
+geocentric system (a `.prj` with `PROJCS`, a FlatGeobuf file in
+`EPSG:3857`) is refused with a `FormatException` that names it and says
+how to convert the data (`ogr2ogr -t_srs EPSG:4326`). Without a declared
+system, a file whose bounds go beyond ±180° or ±90° is refused as
+projected.
 
 ### 4.17 Markers and clusters
 
@@ -2166,6 +2224,40 @@ base64, where of points closer together than a unit of the tile the first
 is kept. A shape that reaches past the east or west edge of the world is
 cut a second time, shifted by the width of the world, so that it shows on
 the other side of the antimeridian as well.
+Tiles carry the texts, numbers and booleans of the properties only
+(`ProjectedFeature.of`). Lists and dates, such as the heights and times of
+each point of a GPX track, are for the app: in tiles they would be written
+again into every tile the feature crosses, and a `DateTime` cannot be
+written at all.
+
+**Readers of files** (`data/formats/`) turn a file into `MapFeature`s and
+nothing more; from there on the data is like GeoJSON. They are written in
+Dart from the specifications and use no package:
+
+* `xml.dart`: a small XML reader for KML and GPX (elements, attributes,
+  namespaces, text, character and entity references, CDATA; it skips
+  comments, processing instructions and the document type, and does not
+  validate). `decodeXmlBytes` decodes a file by its byte order mark or the
+  encoding its declaration names. The readers match elements by their
+  local name, so KML 2.0 to 2.3 and GPX 1.0 and 1.1 read alike.
+* `zip.dart` and `inflate.dart`: the central directory of a zip archive,
+  and a DEFLATE decoder (RFC 1951) for KMZ. The platforms' own decoders
+  are `dart:io` on one side and an asynchronous stream of the browser on
+  the other; this one is synchronous and the same everywhere.
+* `flatgeobuf.dart`: reads the FlatBuffers tables of the header and the
+  features itself (`_Table`), steps over the spatial index, and reads
+  64-bit numbers in two halves, which also works on the web.
+* `shapefile.dart`: records of the `.shp`, rows of the `.dbf`; rings are
+  sorted into outlines and holes by their signed area and a
+  point-in-polygon test.
+* `crs.dart`: whether WKT (version 1 or 2) or an EPSG code describes
+  longitude and latitude.
+* `feature_parts.dart`: `FeatureParts` gathers the geometry of one feature
+  of a file by kind (a `MapFeature` has one kind) and makes the lists of
+  `elevations` and `times`.
+
+Each reader is reached only from its `MapFeature.from...` and `MapData...`
+entry points, so tree shaking leaves out the readers an app does not call.
 
 ### 5.15 Clusters and markers
 
@@ -2359,6 +2451,11 @@ slicing, the layers made from shapes), clusters and markers, the feature
 query, taps, gesture switches, camera bounds and the idle event, image
 overlays (the perspective map, its corners, the tiles a picture lies on,
 its precision in 32-bit floats). `tooling_test.dart`
+slicing, the layers made from shapes), clusters and markers, the feature
+query, taps, gesture switches, camera bounds and the idle event, and the
+readers of files (KML, KMZ, GPX, TopoJSON, FlatGeobuf, shapefiles; the zip
+archives, FlatGeobuf files and shapefiles are written by small writers in
+the tests, the DEFLATE data by `dart:io`). `tooling_test.dart`
 tests the scripts in `tool/`.
 
 Practice:
@@ -2395,6 +2492,7 @@ command line at every `&`.
 | `labels` | `0`: no names on Google's 3D Tiles |
 | `shapes` | `1`: a route, an area with a hole and named places of the app's own |
 | `lines` | `1`: lines of every kind over Berlin: a gradient, colors per point, two routes side by side (offsets), arrows (a pattern), a trim that moves, and flights along great circles (zoom out) |
+| `file` | `kml`, `kmz`, `gpx`, `topojson`, `fgb`, `shp`: a small file of that format, made up for the example, read into `MapData` (places, paths and areas in the Tiergarten in Berlin); the camera fits it unless `lat` and `lng` are given |
 | `markers` | A number: that many markers on the GPU over Berlin; `cluster=0` shows them all |
 | `image` | `1`: a plan painted by the app, on four skewed corners around the place the map starts at |
 | `markers` | A number: that many markers on the GPU over Berlin; `cluster=0` shows them all. Every place has seats; a tap on a cluster shows their sum and the most in one place (`ClusterTotal`), then zooms in |
@@ -2738,6 +2836,23 @@ shortest complete example, and the store tests in
   still finds the hidden part of a trimmed line. A great-circle line over a
   pole stops where the map ends (85°), and between two points on opposite
   sides of the Earth the line stays straight.
+* **Files:** read whole and at once, on the thread that calls the reader
+  (`compute` moves a large file off the UI thread). Coordinates are taken
+  as longitude and latitude; nothing is projected or converted between
+  datums, so projected FlatGeobuf files and shapefiles are refused. Z and
+  M values, and the altitude modes of KML, are not kept: everything lies
+  on the ground. KML: no overlays, models, network links or regions; of a
+  style only `LineStyle`, `PolyStyle` and `IconStyle` of the normal state,
+  from the same document; icons stay addresses (the pictures in a KMZ are
+  not read); entities that a document declares are not expanded;
+  `gx:SimpleArrayData` is not read. KMZ: only stored and DEFLATE entries,
+  no ZIP64 or encrypted archives. GPX: extensions (heart rate, colors) are
+  not read. FlatGeobuf: the spatial index is not used, so a part of a file
+  cannot be read over HTTP; curves, surfaces and triangles are left out.
+  Shapefile: no MultiPatch; memo and binary fields of the `.dbf` are not
+  read; code pages other than UTF-8, ISO-8859-1 and Windows-1252 are
+  refused, and the code page mark inside the `.dbf` is not used. Feature
+  ids come only from KML and TopoJSON.
 * **Markers:** upright pictures without rotation; they do not make room
   for the labels of other layers (each layer places its own labels). The
   clusters of a `MapData` are computed when its first tile is asked for.

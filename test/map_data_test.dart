@@ -548,6 +548,45 @@ void main() {
       expect(mesh.extrusion.isEmpty, isTrue);
     });
 
+    test(
+      'tiles carry texts, numbers and booleans, not lists or dates',
+      () async {
+        final times = [DateTime.utc(2026, 5, 1), null];
+        final track = MapFeature.line(
+          const [LatLng(52.5163, 13.3700), LatLng(52.5163, 13.3850)],
+          properties: {
+            'name': 'Track',
+            'length': 1.2,
+            'open': true,
+            'elevations': [
+              [34.0, 36.5],
+            ],
+            'times': [times],
+            'extra': {'a': 1},
+            'time': DateTime.utc(2026, 5, 1),
+          },
+        );
+        final data = MapData([track]);
+        final bytes = (await data.tile(tileOf(gate, 14)))!;
+        final feature = MvtTile.decode(bytes).layers['']!.features.single;
+        // Lines also carry how far along them each piece starts and ends.
+        expect(
+          feature.properties.keys,
+          unorderedEquals([
+            'name',
+            'length',
+            'open',
+            r'$index',
+            r'$start',
+            r'$end',
+          ]),
+        );
+        // The feature as it was given keeps everything.
+        expect(data.featureOf(feature.properties), same(track));
+        expect(track.properties['times'], [times]);
+      },
+    );
+
     test('a tile without features is no tile', () async {
       expect(await data.tile(const TileId(14, 0, 0)), isNull);
       expect(await MapData(const []).tile(const TileId(0, 0, 0)), isNull);

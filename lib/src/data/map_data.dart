@@ -64,6 +64,96 @@ class MapData {
     cluster: cluster,
   );
 
+  /// Creates data from [KML](https://www.ogc.org/standards/kml/), as text
+  /// or as the bytes of a `.kml` file; see [MapFeature.fromKml].
+  factory MapData.kml(
+    Object kml, {
+    int maxZoom = 16,
+    String? attribution,
+    MapClustering? cluster,
+  }) => MapData(
+    MapFeature.fromKml(kml),
+    maxZoom: maxZoom,
+    attribution: attribution,
+    cluster: cluster,
+  );
+
+  /// Creates data from a KMZ file, a zip archive with KML; see
+  /// [MapFeature.fromKmz].
+  factory MapData.kmz(
+    Uint8List kmz, {
+    int maxZoom = 16,
+    String? attribution,
+    MapClustering? cluster,
+  }) => MapData(
+    MapFeature.fromKmz(kmz),
+    maxZoom: maxZoom,
+    attribution: attribution,
+    cluster: cluster,
+  );
+
+  /// Creates data from [GPX](https://www.topografix.com/gpx.asp), as text
+  /// or as the bytes of a `.gpx` file; see [MapFeature.fromGpx].
+  factory MapData.gpx(
+    Object gpx, {
+    int maxZoom = 16,
+    String? attribution,
+    MapClustering? cluster,
+  }) => MapData(
+    MapFeature.fromGpx(gpx),
+    maxZoom: maxZoom,
+    attribution: attribution,
+    cluster: cluster,
+  );
+
+  /// Creates data from a TopoJSON topology, as text or already decoded:
+  /// its object named [object], or all of them; see
+  /// [MapFeature.fromTopoJson].
+  factory MapData.topoJson(
+    Object topoJson, {
+    String? object,
+    int maxZoom = 16,
+    String? attribution,
+    MapClustering? cluster,
+  }) => MapData(
+    MapFeature.fromTopoJson(topoJson, object: object),
+    maxZoom: maxZoom,
+    attribution: attribution,
+    cluster: cluster,
+  );
+
+  /// Creates data from a [FlatGeobuf](https://flatgeobuf.org) file; see
+  /// [MapFeature.fromFlatGeobuf].
+  factory MapData.flatGeobuf(
+    Uint8List bytes, {
+    int maxZoom = 16,
+    String? attribution,
+    MapClustering? cluster,
+  }) => MapData(
+    MapFeature.fromFlatGeobuf(bytes),
+    maxZoom: maxZoom,
+    attribution: attribution,
+    cluster: cluster,
+  );
+
+  /// Creates data from a shapefile: its `.shp` file, and optionally the
+  /// `.dbf`, `.prj` and `.cpg` files beside it; see
+  /// [MapFeature.fromShapefile].
+  factory MapData.shapefile({
+    required Uint8List shp,
+    Uint8List? dbf,
+    String? prj,
+    String? cpg,
+    int maxZoom = 16,
+    String? attribution,
+    MapClustering? cluster,
+  }) => MapData(
+    MapFeature.fromShapefile(shp: shp, dbf: dbf, prj: prj, cpg: cpg),
+    maxZoom: maxZoom,
+    attribution: attribution,
+    cluster: cluster,
+  );
+
   /// The features.
   final List<MapFeature> features;
 

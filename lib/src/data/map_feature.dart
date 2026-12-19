@@ -5,6 +5,11 @@ import 'package:flutter/foundation.dart';
 
 import '../geo/lat_lng.dart';
 import '../mvt/vector_tile.dart' show GeometryType;
+import 'formats/flatgeobuf.dart';
+import 'formats/gpx.dart';
+import 'formats/kml.dart';
+import 'formats/shapefile.dart';
+import 'formats/topojson.dart';
 
 /// One thing of your own to draw on the map: points, lines or polygons,
 /// with properties that style layers can filter by and labels can show.
@@ -138,6 +143,8 @@ class MapFeature {
   /// (`Filter.eq('kind', 'park')`), for labels
   /// (`SymbolStyle(textProperties: ['name'])`) and for you, when the
   /// feature is tapped. Texts, numbers and booleans can be filtered by.
+  /// Other values, such as lists and dates, stay with the feature for the
+  /// app (`MapFeatureHit.feature`); the tiles of the map leave them out.
   final Map<String, Object?> properties;
 
   /// A name or number of your own for the feature.
@@ -156,6 +163,127 @@ class MapFeature {
 
   /// The geometry as [paths], also for a feature of points.
   List<List<LatLng>> get geometry => _points == null ? paths : [_points];
+
+  /// Reads [KML](https://www.ogc.org/standards/kml/), the format of Google
+  /// Earth, as text or as the bytes of a `.kml` file.
+  ///
+  /// Every placemark becomes a feature, from documents and folders at any
+  /// depth; a placemark of points, lines and polygons together becomes one
+  /// feature of each kind. Its `id` is the feature's id. Its properties
+  /// are its `name`, its `description`, the values of its `ExtendedData`
+  /// (`Data` as text, `SchemaData` as typed by its schema) and its style:
+  ///
+  /// * `stroke`, `stroke-opacity`, `stroke-width`: the color (`#rrggbb`),
+  ///   opacity (0 to 1) and width in pixels of lines and outlines;
+  /// * `fill`, `fill-opacity`: the color and opacity of polygons;
+  /// * `icon`, `icon-color`, `icon-scale`: the address of the icon of a
+  ///   point, its color and its size.
+  ///
+  /// Lines whose points have heights, and tracks (`gx:Track`) with times,
+  /// have the properties `elevations` (meters) and `times` (`DateTime`s):
+  /// a list for each line, with a value or null for each point.
+  ///
+  /// Throws a [FormatException] when [kml] is not KML. Placemarks without
+  /// a geometry that can be read are left out, and so are overlays,
+  /// models and network links.
+  static List<MapFeature> fromKml(Object kml) => readKml(kml);
+
+  /// Reads a KMZ file: a zip archive with a KML document, `doc.kml` or
+  /// else the first `.kml` file in it; see [fromKml]. Pictures in the
+  /// archive are not read.
+  ///
+  /// Throws a [FormatException] when [kmz] is not a zip archive with KML.
+  static List<MapFeature> fromKmz(Uint8List kmz) => readKmz(kmz);
+
+  /// Reads [GPX](https://www.topografix.com/gpx.asp), the format of GPS
+  /// devices and sports apps, as text or as the bytes of a `.gpx` file
+  /// (GPX 1.0 and 1.1).
+  ///
+  /// Waypoints become points, routes lines, and a track one feature with a
+  /// line for each of its segments. Each has the property `kind`
+  /// (`waypoint`, `route` or `track`) and what the file says about it:
+  /// `name`, `cmt`, `desc`, `src`, `sym` and `type` as text, `link` (an
+  /// address), and the `number` of a route or a track. A waypoint has its
+  /// height `ele` in meters and its `time` as a `DateTime`.
+  ///
+  /// Routes and tracks have the properties `elevations` and `times` when
+  /// their points have heights or times: a list for each line, with a
+  /// height in meters or a `DateTime` (or null) for each point.
+  ///
+  /// ```dart
+  /// final track = MapFeature.fromGpx(text)
+  ///     .firstWhere((feature) => feature.properties['kind'] == 'track');
+  /// final heights = track.properties['elevations'] as List<List<double?>>?;
+  /// ```
+  ///
+  /// Throws a [FormatException] when [gpx] is not GPX. Points without a
+  /// position are left out, and lines of fewer than two points.
+  /// Extensions (heart rate and the like) are not read.
+  static List<MapFeature> fromGpx(Object gpx) => readGpx(gpx);
+
+  /// Reads [TopoJSON](https://github.com/topojson/topojson-specification),
+  /// as text or already decoded: the objects of a topology, whose lines and
+  /// rings are made of shared arcs. Quantized topologies (with a
+  /// `transform`) are read as well.
+  ///
+  /// [object] names the object of the topology to read (`'counties'`);
+  /// without it, every object is read. Every geometry becomes a feature
+  /// with its `properties` and its `id`; the members of a
+  /// `GeometryCollection` are features of their own, and those without
+  /// properties take the collection's.
+  ///
+  /// Throws a [FormatException] when [topoJson] is not a topology, or has
+  /// no object named [object]. Lines and rings with an arc that is missing
+  /// or broken are left out.
+  static List<MapFeature> fromTopoJson(Object topoJson, {String? object}) =>
+      readTopoJson(topoJson, object: object);
+
+  /// Reads a [FlatGeobuf](https://flatgeobuf.org) file, whole: its
+  /// features, with the values of its columns as properties. Whole
+  /// numbers are `int`s, other numbers `double`s, `Json` columns their
+  /// decoded value, `DateTime` columns `DateTime`s and `Binary` columns
+  /// bytes. The spatial index is not used.
+  ///
+  /// Only longitude and latitude are read: WGS 84 (EPSG:4326), or a
+  /// geographic system that agrees with it to a meter or two (ETRS89,
+  /// NAD83 and the like). Throws a [FormatException] when the file is in
+  /// another coordinate system (convert it first, for example with
+  /// `ogr2ogr -t_srs EPSG:4326`), or when [bytes] is not FlatGeobuf.
+  /// Features that are broken, or curves, surfaces and triangles, are
+  /// left out.
+  static List<MapFeature> fromFlatGeobuf(Uint8List bytes) =>
+      readFlatGeobuf(bytes);
+
+  /// Reads a shapefile: the shapes of its `.shp` file, [shp], with the
+  /// attributes of its `.dbf` file, [dbf], as properties. [cpg] is the
+  /// text of its `.cpg` file and names the code page of the attributes,
+  /// [prj] is the text of its `.prj` file and describes the coordinates.
+  /// Only [shp] is needed: without [dbf] the features have no properties.
+  ///
+  /// Points, multipoints, polylines and polygons are read, and their Z and
+  /// M kinds (whose Z and M values are not kept). The rings of a polygon
+  /// are told apart by their direction: clockwise rings are outlines, the
+  /// others holes in the outline they lie in. Every record becomes a
+  /// feature; its properties are the fields of its row in the table:
+  /// texts (`C`), numbers (`N`, `F`; whole numbers as `int`s), booleans
+  /// (`L`) and dates (`D`, as `DateTime`s). Empty values are left out, and
+  /// so are rows marked as deleted.
+  ///
+  /// [cpg] can be `UTF-8`, `ISO-8859-1` or `1252` (Windows-1252); without
+  /// it texts are read as ISO-8859-1.
+  ///
+  /// Only longitude and latitude are read. Throws a [FormatException] when
+  /// [prj] describes projected coordinates, or, without [prj], when the
+  /// coordinates of the file are not degrees: convert such data first, for
+  /// example with `ogr2ogr -t_srs EPSG:4326`. Also throws when [shp] or
+  /// [dbf] is not what it should be, and when [cpg] names another code
+  /// page. Records that are broken are left out.
+  static List<MapFeature> fromShapefile({
+    required Uint8List shp,
+    Uint8List? dbf,
+    String? prj,
+    String? cpg,
+  }) => readShapefile(shp: shp, dbf: dbf, prj: prj, cpg: cpg);
 
   /// Reads [GeoJSON](https://geojson.org): a `FeatureCollection`, a
   /// `Feature` or a bare geometry, as text or already decoded.
