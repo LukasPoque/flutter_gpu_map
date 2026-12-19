@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../camera/map_controller.dart';
+import '../layers/map_layer.dart' show MapLayerDrag;
 
 /// Which gestures move the camera of a map.
 ///
@@ -93,6 +94,7 @@ class MapGestures extends StatefulWidget {
     this.onLongPress,
     this.onHover,
     this.cursor = MouseCursor.defer,
+    this.dragAt,
     this.child,
   });
 
@@ -117,6 +119,11 @@ class MapGestures extends StatefulWidget {
 
   /// The mouse cursor over the map.
   final MouseCursor cursor;
+
+  /// Asked when a drag with one finger (or the primary mouse button)
+  /// starts, with the point where the finger came down: returns what to
+  /// drag there instead of the map, or null to pan.
+  final MapLayerDrag? Function(Offset point)? dragAt;
 
   /// The widget below.
   final Widget? child;
@@ -143,6 +150,12 @@ class _MapGesturesState extends State<MapGestures> {
   /// The presses of the mouse that have not been released, by pointer.
   final Set<int> _mouseDown = {};
 
+  /// Where the last pointer came down.
+  Offset? _downAt;
+
+  /// Something of a layer that is being dragged instead of the map.
+  MapLayerDrag? _itemDrag;
+
   /// How often the gesture recognizers were thrown away
   /// ([_dropLostPointers]).
   int _epoch = 0;
@@ -163,6 +176,7 @@ class _MapGesturesState extends State<MapGestures> {
   void _onPointerDown(PointerDownEvent event) {
     _trackpad = false;
     _buttons = event.buttons;
+    _downAt = event.localPosition;
     if (event.kind == PointerDeviceKind.mouse) {
       // One mouse is not down twice: the earlier press lost its release.
       if (_mouseDown.isNotEmpty) _dropLostPointers();
@@ -215,6 +229,20 @@ class _MapGesturesState extends State<MapGestures> {
   }
 
   void _onScaleStart(ScaleStartDetails details) {
+    final keyboard = HardwareKeyboard.instance;
+    final dragAt = widget.dragAt;
+    _itemDrag = null;
+    if (dragAt != null &&
+        details.pointerCount == 1 &&
+        (_buttons & kSecondaryMouseButton) == 0 &&
+        !keyboard.isControlPressed) {
+      _itemDrag = dragAt(_downAt ?? details.localFocalPoint);
+      if (_itemDrag != null) {
+        _lastFocal = details.localFocalPoint;
+        _itemDrag!.update(_lastFocal);
+        return;
+      }
+    }
     _controller
       ..gestureActive = true
       ..stop();
@@ -224,7 +252,6 @@ class _MapGesturesState extends State<MapGestures> {
     _rotating = false;
     _pointers = details.pointerCount;
     _mode = _TwoFingerMode.undecided;
-    final keyboard = HardwareKeyboard.instance;
     _orbit =
         !_trackpad &&
         details.pointerCount == 1 &&
@@ -233,6 +260,12 @@ class _MapGesturesState extends State<MapGestures> {
 
   void _onScaleUpdate(ScaleUpdateDetails details) {
     final focal = details.localFocalPoint;
+    final itemDrag = _itemDrag;
+    if (itemDrag != null) {
+      _lastFocal = focal;
+      itemDrag.update(focal);
+      return;
+    }
     final delta = focal - _lastFocal;
     if (_orbit) {
       if (_on.rotate) _controller.rotateBy(delta.dx * 0.5);
@@ -288,6 +321,12 @@ class _MapGesturesState extends State<MapGestures> {
   }
 
   void _onScaleEnd(ScaleEndDetails details) {
+    final itemDrag = _itemDrag;
+    if (itemDrag != null) {
+      _itemDrag = null;
+      itemDrag.end(_lastFocal);
+      return;
+    }
     _controller.gestureActive = false;
     if (_on.drag && !_orbit && _pointers == 1 && !_trackpad) {
       _controller.fling(details.velocity.pixelsPerSecond);

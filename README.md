@@ -344,6 +344,31 @@ const GpuMap(
 )
 ```
 
+To let the user move a marker, set `draggable`. Store the new position in
+`onDragEnd`:
+
+```dart
+MapMarker(
+  position: pin,
+  draggable: true,
+  onDragEnd: (position) => setState(() => pin = position),
+  child: const Icon(Icons.location_on),
+)
+```
+
+`MapPin` has `draggable` too. `MarkerLayer.onMarkerDragEnd` gives the new
+position. The map does not move during a drag.
+
+Use `MapPopup` to show a widget above a place, for example the details of a
+tap. The popup stays inside the map.
+
+```dart
+MapPopup(
+  position: hit.position,
+  child: Card(child: Text('${hit.properties['name']}')),
+)
+```
+
 ### Taps
 
 ```dart

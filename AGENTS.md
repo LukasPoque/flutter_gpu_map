@@ -68,7 +68,7 @@ State: version 0.1.1.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 563 tests, no GPU and no network needed |
+| Tests | `test/`, 573 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -1138,6 +1138,24 @@ and `data.clusterFeaturesOf(id)` tell more about one. A `SymbolStyle`
 shows all its labels with `allowOverlap`, and stands an icon on its lower
 edge with `iconAnchor: SymbolAnchor.bottom`.
 
+**Dragging.** `MapMarker(draggable: true)` follows the finger (its whole
+box takes the drag) and reports `onDragStart`, `onDrag` and `onDragEnd`;
+when the finger lifts it goes back to its `position` unless the app sets
+the new one. A `MapPin(draggable: true)` of a `MarkerLayer` with
+`onMarkerDragStart` / `onMarkerDrag` / `onMarkerDragEnd`: the finger holds
+the pin where it took it, a picture of the pin follows the finger, and the
+pin itself stays until the app gives the layer the pin at its new place.
+The map does not pan during either drag. How: `MapGestures` asks the map
+(`dragAt`) when a one-finger drag starts; the map hit-tests the layers
+with `handlesDrags`, and the layer that was hit returns a `MapLayerDrag`
+(`dragFor`) whose `update` and `end` get the finger's point and whose
+`preview` is drawn over the map meanwhile. Custom layers can do the same.
+
+**Popups.** `MapPopup(position:, child:)` stands above a place
+(`alignment` bottom center, moved by `offset`) and keeps `margin` from the
+edges of the map, leaving its place if it has to; it is not shown while the
+place is out of view. Its look, pointer tail included, is the app's.
+
 ### 4.18 What a tap hits on the map
 
 Vector layers report what was tapped, like 3D Tiles layers do (4.15):
@@ -1685,6 +1703,8 @@ command line at every `&`.
 | `events` | `1`: prints when the camera comes to rest, and every map event (`controller.events`) |
 | `probe` | `1`: prints what lies under the middle of the screen (hit test); `probe=x,y` asks about that point |
 | `hover` | `1`: shows what the mouse is over in the line at the bottom (`onHover`) |
+| `drag` | `1`: the red widget marker and, with `markers`, the violet GPU marker on the Brandenburg Gate can be dragged |
+| `popup` | `1`: a tap on the vector map opens a popup with what was tapped (`MapPopup`) |
 | `features` | `1`: prints how many features of each style layer are drawn, whenever a view is drawn (`renderedFeatures`) |
 | `ui` | `0`: the map without the buttons, for recordings |
 | `lat`, `lng`, `zoom`, `pitch`, `bearing` | The camera |

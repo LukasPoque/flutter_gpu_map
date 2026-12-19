@@ -1,5 +1,14 @@
 ## Unreleased
 
+* Dragging markers: `MapMarker(draggable: true)` follows the finger and
+  reports `onDragStart`, `onDrag` and `onDragEnd`; a `MapPin` with
+  `draggable: true` is dragged with a picture of it under the finger and
+  reports to `MarkerLayer.onMarkerDragStart`, `onMarkerDrag` and
+  `onMarkerDragEnd`. The map does not pan while a marker is dragged.
+  Custom layers take part through `MapLayer.handlesDrags` and `dragFor`
+  (`MapLayerDrag`).
+* `MapPopup`: any widget standing above a place of the map and pointing at
+  it, kept inside the map; hidden while the place is out of view.
 * Hover: `onHover` on `VectorTileLayer`, `DataLayer`, `PolylineLayer`,
   `PolygonLayer`, `MarkerLayer` and `Tiles3DLayer` tells what the mouse is
   over (on the web and on desktops), and null when it leaves; each layer

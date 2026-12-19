@@ -191,7 +191,7 @@ class _MapPageState extends State<MapPage> {
   List<MapPin> _markers = const [];
   bool _cluster = true;
 
-  static List<MapPin> _randomMarkers(int count) {
+  static List<MapPin> _randomMarkers(int count, {bool draggable = false}) {
     final random = math.Random(1);
     // Around a few centers, as places of a city are.
     const centers = [
@@ -222,11 +222,12 @@ class _MapPageState extends State<MapPage> {
         ),
       // One that is easy to find: on the Brandenburg Gate.
       if (count > 0)
-        const MapPin(
+        MapPin(
           position: _brandenburgGate,
-          icon: MarkerIcon.pin(color: Color(0xFF6A1B9A), size: 44),
+          icon: const MarkerIcon.pin(color: Color(0xFF6A1B9A), size: 44),
           label: 'Gate',
           data: 'gate',
+          draggable: draggable,
         ),
     ];
   }
@@ -241,6 +242,14 @@ class _MapPageState extends State<MapPage> {
   /// map draws in view whenever a view is completely drawn.
   bool _hoverInfo = false;
   bool _listFeatures = false;
+
+  /// `&drag=1`: the red marker and the violet GPU marker on the Brandenburg
+  /// Gate can be dragged; `&popup=1`: a tap on the vector map opens a popup
+  /// with what was tapped.
+  bool _drag = false;
+  bool _popups = false;
+  LatLng _redPin = _brandenburgGate;
+  MapFeatureHit? _popup;
   StreamSubscription<MapEvent>? _eventSubscription;
 
   /// `&padding=0,0,0,300` (left, top, right, bottom): a panel covers that
@@ -440,6 +449,8 @@ class _MapPageState extends State<MapPage> {
     _events = query['events'] == '1';
     _hoverInfo = query['hover'] == '1';
     _listFeatures = query['features'] == '1';
+    _drag = query['drag'] == '1';
+    _popups = query['popup'] == '1';
     if (_events || _listFeatures) {
       // What the map loads: layers that are ready, views that are drawn,
       // downloads that failed (without keys).
@@ -448,7 +459,10 @@ class _MapPageState extends State<MapPage> {
         if (_listFeatures && event is MapRendered) _printFeatures();
       });
     }
-    _markers = _randomMarkers(int.tryParse(query['markers'] ?? '') ?? 0);
+    _markers = _randomMarkers(
+      int.tryParse(query['markers'] ?? '') ?? 0,
+      draggable: _drag,
+    );
     _cluster = query['cluster'] != '0';
     if (query['document'] case final document?) _loadDocument(document);
     // &probe=1 asks, once the map has loaded, what lies under the middle of
@@ -703,7 +717,10 @@ class _MapPageState extends State<MapPage> {
   /// what it is.
   void _onFeatureTap(MapFeatureHit hit) {
     debugPrint('Hit: $hit');
-    setState(() => _cacheStatus = _describe(hit));
+    setState(() {
+      _cacheStatus = _describe(hit);
+      if (_popups) _popup = hit;
+    });
   }
 
   /// The mouse over something of the vector map (`&hover=1`).
@@ -938,6 +955,23 @@ class _MapPageState extends State<MapPage> {
           debugPrint('Marker: ${marker.data}');
           setState(() => _cacheStatus = 'Marker ${marker.data}');
         },
+        onMarkerDragEnd: (marker, position) {
+          debugPrint('Dropped: ${marker.data} at $position');
+          setState(() {
+            _markers = [
+              for (final m in _markers)
+                identical(m, marker)
+                    ? MapPin(
+                        position: position,
+                        icon: m.icon,
+                        label: m.label,
+                        data: m.data,
+                        draggable: true,
+                      )
+                    : m,
+            ];
+          });
+        },
       ),
     if (_hillshade && !_photorealistic) const HillshadeLayer(),
     if (_contours && !_photorealistic) ContourLayer(labelFontFamily: _font),
@@ -1002,15 +1036,28 @@ class _MapPageState extends State<MapPage> {
             ? [?_coveredArea]
             : [
                 ?_coveredArea,
-                const MapMarker(
-                  position: _brandenburgGate,
+                MapMarker(
+                  position: _redPin,
                   alignment: Alignment.bottomCenter,
-                  child: Icon(
+                  draggable: _drag,
+                  onDragEnd: (position) {
+                    debugPrint('Dropped the red marker at $position');
+                    setState(() => _redPin = position);
+                  },
+                  child: const Icon(
                     Icons.location_on,
                     color: Color(0xFFD32F2F),
                     size: 40,
                   ),
                 ),
+                if (_popup case final hit?)
+                  MapPopup(
+                    position: hit.position,
+                    child: _PopupCard(
+                      text: _describe(hit),
+                      onClose: () => setState(() => _popup = null),
+                    ),
+                  ),
                 SafeArea(
                   child: Align(
                     alignment: Alignment.topCenter,
@@ -1147,6 +1194,63 @@ class _MapPageState extends State<MapPage> {
       ),
     );
   }
+}
+
+/// The look of a popup of the example (`&popup=1`): a card with a pointer
+/// at its lower edge.
+class _PopupCard extends StatelessWidget {
+  const _PopupCard({required this.text, required this.onClose});
+
+  final String text;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          constraints: const BoxConstraints(maxWidth: 260),
+          padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+          decoration: BoxDecoration(
+            color: const Color(0xFFFFFFFF),
+            borderRadius: BorderRadius.circular(8),
+            boxShadow: const [
+              BoxShadow(color: Color(0x33000000), blurRadius: 8),
+            ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(child: Text(text)),
+              IconButton(
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: onClose,
+              ),
+            ],
+          ),
+        ),
+        CustomPaint(size: const Size(16, 8), painter: _PointerPainter()),
+      ],
+    );
+  }
+}
+
+class _PointerPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawPath(
+      Path()
+        ..moveTo(0, 0)
+        ..lineTo(size.width, 0)
+        ..lineTo(size.width / 2, size.height)
+        ..close(),
+      Paint()..color = const Color(0xFFFFFFFF),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_PointerPainter oldDelegate) => false;
 }
 
 /// The part of the map that `&padding=` covers, shown as a panel.

@@ -875,6 +875,32 @@ class _GpuMapState extends State<GpuMap>
     setState(() => _cursor = cursor);
   }
 
+  // The picture of what is being dragged, under the finger.
+  Widget? _dragPreview;
+
+  /// A drag that starts at [point]: what of a layer to drag there, if
+  /// anything.
+  MapLayerDrag? _dragAt(Offset point) {
+    if (!widget.layers.any((layer) => layer.handlesDrags)) return null;
+    final hit = _hitTest(point);
+    if (hit == null || !hit.layer.handlesDrags) return null;
+    final drag = hit.layer.dragFor(hit, _controller, point);
+    if (drag == null) return null;
+    final preview = drag.preview;
+    return MapLayerDrag(
+      update: (point) {
+        drag.update(point);
+        if (preview != null && mounted) {
+          setState(() => _dragPreview = preview(point));
+        }
+      },
+      end: (point) {
+        drag.end(point);
+        if (mounted) setState(() => _dragPreview = null);
+      },
+    );
+  }
+
   /// A tap at [point]: tells the layer whose model was hit, then the map.
   void _tapped(Offset point) {
     final hit = _hitTest(point);
@@ -937,6 +963,7 @@ class _GpuMapState extends State<GpuMap>
                       : (p) => onLongPress(_locate(p)),
                   onHover: _hovered,
                   cursor: _cursor,
+                  dragAt: _dragAt,
                   child: scene == null
                       ? _Unavailable('$_sceneError')
                       : SceneView(
@@ -950,6 +977,7 @@ class _GpuMapState extends State<GpuMap>
                         ),
                 ),
                 ...widget.children,
+                ?_dragPreview,
                 if (widget.showAttribution && attributions.isNotEmpty)
                   MapAttribution(attributions.join(' · ')),
               ],

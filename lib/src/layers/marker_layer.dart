@@ -1,6 +1,7 @@
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/widgets.dart';
 
 import '../data/clustering.dart';
 import '../data/map_data.dart';
@@ -13,6 +14,7 @@ import '../style/style_layer.dart';
 import '../style/zoom_value.dart';
 import '../camera/map_controller.dart';
 import 'map_hit.dart';
+import 'map_layer.dart';
 import 'vector_tile_layer.dart';
 
 /// How a marker of a [MarkerLayer] looks.
@@ -148,6 +150,7 @@ class MapPin {
     this.icon = const MarkerIcon.pin(),
     this.label,
     this.data,
+    this.draggable = false,
   });
 
   /// Where the marker is.
@@ -163,16 +166,21 @@ class MapPin {
   /// back when it is tapped.
   final Object? data;
 
+  /// Whether the user can drag the marker to another place. See
+  /// `MarkerLayer.onMarkerDragEnd`.
+  final bool draggable;
+
   @override
   bool operator ==(Object other) =>
       other is MapPin &&
       other.position == position &&
       other.icon == icon &&
       other.label == label &&
-      other.data == data;
+      other.data == data &&
+      other.draggable == draggable;
 
   @override
-  int get hashCode => Object.hash(position, icon, label);
+  int get hashCode => Object.hash(position, icon, label, draggable);
 }
 
 /// Draws markers on the map, as many as you have: they are drawn on the
@@ -205,6 +213,9 @@ class MarkerLayer extends VectorTileLayer {
     this.fontFamily,
     this.onMarkerTap,
     this.onClusterTap,
+    this.onMarkerDragStart,
+    this.onMarkerDrag,
+    this.onMarkerDragEnd,
     super.maxCachedTiles,
     super.onTap,
     super.onHover,
@@ -244,6 +255,26 @@ class MarkerLayer extends VectorTileLayer {
   /// until it falls apart.
   final void Function(MapFeatureHit cluster)? onClusterTap;
 
+  /// Called when the user starts to drag a marker that is
+  /// [MapPin.draggable]. The map does not pan while a marker is dragged.
+  final void Function(MapPin marker)? onMarkerDragStart;
+
+  /// Called as a dragged marker moves, with the place under its anchor.
+  final void Function(MapPin marker, LatLng position)? onMarkerDrag;
+
+  /// Called when the user drops a dragged marker, with its new place.
+  ///
+  /// While the finger moves, a picture of the marker follows it and the
+  /// marker itself stays where it was: give the layer the marker at its
+  /// new place to move it.
+  ///
+  /// ```dart
+  /// onMarkerDragEnd: (marker, position) => setState(() {
+  ///   pins[pins.indexOf(marker)] = MapPin(position: position, draggable: true);
+  /// }),
+  /// ```
+  final void Function(MapPin marker, LatLng position)? onMarkerDragEnd;
+
   @override
   bool get handlesTaps =>
       onTap != null ||
@@ -271,6 +302,37 @@ class MarkerLayer extends VectorTileLayer {
     final feature = hit.feature;
     final marker = feature == null ? null : markerOf(feature);
     if (marker != null) onMarkerTap?.call(marker);
+  }
+
+  @override
+  bool get handlesDrags =>
+      onMarkerDragStart != null ||
+      onMarkerDrag != null ||
+      onMarkerDragEnd != null;
+
+  @override
+  MapLayerDrag? dragFor(MapHit hit, MapController controller, ui.Offset point) {
+    if (hit is! MapFeatureHit || hit.clusterId != null) return null;
+    final feature = hit.feature;
+    final marker = feature == null ? null : markerOf(feature);
+    if (marker == null || !marker.draggable) return null;
+    final anchor = controller.latLngToScreen(marker.position);
+    if (anchor == null) return null;
+    // The finger holds the marker where it took it.
+    final grip = anchor - point;
+    LatLng? at(ui.Offset finger) => controller.screenToLatLng(finger + grip);
+    onMarkerDragStart?.call(marker);
+    return MapLayerDrag(
+      update: (finger) {
+        final position = at(finger);
+        if (position != null) onMarkerDrag?.call(marker, position);
+      },
+      end: (finger) {
+        final position = at(finger);
+        if (position != null) onMarkerDragEnd?.call(marker, position);
+      },
+      preview: (finger) => _DraggedPin(marker.icon, finger + grip),
+    );
   }
 
   @override
@@ -418,4 +480,40 @@ class _MarkerCache {
     );
     return (data, style);
   }
+}
+
+/// The picture of a marker that follows the finger while it is dragged,
+/// with its anchor at [anchor].
+class _DraggedPin extends StatelessWidget {
+  const _DraggedPin(this.icon, this.anchor);
+
+  final MarkerIcon icon;
+  final ui.Offset anchor;
+
+  @override
+  Widget build(BuildContext context) {
+    final painter = icon._painter;
+    final size = painter.size;
+    final bottom = icon.anchor == SymbolAnchor.bottom;
+    return Positioned(
+      left: anchor.dx - size.width / 2,
+      top: anchor.dy - (bottom ? size.height : size.height / 2),
+      child: IgnorePointer(
+        child: CustomPaint(size: size, painter: _IconPainter(painter)),
+      ),
+    );
+  }
+}
+
+class _IconPainter extends CustomPainter {
+  _IconPainter(this.icon);
+
+  final SpritePainter icon;
+
+  @override
+  void paint(ui.Canvas canvas, ui.Size size) => icon.paint(canvas, size);
+
+  @override
+  bool shouldRepaint(_IconPainter oldDelegate) =>
+      !identical(oldDelegate.icon, icon);
 }

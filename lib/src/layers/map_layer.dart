@@ -2,6 +2,7 @@ import 'dart:ui' show Color, Offset, Rect;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show MouseCursor;
+import 'package:flutter/widgets.dart' show Widget;
 import 'package:flutter_scene/scene.dart';
 import 'package:http/http.dart' as http;
 
@@ -43,10 +44,37 @@ abstract class MapLayer {
   /// [MouseCursor.defer] leaves the cursor as it is.
   MouseCursor get hoverCursor => MouseCursor.defer;
 
+  /// Whether something this layer draws can be dragged: the map then asks
+  /// [dragFor] when a drag starts on this layer.
+  bool get handlesDrags => false;
+
+  /// Called by the map when a drag starts on [hit] of this layer, at
+  /// [point] of the screen. Returns what follows the finger, or null to
+  /// let the map pan as usual.
+  MapLayerDrag? dragFor(MapHit hit, MapController controller, Offset point) =>
+      null;
+
   /// Creates the object that draws this layer. Called once when the layer
   /// first appears in a map; later rebuilds update that renderer through
   /// [MapLayerRenderer.didUpdateLayer].
   MapLayerRenderer createRenderer();
+}
+
+/// A drag of something a layer draws, as [MapLayer.dragFor] starts it.
+/// While it lasts the map does not pan.
+class MapLayerDrag {
+  /// Creates a drag.
+  const MapLayerDrag({required this.update, required this.end, this.preview});
+
+  /// Called as the finger moves, with its point on the map's widget.
+  final void Function(Offset point) update;
+
+  /// Called when the finger lifts, with its last point.
+  final void Function(Offset point) end;
+
+  /// What to show under the finger while the drag lasts: a widget for the
+  /// map's stack (a `Positioned`), given the finger's point.
+  final Widget Function(Offset point)? preview;
 }
 
 /// What a [MapLayerRenderer] can ask of the map it is part of.
