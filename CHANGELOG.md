@@ -1,5 +1,13 @@
 ## Unreleased
 
+* Feature state: `MapController.setFeatureState(layer, id, {'hover':
+  true})` gives a feature of a vector layer values that the style can
+  depend on with `Filter.state('hover')`, for a highlight under the mouse
+  or a selection. `featureState` reads them, `removeFeatureState` takes
+  them away, and `MapFeatureHit.stateId` is the id of a hit feature. Only
+  the tiles that hold the feature are built again, without a download.
+  Style documents read `feature-state` in filters and in `case`
+  expressions.
 * `MapController.snapshot` takes a picture of the map, with its labels and
   credit line, and with `withChildren` also the widgets over it.
 * Keyboard: while the map has the focus (after a click into it, or with
@@ -183,8 +191,6 @@
   on each of those levels. For data of your own as well.
 * A vector layer whose style layers all hide at the zoom of the view no
   longer downloads tiles there.
-* The error message of a failed tile request no longer shows the query of
-  the address, where API keys are.
 
 ## 0.1.1
 

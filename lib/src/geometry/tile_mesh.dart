@@ -172,6 +172,7 @@ class TileMeshData {
     required this.labels,
     required this.tileSize,
     this.levels,
+    this.stateIds,
   });
 
   /// The flat layers.
@@ -189,4 +190,10 @@ class TileMeshData {
   /// Every level a feature of the tile is on, when the build was asked for
   /// them (`TileBuildJob.levelKey`); null otherwise.
   final Set<String>? levels;
+
+  /// The ids of the features (their id, or else their place `$index` in
+  /// data of the app) whose feature state the style reads (`Filter.state`):
+  /// the tile is built again when one of their states changes. Null when
+  /// the style reads no state.
+  final Set<int>? stateIds;
 }

@@ -10,6 +10,9 @@ import '../geo/lat_lng.dart';
 import '../geo/web_mercator.dart';
 import '../layers/map_event.dart';
 import '../layers/map_hit.dart';
+import '../layers/map_layer.dart';
+import '../layers/vector_tile_layer.dart';
+import '../tiles/tile_source.dart';
 import 'map_camera.dart';
 import 'map_globe.dart';
 import 'map_viewport.dart';
@@ -112,6 +115,114 @@ class MapController extends ChangeNotifier {
     _padding = value;
     notifyListeners();
   }
+
+  // Feature states by tile source.
+  final Map<TileSource, _FeatureStates> _states = {};
+
+  /// Called when a feature state changes, so that the map draws again.
+  @internal
+  final ChangeNotifier featureStatesChanged = ChangeNotifier();
+
+  TileSource _sourceOf(MapLayer layer) => switch (layer) {
+    final VectorTileLayer vector => vector.effectiveStyle.source,
+    _ => throw ArgumentError.value(
+      layer,
+      'layer',
+      'has no features with states: only vector layers have them',
+    ),
+  };
+
+  /// Sets values of the feature state of feature [id] of [layer]: flags or
+  /// values the style can depend on through `Filter.state`, such as
+  /// `{'hover': true}` or `{'selected': true}`. They are added to what the
+  /// feature has; a value of null removes its key.
+  ///
+  /// A feature is named by its [id] in the tiles: `MapFeatureHit.stateId`
+  /// of a tap or a hover. A state belongs to the tile source of the layer,
+  /// so every layer of that source sees it; with [sourceLayer] it applies
+  /// only to features of that layer of the tiles.
+  ///
+  /// Only the tiles that hold the feature are built again, from the data
+  /// in memory: nothing is downloaded.
+  ///
+  /// ```dart
+  /// VectorTileLayer(
+  ///   style: style, // with a FillStyle(filter: Filter.state('hover'), ...)
+  ///   onHover: (hit) {
+  ///     if (hovered != null) controller.setFeatureState(layer, hovered!, {'hover': null});
+  ///     hovered = hit?.stateId;
+  ///     if (hovered != null) controller.setFeatureState(layer, hovered!, {'hover': true});
+  ///   },
+  /// )
+  /// ```
+  void setFeatureState(
+    MapLayer layer,
+    int id,
+    Map<String, Object?> state, {
+    String? sourceLayer,
+  }) {
+    final states = _states.putIfAbsent(_sourceOf(layer), _FeatureStates.new);
+    final key = (sourceLayer, id);
+    final merged = {...?states.byFeature[key], ...state}
+      ..removeWhere((_, value) => value == null);
+    if (merged.isEmpty) {
+      states.byFeature.remove(key);
+    } else {
+      states.byFeature[key] = merged;
+    }
+    states.changed(id);
+    featureStatesChanged.notifyListeners();
+  }
+
+  /// Removes the feature state [key] of feature [id] of [layer], all its
+  /// state without [key], or the states of all features of the layer's
+  /// source without [id].
+  void removeFeatureState(
+    MapLayer layer, {
+    int? id,
+    String? key,
+    String? sourceLayer,
+  }) {
+    final states = _states[_sourceOf(layer)];
+    if (states == null) return;
+    if (id == null) {
+      final ids = {for (final (_, id) in states.byFeature.keys) id};
+      states.byFeature.clear();
+      ids.forEach(states.changed);
+    } else if (key == null) {
+      states.byFeature.remove((sourceLayer, id));
+      states.changed(id);
+    } else {
+      setFeatureState(layer, id, {key: null}, sourceLayer: sourceLayer);
+      return;
+    }
+    featureStatesChanged.notifyListeners();
+  }
+
+  /// The feature state of feature [id] of [layer] (of [sourceLayer] only,
+  /// when given): empty when it has none.
+  Map<String, Object?> featureState(
+    MapLayer layer,
+    int id, {
+    String? sourceLayer,
+  }) => Map.unmodifiable(
+    _states[_sourceOf(layer)]?.byFeature[(sourceLayer, id)] ?? const {},
+  );
+
+  /// How often the feature states of [source] changed.
+  @internal
+  int featureStateVersion(TileSource source) => _states[source]?.version ?? 0;
+
+  /// The features of [source] whose states changed after [version]; null
+  /// when that is too long ago to tell, which means all.
+  @internal
+  Set<int>? featureStatesChangedSince(TileSource source, int version) =>
+      _states[source]?.changedSince(version) ?? const {};
+
+  /// The feature states of [source], for building its tiles.
+  @internal
+  Map<(String?, int), Map<String, Object?>> statesOf(TileSource source) =>
+      Map.of(_states[source]?.byFeature ?? const {});
 
   MapFollowMode _followMode = MapFollowMode.none;
 
@@ -817,6 +928,7 @@ class MapController extends ChangeNotifier {
       animation.completer.complete();
     }
     _events.close();
+    featureStatesChanged.dispose();
     super.dispose();
   }
 }
@@ -829,4 +941,26 @@ class _CameraAnimation {
   final EdgeInsets Function(double t)? padding;
   final Completer<void> completer = Completer<void>();
   double elapsed = 0;
+}
+
+/// The feature states of one tile source, and a log of what changed.
+class _FeatureStates {
+  final byFeature = <(String?, int), Map<String, Object?>>{};
+  int version = 0;
+  final _log = <(int, int)>[];
+
+  void changed(int id) {
+    version++;
+    _log.add((version, id));
+    if (_log.length > 4096) _log.removeRange(0, 2048);
+  }
+
+  Set<int>? changedSince(int since) {
+    if (since >= version) return const {};
+    if (_log.isEmpty || _log.first.$1 > since + 1) return null;
+    return {
+      for (final (at, id) in _log)
+        if (at > since) id,
+    };
+  }
 }

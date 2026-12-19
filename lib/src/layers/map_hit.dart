@@ -79,6 +79,16 @@ class MapFeatureHit extends MapHit {
   /// The id of the feature in its tile, if it has one.
   final int? id;
 
+  /// The id to keep a feature state of this feature under
+  /// (`MapController.setFeatureState`): [id], or else the place of the
+  /// feature in the data of the app. Null when there is neither.
+  int? get stateId =>
+      id ??
+      switch (properties[r'$index']) {
+        final int index => index,
+        _ => null,
+      };
+
   /// For data of your own (`DataLayer`, `PolylineLayer`, `PolygonLayer`,
   /// `MarkerLayer`): the feature that was hit, as you gave it. Null for a
   /// feature of a tile server, and for a cluster.

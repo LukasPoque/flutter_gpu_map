@@ -498,6 +498,12 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   /// `&hover=1` shows what the mouse is over; `&features=1` prints what the
   /// map draws in view whenever a view is completely drawn.
   bool _hoverInfo = false;
+
+  // `&state=1`: places light up under the mouse and stay marked once
+  // tapped (feature state).
+  bool _featureStates = false;
+  int? _hoveredPlace;
+  MapLayer? _placesLayer;
   bool _listFeatures = false;
 
   /// `&drag=1`: the red marker and the violet GPU marker on the Brandenburg
@@ -905,31 +911,12 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     _flatGestures = query['gestures'] == 'flat';
     _events = query['events'] == '1';
     _hoverInfo = query['hover'] == '1';
+    _featureStates = query['state'] == '1';
+    if (_featureStates) _shapes = true;
     _listFeatures = query['features'] == '1';
     _drag = query['drag'] == '1';
     if (query['location'] == '1') _startWalk();
     _popups = query['popup'] == '1';
-    // &snapshot=1: a picture of the first view that is completely drawn.
-    if (query['snapshot'] == '1') {
-      unawaited(() async {
-        await _controller.events.firstWhere((event) => event is MapRendered);
-        final image = await _controller.snapshot();
-        final png = await image.toByteData(format: ui.ImageByteFormat.png);
-        debugPrint(
-          'Snapshot: ${image.width} x ${image.height} pixels, '
-          '${png?.lengthInBytes ?? 0} bytes as PNG',
-        );
-        image.dispose();
-      }());
-    }
-    if (_events || _listFeatures) {
-      // What the map loads: layers that are ready, views that are drawn,
-      // downloads that failed (without keys).
-      _eventSubscription = _controller.events.listen((event) {
-        if (_events) debugPrint('Event: $event');
-        if (_listFeatures && event is MapRendered) _printFeatures();
-      });
-    }
     _markers = _randomMarkers(
       int.tryParse(query['markers'] ?? '') ?? 0,
       draggable: _drag,
@@ -983,6 +970,27 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         bearing: number('bearing') ?? start.bearing,
       ),
     );
+    if (_events || _listFeatures) {
+      // What the map loads: layers that are ready, views that are drawn,
+      // downloads that failed (without keys).
+      _eventSubscription = _controller.events.listen((event) {
+        if (_events) debugPrint('Event: $event');
+        if (_listFeatures && event is MapRendered) _printFeatures();
+      });
+    }
+    // &snapshot=1: a picture of the first view that is completely drawn.
+    if (query['snapshot'] == '1') {
+      unawaited(() async {
+        await _controller.events.firstWhere((event) => event is MapRendered);
+        final image = await _controller.snapshot();
+        final png = await image.toByteData(format: ui.ImageByteFormat.png);
+        debugPrint(
+          'Snapshot: ${image.width} x ${image.height} pixels, '
+          '${png?.lengthInBytes ?? 0} bytes as PNG',
+        );
+        image.dispose();
+      }());
+    }
     if (query['image'] == '1') {
       _paintPlan(_controller.camera.center, _controller.camera.zoom);
     }
@@ -1386,6 +1394,31 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     });
   }
 
+  /// The mouse over a place (`&state=1`): the place is drawn lit up.
+  void _onPlaceHover(MapFeatureHit? hit) {
+    final id = hit?.stateId;
+    if (id == _hoveredPlace) return;
+    final layer = hit?.layer ?? _placesLayer;
+    if (layer == null) return;
+    _placesLayer = layer;
+    if (_hoveredPlace case final old?) {
+      _controller.setFeatureState(layer, old, {'hover': null});
+    }
+    _hoveredPlace = id;
+    if (id != null) _controller.setFeatureState(layer, id, {'hover': true});
+  }
+
+  /// A tap on a place (`&state=1`) marks it, or takes the mark away.
+  void _onPlaceTap(MapFeatureHit hit) {
+    _onFeatureTap(hit);
+    final id = hit.stateId;
+    if (id == null) return;
+    final selected = _controller.featureState(hit.layer, id)['selected'];
+    _controller.setFeatureState(hit.layer, id, {
+      'selected': selected == true ? null : true,
+    });
+  }
+
   /// The mouse over something of the vector map (`&hover=1`).
   void _onFeatureHover(MapFeatureHit? hit) {
     final what = hit == null ? '' : 'Over: ${_describe(hit)}';
@@ -1642,7 +1675,10 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
       ),
       DataLayer(
         data: _places,
-        onTap: _onFeatureTap,
+        onTap: _featureStates ? _onPlaceTap : _onFeatureTap,
+        onHover: _featureStates
+            ? _onPlaceHover
+            : (_hoverInfo ? _onFeatureHover : null),
         styles: [
           const CircleStyle(
             id: 'places',
@@ -1651,6 +1687,24 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
             strokeWidth: ZoomDouble(3),
             strokeColor: ZoomColor(Color(0xFF1565C0)),
           ),
+          if (_featureStates) ...const [
+            CircleStyle(
+              id: 'places-selected',
+              filter: Filter.state('selected'),
+              radius: ZoomDouble(8),
+              color: ZoomColor(Color(0xFFD81B60)),
+              strokeWidth: ZoomDouble(3),
+              strokeColor: ZoomColor(Color(0xFFFFFFFF)),
+            ),
+            CircleStyle(
+              id: 'places-hover',
+              filter: Filter.state('hover'),
+              radius: ZoomDouble(10),
+              color: ZoomColor(Color(0x00000000)),
+              strokeWidth: ZoomDouble(3),
+              strokeColor: ZoomColor(Color(0xFFFFB300)),
+            ),
+          ],
           SymbolStyle(
             id: 'place-names',
             textProperties: const ['name'],

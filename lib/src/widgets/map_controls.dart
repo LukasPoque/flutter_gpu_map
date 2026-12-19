@@ -155,7 +155,8 @@ class MapScaleBar extends StatelessWidget {
   });
 
   /// Draws the bar: one [MapScale], or two for [MapScaleUnits.both]
-  /// (metric first).
+  /// (metric first). A [Positioned] it returns places the bar in
+  /// `GpuMap.children`; the label for screen readers goes inside it.
   final Widget Function(BuildContext context, List<MapScale> scales) builder;
 
   /// The units to measure in.
@@ -171,10 +172,9 @@ class MapScaleBar extends StatelessWidget {
       listenable: controller,
       builder: (context, _) {
         final scales = scalesOf(controller, units, maxWidth);
-        return Semantics(
-          container: true,
-          label: 'Scale: ${scales.map((s) => s.label).join(', ')}',
-          child: builder(context, scales),
+        return _withLabel(
+          builder(context, scales),
+          'Scale: ${scales.map((s) => s.label).join(', ')}',
         );
       },
     );
@@ -381,4 +381,25 @@ class MapLocateButton extends StatelessWidget {
       },
     );
   }
+}
+
+/// [built] read by screen readers as [label]. A [Positioned] stays the
+/// outermost widget, so that it still places the control in the map's
+/// [Stack].
+Widget _withLabel(Widget built, String label) {
+  Widget labelled(Widget child) =>
+      Semantics(container: true, label: label, child: child);
+  return switch (built) {
+    Positioned() => Positioned(
+      key: built.key,
+      left: built.left,
+      top: built.top,
+      right: built.right,
+      bottom: built.bottom,
+      width: built.width,
+      height: built.height,
+      child: labelled(built.child),
+    ),
+    _ => labelled(built),
+  };
 }

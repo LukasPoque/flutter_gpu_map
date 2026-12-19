@@ -156,6 +156,10 @@ class MvtFeature {
   /// The feature id, if the tile carries one.
   final int? id;
 
+  /// The feature state of the feature (`MapController.setFeatureState`)
+  /// while its tile is built, for `Filter.state`; empty otherwise.
+  Map<String, Object?> state = const {};
+
   /// The feature's geometry type.
   final GeometryType type;
 

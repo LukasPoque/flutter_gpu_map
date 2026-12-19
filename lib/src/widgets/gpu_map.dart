@@ -310,6 +310,7 @@ class _GpuMapState extends State<GpuMap>
       ..hitTester = _hitTest
       ..featureQuerier = _featuresIn
       ..snapshotter = _snapshot;
+    _controller.featureStatesChanged.addListener(requestFrame);
     _syncTerrain();
     _syncLayers();
   }
@@ -360,11 +361,13 @@ class _GpuMapState extends State<GpuMap>
         ..hitTester = null
         ..featureQuerier = null
         ..snapshotter = null;
+      previous.featureStatesChanged.removeListener(requestFrame);
       _controller
         ..addListener(_onCameraChanged)
         ..hitTester = _hitTest
         ..featureQuerier = _featuresIn
         ..snapshotter = _snapshot;
+      _controller.featureStatesChanged.addListener(requestFrame);
     }
     final padding = widget.padding;
     if (padding != null &&
@@ -1114,6 +1117,7 @@ class _GpuMapState extends State<GpuMap>
       ..hitTester = null
       ..featureQuerier = null
       ..snapshotter = null;
+    _controller.featureStatesChanged.removeListener(requestFrame);
     _renderers.forEach(_remove);
     _renderers.clear();
     _controller.terrain = null;

@@ -112,13 +112,28 @@ This code shows a full interactive map. The map data comes from
 - The widget reads KML, KMZ, GPX, TopoJSON, FlatGeobuf, and shapefiles. It
   does not need a native library for this.
 - A marker layer draws thousands of markers. It can collect adjacent
-  markers into clusters.
+  markers into clusters. A cluster can give totals, for example the sum of
+  a value of its markers.
+- The user can drag markers. A popup shows your widget above a position.
 - An image overlay puts one picture on the map at four corners, for example
   a scanned map or a floor plan.
-  A cluster can give totals, for example the sum of a value of its markers.
+
+### Interaction
+
 - A tap gives the feature at that position: a road, a building, a label, a
-  marker, or one of your shapes.
+  marker, or one of your shapes. The mouse pointer gives the feature below
+  it.
+- Feature state changes the look of one feature, for example when the user
+  selects it.
+- The widget shows the location of the user. The camera can follow it.
+- Your application builds the compass, the scale bar, and the zoom
+  buttons. The package gives the logic.
+- Padding moves the center of the map away from a panel or a sheet.
 - You can keep the camera in an area and select the permitted gestures.
+  The user can also move the map with the keyboard.
+- Events tell when the map is ready and when a download fails. You can make
+  a picture of the map.
+- Screen readers can read the map, the markers, and the controls.
 
 ### Tile archives
 
@@ -128,6 +143,7 @@ This code shows a full interactive map. The map data comes from
   A static file host is sufficient.
 - You can read MBTiles files and other tile stores with a function of your
   application.
+
 ### Indoor maps
 
 - The indoor layer shows the inside of buildings: rooms, corridors, walls,
@@ -402,6 +418,7 @@ frequently. Do not keep it in the cache.
 
 The error messages of tile requests do not show the query of the address.
 The cache does not keep the `key`, `apiKey`, and `token` parameters.
+
 ### Tile archives: PMTiles and MBTiles
 
 Show a [PMTiles](https://docs.protomaps.com/pmtiles/) archive (version 3):
@@ -588,6 +605,7 @@ DataLayer(
 `offset`, and `trim`. It also has `pattern`, the name of an image in the
 sprite sheet. Gradients, colors for each point, and trims need lines of
 your own data. Lines from a tile server do not have them.
+
 ### Image overlay
 
 Put one picture on the map, for example a scanned map or a floor plan. Give
@@ -614,6 +632,7 @@ Use `ImageOverlayLayer.url(url, corners: corners)` to download the picture
 through the cache of the map. A region download then also saves the
 picture. A style document with an `image` source also gives an
 `ImageOverlayLayer`.
+
 ### Files
 
 `MapData` reads KML, KMZ, GPX, TopoJSON, FlatGeobuf, and shapefiles. Each
@@ -747,6 +766,35 @@ final shops = controller
     .renderedFeatures(area: const Rect.fromLTWH(0, 0, 200, 200))
     .whereType<MapFeatureHit>();
 ```
+
+### Feature state
+
+Feature state gives one feature values that the style uses, for example
+when the user moves the mouse over it or selects it. Add a style layer
+with `Filter.state`. Then set the state with the controller:
+
+```dart
+DataLayer(
+  data: places,
+  styles: const [
+    CircleStyle(id: 'places'),
+    CircleStyle(
+      id: 'selected',
+      filter: Filter.state('selected'),
+      color: ZoomColor(Color(0xFFD81B60)),
+    ),
+  ],
+  onTap: (hit) => controller.setFeatureState(
+    hit.layer,
+    hit.stateId!,
+    {'selected': true},
+  ),
+)
+```
+
+A value of `null` removes a key. The map builds the tiles of the feature
+again. It does not download them again. Style documents with
+`feature-state` expressions also work.
 
 ### Controls
 

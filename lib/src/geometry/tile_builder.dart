@@ -37,6 +37,7 @@ class TileBuildJob {
     this.spriteWidth = 0,
     this.spriteHeight = 0,
     this.levelKey,
+    this.states = const {},
   }) : style = style.layersOnly;
 
   /// The decompressed vector tile.
@@ -78,6 +79,11 @@ class TileBuildJob {
   /// the levels of the tile in [TileMeshData.levels]. Null for a layer that
   /// does not.
   final String? levelKey;
+
+  /// The feature states of the source (see `MapController.setFeatureState`)
+  /// by source layer (null for every layer) and feature id, for
+  /// `Filter.state`.
+  final Map<(String?, int), Map<String, Object?>> states;
 }
 
 /// How a polygon is tiled with a pattern: the size of one repeat in scene
@@ -99,8 +105,34 @@ double _srgbToLinear(double c) =>
 ///
 /// Pure and synchronous: no GPU or Flutter binding involved, so it runs on
 /// any isolate.
+/// The id a feature's state is kept under: its id, or else its place in
+/// the data of the app.
+int? stateIdOf(MvtFeature feature) =>
+    feature.id ??
+    switch (feature[r'$index']) {
+      final int index => index,
+      _ => null,
+    };
+
+/// Gives the features of [tile] their states from [states].
+void _applyStates(
+  MvtTile tile,
+  Map<(String?, int), Map<String, Object?>> states,
+) {
+  if (states.isEmpty) return;
+  for (final layer in tile.layers.values) {
+    for (final feature in layer.features) {
+      final id = stateIdOf(feature);
+      if (id == null) continue;
+      final state = states[(layer.name, id)] ?? states[(null, id)];
+      if (state != null) feature.state = state;
+    }
+  }
+}
+
 TileMeshData buildTileMesh(TileBuildJob job) {
   final tile = MvtTile.decode(job.bytes);
+  _applyStates(tile, job.states);
   final tileSize = WebMercator.tileSizeUnits(job.tile.z);
   final builder = _TileBuilder(job, tile, tileSize);
   for (var i = 0; i < job.style.layers.length; i++) {
@@ -121,6 +153,7 @@ Future<TileMeshData> buildTileMeshSliced(
   await Future<void>.delayed(Duration.zero);
   final watch = Stopwatch()..start();
   final tile = MvtTile.decode(job.bytes);
+  _applyStates(tile, job.states);
   final tileSize = WebMercator.tileSizeUnits(job.tile.z);
   final builder = _TileBuilder(job, tile, tileSize);
   for (var i = 0; i < job.style.layers.length; i++) {
@@ -265,8 +298,20 @@ class _TileBuilder {
   /// Takes the finished meshes. Call once, after every [buildLayer].
   TileMeshData finish() {
     final levelKey = job.levelKey;
+    // The features whose states the style looks at.
+    final stateLayers = {
+      for (final layer in job.style.layers)
+        if (layer.filter?.readsState ?? false) layer.sourceLayer,
+    };
     return TileMeshData(
       levels: levelKey == null ? null : levelsIn(tile, levelKey),
+      stateIds: stateLayers.isEmpty
+          ? null
+          : {
+              for (final name in stateLayers)
+                for (final feature in tile.layers[name]?.features ?? const [])
+                  ?stateIdOf(feature),
+            },
       flat: FlatMeshData(
         positions: positions.takeBytes(),
         extrusions: extrusions.takeBytes(),

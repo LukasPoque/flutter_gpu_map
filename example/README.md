@@ -69,7 +69,6 @@ More start parameters:
 | `lines=1` | Lines of every kind over Berlin: a boulevard from green to red (`gradient`), a ride colored by its speed (`pointColors`), two routes side by side on one street (`offset`), a street of arrows (`pattern`), a tour whose travelled part disappears behind a dot (`trim`), and flights along great circles (`geodesic`; zoom out). |
 | `file=gpx` | A small file read into `MapData` and drawn with a `DataLayer`: `kml`, `kmz`, `gpx`, `topojson`, `fgb` (FlatGeobuf) or `shp` (a shapefile). The files are made up for the example and lie in the Tiergarten in Berlin. The KML file draws its lines and areas in its own colors; for the GPX file the bottom line shows the length, time and climb of the track. |
 | `indoor=1` | The floors of Berlin's main station from indoor= (`IndoorLayer`), with a floor switcher on the right (`MapFloorSwitcher`). Needs a key, see below; without one the app says so. |
-| `markers=5000` | That many markers on the GPU over Berlin (`MarkerLayer`), in clusters; `cluster=0` shows every one. |
 | `image=1` | A floor plan the app paints, laid on four skewed corners around the place the map starts at (`ImageOverlayLayer`). With `terrain=1` it lies on the mountains. |
 | `markers=5000` | That many markers on the GPU over Berlin (`MarkerLayer`), in clusters; `cluster=0` shows every one. Every place has a number of seats; a tap on a cluster shows their sum and the most in one place (`ClusterTotal`). |
 | `bounds=1` | The camera stays over Berlin (`cameraBounds`). |
@@ -78,6 +77,7 @@ More start parameters:
 | `events=1` | Prints when the camera comes to rest (`onCameraIdle`), and what the map loads: layers that are ready, views that are drawn, failed downloads (`controller.events`). |
 | `probe=1` | Prints what lies under the middle of the screen, as a tap there would; `probe=x,y` asks about that point. |
 | `hover=1` | Shows what the mouse is over in the line at the bottom (`onHover`). |
+| `state=1` | The named places of `shapes=1` light up under the mouse and stay marked once tapped (`setFeatureState`, `Filter.state`). |
 | `drag=1` | The red marker (a widget) and, with `markers=`, the violet marker on the Brandenburg Gate (on the GPU) can be dragged. |
 | `popup=1` | A tap on the vector map opens a popup with what was tapped (`MapPopup`). |
 | `snapshot=1` | Prints the size of a picture of the first view that is completely drawn (`MapController.snapshot`). |

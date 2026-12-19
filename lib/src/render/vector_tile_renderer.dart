@@ -73,6 +73,13 @@ class _TileMesh {
   /// Label candidates waiting to be turned into [labels].
   List<LabelCandidate>? pendingLabels;
   LabelSet? labels;
+
+  /// The features whose feature state the style reads, in this tile.
+  Set<int>? stateIds;
+
+  /// The version of the feature states of the source the mesh was built
+  /// with.
+  int stateVersion = 0;
 }
 
 /// One draw of a [_TileMesh]: a node per mesh part with its own materials.
@@ -356,6 +363,10 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   }
 
   void _inspectStyle() {
+    _readsState = _style.layers.any((l) => l.filter?.readsState ?? false);
+    _labelsReadState = _style.layers.any(
+      (l) => l is SymbolStyle && (l.filter?.readsState ?? false),
+    );
     _hasExtrusions = _style.layers.any((l) => l is ExtrusionStyle);
     _hasLabels = layer.showLabels && _style.layers.any((l) => l is SymbolStyle);
     _hasMarkers = _style.layers.any((l) => l is SymbolStyle && l.allowOverlap);
@@ -528,6 +539,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     }
 
     _schedule(source, wanted, styleZoom);
+    _followStates();
 
     // On terrain the flat layers lie on the bare ground, which fills the
     // depth buffer: stay just in front of it.
@@ -824,8 +836,12 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     TerrainGrid? terrain,
   ) async {
     final (id, styleZoom, generation) = key;
-    final mesh = _TileMesh(id, styleZoom, generation);
+    final mesh = _TileMesh(id, styleZoom, generation)
+      ..stateVersion = host.controller.featureStateVersion(_style.source);
     _meshes[key] = mesh;
+    // A tile built again for a feature state that no label depends on
+    // keeps its labels, which would otherwise fade in again.
+    final keepsLabels = _restated.containsKey(key) && !_labelsReadState;
     _activeBuilds++;
     try {
       final data = await buildTileMeshInBackground(
@@ -836,15 +852,29 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
           style: _style,
           buildFlat: !layer.labelsOnly,
           buildExtrusions: !layer.labelsOnly,
-          buildLabels: _hasLabels,
+          buildLabels: _hasLabels && !keepsLabels,
           terrain: terrain,
           sprites: _sprites?.images,
           spriteWidth: _sprites?.width ?? 0,
           spriteHeight: _sprites?.height ?? 0,
           levelKey: _floors?.key,
+          states: _readsState
+              ? host.controller.statesOf(_style.source)
+              : const {},
         ),
       );
       if (!isAttached || _meshes[key] != mesh) return;
+      mesh.stateIds = data.stateIds;
+      // A tile built again for a feature state takes the place of the one
+      // that stood in meanwhile.
+      if (_restated.remove(key) case final old?) {
+        _forget(old);
+        if (keepsLabels) {
+          mesh
+            ..labels = old.labels
+            ..pendingLabels = old.pendingLabels;
+        }
+      }
       if (data.levels case final levels? when _floors != null) {
         _levelsByTile[id] = levels;
       }
@@ -855,7 +885,10 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       // Shown as an empty tile rather than retried: the same bytes would
       // fail the same way.
       mesh.failed = true;
-      if (isAttached && _meshes[key] == mesh) _markReady(mesh);
+      if (isAttached && _meshes[key] == mesh) {
+        if (_restated.remove(key) case final old?) _forget(old);
+        _markReady(mesh);
+      }
       FlutterError.reportError(
         FlutterErrorDetails(
           exception: error,
@@ -1082,6 +1115,53 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       _meshes.remove((mesh.id, mesh.styleZoom, mesh.generation));
       _forget(mesh);
     }
+    // Stand-ins for tiles of a feature state that left the view before
+    // they were built again.
+    _restated.removeWhere((key, old) {
+      if (old.lastUsedFrame >= _frame - 60) return false;
+      _forget(old);
+      return true;
+    });
+  }
+
+  // Whether the style reads feature states, and whether labels do.
+  bool _readsState = false;
+  bool _labelsReadState = false;
+
+  // Tiles being built again for a feature state, and the meshes that stand
+  // in for them until then.
+  final _restated = <_MeshKey, _TileMesh>{};
+
+  /// Builds again the tiles that hold a feature whose state changed. Their
+  /// meshes stay on screen until the new ones are ready.
+  void _followStates() {
+    if (!_readsState) return;
+    final controller = host.controller;
+    final source = _style.source;
+    final version = controller.featureStateVersion(source);
+    final stale = <_MeshKey>[];
+    for (final MapEntry(:key, value: mesh) in _meshes.entries) {
+      // Meshes still being built are looked at when they are ready: they
+      // may have been started before the change.
+      if (!mesh.ready ||
+          mesh.generation != _generation ||
+          mesh.stateVersion >= version) {
+        continue;
+      }
+      final changed = controller.featureStatesChangedSince(
+        source,
+        mesh.stateVersion,
+      );
+      if (changed == null || (mesh.stateIds?.any(changed.contains) ?? false)) {
+        stale.add(key);
+      } else {
+        mesh.stateVersion = version;
+      }
+    }
+    for (final key in stale) {
+      _restated[key] = _meshes.remove(key)!;
+    }
+    if (stale.isNotEmpty) host.requestFrame();
   }
 
   void _forget(_TileMesh mesh) {
@@ -1095,6 +1175,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     _slots.values.forEach(_release);
     _slots.clear();
     _meshes.clear();
+    _restated.clear();
     _readyByTile.clear();
   }
 

@@ -1950,6 +1950,18 @@ class _StyleReader {
         return Filter.not(_filter(arguments[0]));
       case 'boolean' || 'to-boolean' when arguments.isNotEmpty:
         return _filter(arguments[0]);
+      // The feature state of a feature (MapController.setFeatureState).
+      case 'feature-state' when arguments.length == 1 && arguments[0] is String:
+        return Filter.state(arguments[0] as String);
+      case '==' || '!='
+          when arguments.length == 2 &&
+              _stateKey(arguments[0]) != null &&
+              _constant(arguments[1]) != null:
+        final filter = Filter.state(
+          _stateKey(arguments[0])!,
+          _constant(arguments[1])!,
+        );
+        return op == '==' ? filter : Filter.not(filter);
       case 'has' when arguments.length == 1 && arguments[0] is String:
         return Filter.has(arguments[0] as String);
       case '!has' when arguments.length == 1 && arguments[0] is String:
@@ -1964,6 +1976,15 @@ class _StyleReader {
     }
     throw _Unsupported('its filter uses "$op"');
   }
+
+  /// The key of a `["feature-state", key]` expression, or null.
+  static String? _stateKey(Object? operand) =>
+      operand is List &&
+          operand.length == 2 &&
+          operand.first == 'feature-state' &&
+          operand[1] is String
+      ? operand[1] as String
+      : null;
 
   Filter _comparison(String op, Object? left, Object? right) {
     // ["==", ["typeof", ["get", key]], "number"]: features that have the

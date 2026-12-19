@@ -220,6 +220,34 @@ void main() {
       semantics.dispose();
     });
 
+    testWidgets('a scale bar may stand in the map as a Positioned', (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      final controller = controllerAtBerlin();
+      await tester.pumpWidget(
+        mapWith(
+          controller,
+          children: [
+            MapScaleBar(
+              builder: (context, scales) => const Positioned(
+                left: 12,
+                bottom: 12,
+                child: SizedBox(width: 80, height: 4),
+              ),
+            ),
+          ],
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.bySemanticsLabel(RegExp('Scale: .* m')), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.byType(SizedBox).last),
+        Offset(12, tester.getSize(find.byType(GpuMap)).height - 16),
+      );
+      semantics.dispose();
+    });
+
     testWidgets('reduced motion moves the camera without animating', (
       tester,
     ) async {

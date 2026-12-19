@@ -74,8 +74,25 @@ sealed class Filter {
   /// A `MapFloorController` holds the level a floor switcher shows.
   const factory Filter.onLevel(String level, {String key}) = _OnLevel;
 
+  /// Matches features whose feature state (see
+  /// `MapController.setFeatureState`) has [key] set to [value]: by default
+  /// `true`, for a flag such as `hover` or `selected`.
+  ///
+  /// ```dart
+  /// FillStyle(id: 'selected', filter: Filter.state('selected'), ...)
+  /// ```
+  const factory Filter.state(String key, [Object value]) = _State;
+
   /// Whether [feature] passes this filter.
   bool matches(MvtFeature feature);
+
+  /// Whether this filter looks at the feature state of a feature: tiles of
+  /// a layer with such a filter are built again when a state changes.
+  bool get readsState => _parts.any(
+    (part) =>
+        part is Filter && part.readsState ||
+        part is List && part.any((p) => p is Filter && p.readsState),
+  );
 
   /// What the filter is made of: two filters of the same kind made of equal
   /// parts are equal.
@@ -298,4 +315,18 @@ class _OnLevel extends Filter {
     if (value == level) return true;
     return levelsOf(value).contains(canonicalLevel(level));
   }
+}
+
+class _State extends Filter {
+  const _State(this.key, [this.value = true]);
+  final String key;
+  final Object value;
+  @override
+  List<Object?> get _parts => [key, value];
+
+  @override
+  bool get readsState => true;
+
+  @override
+  bool matches(MvtFeature feature) => _looseEquals(feature.state[key], value);
 }

@@ -44,7 +44,6 @@ What it draws:
 | Vector maps | OpenStreetMap vector tiles (OpenMapTiles and Shortbread schemas), styled in Dart or from MapLibre style JSON, with labels, icons, road shields and fill patterns |
 | 2.5D | Buildings extruded from the vector data |
 | Image maps | XYZ / TMS / TileJSON raster tiles, WMS and WMTS in Web Mercator: OSM, OpenTopoMap, CyclOSM, trail overlays, satellite images, traffic, any server |
-| Image maps | XYZ / TMS / TileJSON raster tiles: OSM, OpenTopoMap, CyclOSM, trail overlays, any server |
 | Tile archives | PMTiles archives on a server (read in parts), in a file, an asset or memory; MBTiles and other stores through a function of the app |
 | Terrain | Real ground heights from elevation tiles; every layer follows the ground |
 | Hillshade, contours | Shaded relief and contour lines with their heights, traced from elevation tiles |
@@ -52,15 +51,18 @@ What it draws:
 | Globe | Zoomed out, the same map on a sphere |
 | Sky | A sky above the horizon of a tilted map: built in, or any sky of flutter_scene |
 | Circles, heatmap | Points as circles, and the density of points as a heatmap |
-| Hit testing | What a tap hits on a 3D model: the place, the feature and its properties (BIM elements, buildings) |
-| Cache, offline | A cache for everything the map downloads, and region downloads for offline use |
-| Own data | GeoJSON, lines and areas of the app, drawn like a vector map; lines with gradients, colors per point, trims and great circles; markers on the GPU with clusters |
-| Own data | GeoJSON, lines and areas of the app, drawn like a vector map; markers on the GPU with clusters |
+| Own data | GeoJSON, lines and areas of the app, drawn like a vector map; lines with gradients, colors per point, offsets, patterns, trims and great circles; KML, KMZ, GPX, TopoJSON, FlatGeobuf and shapefiles read in Dart |
+| Markers | Widgets on the map, or markers on the GPU with clusters and totals; both can be dragged; popups |
 | Image overlays | One picture on four corners of the map: a scanned map, a floor plan, a drone photo, turned and skewed in perspective |
-| Own data | GeoJSON, lines and areas of the app, drawn like a vector map; markers on the GPU with clusters; KML, KMZ, GPX, TopoJSON, FlatGeobuf and shapefiles read in Dart |
 | Indoor maps | The floors of buildings from indoor=, one level at a time, with the logic of a floor switcher; levels as a filter for own data too |
-| Taps | What a tap hits on a vector map, on own data and on markers, with the feature's properties |
-| Camera limits | An area the camera stays in, gestures that can be turned off one by one, an event when the camera rests |
+| Taps, hover | What a tap or the mouse hits on a vector map, on own data, on markers and on 3D models, with the feature's properties; everything drawn in an area |
+| Feature state | Values the app sets per feature (`hover`, `selected`) that the style draws differently, without downloading again |
+| Location | The location of the user as a dot with accuracy and heading; a camera that follows it |
+| Controls | The logic of a compass, a scale bar, zoom buttons and a locate button, in the look of the app; a credit line that folds on narrow maps |
+| Camera | Padding for panels and sheets, an area the camera stays in, gestures that can be turned off one by one, keyboard control |
+| Events, pictures | When layers are ready, when everything in view is drawn, what failed to load; a picture of the map |
+| Accessibility | Semantics for the map, markers and controls; less motion when the platform asks for it |
+| Cache, offline | A cache for everything the map downloads, and region downloads for offline use |
 | Custom layers | Your own flutter_scene nodes on the map |
 
 State: version 0.1.1.
@@ -74,7 +76,7 @@ State: version 0.1.1.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 607 tests, no GPU and no network needed |
+| Tests | `test/`, 850 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -108,8 +110,10 @@ Rules that matter most (details in [Developing](#6-developing)):
 ```
 lib/flutter_gpu_map.dart      the public API: export list only
 lib/src/
-  widgets/                    GpuMap, MapGestures, MapMarker, MapFloorSwitcher
-  camera/                     MapCamera, MapController, MapViewport, MapGlobe
+  widgets/                    GpuMap, MapGestures, MapMarker, MapPopup, controls,
+                              MapFloorSwitcher, hover tracking
+  camera/                     MapCamera, MapController, MapViewport, MapGlobe,
+                              the scene camera with padding
   geo/                        LatLng, LatLngBounds, TileId, WebMercator,
                               ImageCorners
   layers/                     the layer descriptions (MapLayer subclasses) and
@@ -164,7 +168,14 @@ Where things are, by task:
 | Markers and clusters | `lib/src/layers/marker_layer.dart`, `lib/src/data/clustering.dart` |
 | A picture on four corners | `lib/src/layers/image_overlay_layer.dart`, `render/image_overlay_renderer.dart`, `geometry/image_quad.dart` |
 | Indoor maps, levels, floor switcher | `lib/src/layers/indoor_layer.dart`, `style/indoor_style.dart`, `style/levels.dart`, `layers/map_floor_controller.dart`, `widgets/map_floor_switcher.dart` |
-| What a tap hits on a vector layer | `lib/src/geometry/feature_query.dart`, `hitTest` in `vector_tile_renderer.dart` |
+| What a tap hits on a vector layer, features in an area | `lib/src/geometry/feature_query.dart`, `hitTest` and `featuresIn` in `vector_tile_renderer.dart` |
+| Hover and cursors | `lib/src/widgets/hover_tracker.dart`, `onHover` of the layers |
+| Feature state | `setFeatureState` in `map_controller.dart`, `Filter.state`, `_followStates` in `vector_tile_renderer.dart` |
+| Camera padding | `lib/src/camera/map_viewport.dart` (`centerOnScreen`, `frustum`), `scene_camera.dart` |
+| Events: ready, rendered, load errors | `lib/src/layers/map_event.dart`, `isLoading` of the renderers |
+| Location of the user | `lib/src/layers/user_location_layer.dart`, `render/user_location_renderer.dart`, `geometry/puck_mesh.dart` |
+| Dragging markers, popups | `MapLayerDrag` in `map_layer.dart`, `marker_layer.dart`, `widgets/map_marker.dart` |
+| Keyboard, semantics, snapshots | `map_gestures.dart`, `gpu_map.dart` |
 | Gesture switches, camera bounds, idle event | `map_gestures.dart`, `map_controller.dart`, `_checkIdle` in `gpu_map.dart` |
 | Vector tile → triangles | `lib/src/geometry/tile_builder.dart`, `line_mesher.dart` |
 | Lines: offsets, patterns, gradients, trims | `line_mesher.dart`, `geometry/line_progress.dart`, `style/line_trims.dart`, `_buildLine` in `tile_builder.dart` |
@@ -249,12 +260,12 @@ tilted, gestures, the attribution line, and a globe when zoomed out.
 | `padding` | null | The part of the map the app covers (a sheet, a panel); the camera center is drawn in the middle of the rest. Sets `MapController.padding`. |
 | `minZoom`, `maxZoom` | 0, 22 | Limits of the camera zoom. |
 | `maxPitch` | 80, or 60 without a sky | Steepest tilt in degrees. From about 72° the horizon is in view. |
-| `sky` | `MapSky()` | The sky above the horizon; null for none. See 4.12. |
+| `sky` | `MapSky()` | The sky above the horizon; null for none. See 4.13. |
 | `backgroundColor` | from the first layer | Color behind the map. |
 | `spaceColor` | `0xFF0B1220` | Color around the globe. |
 | `showAttribution` | true | The credit line in the bottom right corner; a button that opens it on narrow maps. |
 | `attributionBuilder` | null | Draws the credits instead, given their list. |
-| `onTap`, `onLongPress` | | Report the place (`LatLng?`, null above the horizon). Layers have an `onTap` of their own that reports what was hit (4.15, 4.18). |
+| `onTap`, `onLongPress` | | Report the place (`LatLng?`, null above the horizon). Layers have an `onTap` of their own that reports what was hit (4.16, 4.19). |
 | `onCameraChanged` | | Called on every camera move. |
 | `onCameraIdle` | | Called when the camera has come to rest: the gesture, its momentum or the animation is over. The moment to load data for `controller.visibleBounds`. |
 | `children` | `[]` | Widgets over the map, in a `Stack`: `MapMarker`s, buttons. |
@@ -491,7 +502,7 @@ color them along their length (`gradient`: `(progress, color)` pairs, from
 for the points of a line of the app) and leave a range of them out
 (`trim`). Gradients, colors per point and trims need the progress along the
 line, which only lines whose whole length is known have: lines of data of
-the app (4.16). Lines of a tile server are cut at the edges of their tiles
+the app (4.17). Lines of a tile server are cut at the edges of their tiles
 and keep their `color`; MapLibre likewise allows `line-gradient` only on
 GeoJSON sources with `lineMetrics`.
 
@@ -542,15 +553,15 @@ GpuMap(layers: [VectorTileLayer(style: style)])
 * the style's sprite sheet: icons, road shields, one-way arrows, patterns;
 * `line-offset` and `line-pattern`; `line-gradient` (an `interpolate` or
   `step` over `line-progress`) and `line-trim-offset` only for layers of a
-  GeoJSON source with `lineMetrics` (4.14), and reported to `onWarning`
+  GeoJSON source with `lineMetrics` (4.15), and reported to `onWarning`
   elsewhere.
 
 `MapStyleJson.load` gives the `MapStyle` of one vector source, with its
 `fill`, `line`, `circle`, `fill-extrusion` and `symbol` layers.
-`MapStyleJson.loadDocument` (4.14) reads the whole document: `raster`,
+`MapStyleJson.loadDocument` (4.15) reads the whole document: `raster`,
 `hillshade` and `heatmap` layers, further vector sources, terrain and sky.
 Not read, and reported to `onWarning`: expressions that compute with
-feature properties. Text is drawn with Flutter's fonts (4.13), not with the style's
+feature properties. Text is drawn with Flutter's fonts (4.14), not with the style's
 glyphs.
 
 ### 4.6 Image maps
@@ -646,7 +657,7 @@ has `2^z` × `2^z` tiles, row 0 in the north. An address with
 gets GetTile requests in key-value pairs (KVP).
 
 ```dart
-// RESTful: EOxCloudless, Sentinel-2 images of 2016 (see 4.19).
+// RESTful: EOxCloudless, Sentinel-2 images of 2016 (see 4.20).
 const RasterTileSource.wmts(
   'https://tiles.maps.eox.at/wmts/1.0.0/{Layer}/{Style}/{TileMatrixSet}/'
   '{TileMatrix}/{TileRow}/{TileCol}.jpg',
@@ -943,7 +954,7 @@ OpenStreetMap Foundation's among them, do not allow bulk downloads. Google
 does not allow keeping its 3D Tiles beyond what their headers say: leave it
 out with `shouldCache`, or set `honorServerExpiry`.
 
-**PMTiles archives.** An archive on a server (4.19) is read in parts, with
+**PMTiles archives.** An archive on a server (4.21) is read in parts, with
 a `Range` header. The cache keeps each part as an entry of its own: the
 range follows the address in its key, after a `#`
 (`https://example.com/map.pmtiles#bytes=0-16383`), so no part answers for
@@ -1037,7 +1048,7 @@ Each rebuilds when the camera changes. Put them in `GpuMap.children`
 (returning a `Positioned`) or anywhere below the map: they find the
 controller with `GpuMap.controllerOf`.
 
-### 4.11b Location of the user
+### 4.12 Location of the user
 
 `UserLocationLayer(location: MapUserLocation(position:, accuracy:,
 heading:))` shows where the user is. The app gives the locations, from
@@ -1063,7 +1074,7 @@ ends it; pinch zoom keeps it and zooms around the location; turning the
 map leaves `heading` for `position`. `MapLocateButton(builder:)` gives the
 mode and a press that goes none → position → heading → position.
 
-### 4.12 Sky
+### 4.13 Sky
 
 Tilted past about 72°, the camera sees the horizon. Above it the map draws
 a sky; toward it the map fades into the haze of that sky.
@@ -1119,7 +1130,7 @@ are loaded and drawn. A layer draws at most 96 tiles at once (192 image
 tiles), the nearest first; that limit grows with `hazeEnd`, up to four
 times at 36 and beyond. Labels are shown up to `hazeStart`.
 
-### 4.13 Fonts, circles and heatmaps
+### 4.14 Fonts, circles and heatmaps
 
 **Fonts.** Labels are drawn by Flutter's text engine, in the platform's
 font unless a style names another: a font family the app declares in its
@@ -1178,7 +1189,7 @@ Every point spreads its weight as a bell that has faded out `radius` pixels
 away; where the bells add up to 1 the last color shows. Raise `intensity`
 where points are few.
 
-### 4.14 Style documents as a whole
+### 4.15 Style documents as a whole
 
 `MapStyleJson.loadDocument` (and `parseDocument`) turn a MapLibre style into
 map layers, in the order the style draws them:
@@ -1208,7 +1219,7 @@ GpuMap(
 )
 ```
 
-### 4.15 Names on a 3D model, and what a tap hits
+### 4.16 Names on a 3D model, and what a tap hits
 
 **Names.** `VectorTileLayer(labelsOnly: true)` draws only the labels and
 icons of its style: for names over image tiles or over a 3D model. Over a
@@ -1267,7 +1278,7 @@ and hit like any other tileset.
 Custom layers take part by overriding `MapLayerRenderer.hitTest`, which
 returns a `MapHit` (layer, position, altitude, distance).
 
-### 4.16 Data of your own: GeoJSON, lines, areas
+### 4.17 Data of your own: GeoJSON, lines, areas
 
 `MapData` holds features of the app: points, lines and polygons with
 properties. The map cuts them into vector tiles in memory and draws them
@@ -1367,6 +1378,7 @@ a line crosses the antimeridian the short way: its longitudes run on past
 ±180. Every shape of a `MapData` whose longitudes run past ±180 is drawn on
 both sides of the antimeridian, so a straight line across it is given as
 `[170, 190]` rather than `[170, -170]`, which goes the long way around.
+
 **Files.** `MapData` reads the files of GIS tools and GPS devices, in Dart
 on every platform (the web too) and without a native library:
 
@@ -1421,7 +1433,7 @@ how to convert the data (`ogr2ogr -t_srs EPSG:4326`). Without a declared
 system, a file whose bounds go beyond ±180° or ±90° is refused as
 projected.
 
-### 4.17 Markers and clusters
+### 4.18 Markers and clusters
 
 `MapMarker` (4.10) is a widget: right for a few markers with gestures or
 animations of their own. `MarkerLayer` draws markers on the GPU, as many
@@ -1475,6 +1487,7 @@ with `handlesDrags`, and the layer that was hit returns a `MapLayerDrag`
 (`alignment` bottom center, moved by `offset`) and keeps `margin` from the
 edges of the map, leaving its place if it has to; it is not shown while the
 place is out of view. Its look, pointer tail included, is the app's.
+
 **Totals.** `MapClustering.totals` gives every cluster totals of a
 property of its points, as further properties under the names given:
 
@@ -1511,9 +1524,9 @@ properties of a marker's feature, without the names its layer uses
 (`icon`, `anchor`, `label`, `sort`); `MapClustering` and `MapPin` compare
 them by value.
 
-### 4.18 What a tap hits on the map
+### 4.19 What a tap hits on the map
 
-Vector layers report what was tapped, like 3D Tiles layers do (4.15):
+Vector layers report what was tapped, like 3D Tiles layers do (4.16):
 
 ```dart
 VectorTileLayer(
@@ -1560,12 +1573,41 @@ once per style layer that draws it, also when it is cut into several
 tiles. 3D Tiles models are not listed. `position` is a place of the
 feature in the area.
 
+**Feature state.** Values that the app gives one feature, and that the
+style draws differently: a highlight under the mouse, a selection, a
+status. A style layer reads them with `Filter.state(key, [value])` (true
+by default); the controller keeps them:
+
+```dart
+const FillStyle(id: 'parks-hover', sourceLayer: 'park',
+    filter: Filter.state('hover'), color: ZoomColor(Color(0xFF66BB6A)))
+
+controller.setFeatureState(layer, id, {'hover': true});   // merged
+controller.setFeatureState(layer, id, {'hover': null});   // key removed
+controller.featureState(layer, id);                       // {'selected': true}
+controller.removeFeatureState(layer, id: id);             // all of it
+controller.removeFeatureState(layer);                     // of every feature
+```
+
+A feature is named by its id in the tiles; `MapFeatureHit.stateId` is
+that id, or for data of the app its place in the `MapData`. A state
+belongs to the tile source of the layer, so layers of one source share
+it; `sourceLayer:` keeps it to the features of one layer of the tiles.
+Values are numbers, texts and booleans. Style documents read
+`["feature-state", key]` in filters and `case` conditions, also inside
+`boolean` and compared with `==` or `!=`; a `case` becomes one style
+layer per branch, as for properties.
+
+A change builds again only the tiles that hold the feature, from the bytes
+the layer keeps; until a tile is ready its old mesh stays on screen, and
+its labels are kept when no symbol layer reads a state.
+
 A custom layer takes part through `MapLayer.handlesTaps` /
 `MapLayer.handleTap` and `MapLayerRenderer.hitTest`, in hover through
 `MapLayer.handlesHover`, `handleHover` and `hoverCursor`, and in
 `renderedFeatures` through `MapLayerRenderer.featuresIn`.
 
-### 4.19 Satellite images and traffic
+### 4.20 Satellite images and traffic
 
 There are no ready-made sources for satellite images and traffic: their
 providers need keys or have terms an app has to agree to. They are added as
@@ -1711,7 +1753,7 @@ A raster layer does not load a tile again while it is in view: traffic
 shows the state of the moment its tiles were loaded. Traffic does not
 belong in the cache.
 
-### 4.19 Tile archives: PMTiles and MBTiles
+### 4.21 Tile archives: PMTiles and MBTiles
 
 [PMTiles](https://docs.protomaps.com/pmtiles/) is one file that holds a
 whole tile set. A map reads only the parts it shows, with HTTP range
@@ -1766,7 +1808,7 @@ bytes of the tile or null; gzipped tiles (as MBTiles keeps vector tiles)
 are unpacked by the map. MBTiles counts rows from the south: the row of
 `TileId(z, x, y)` is `2^z - 1 - y`.
 
-### 4.19 A picture on four corners
+### 4.22 A picture on four corners
 
 `ImageOverlayLayer` lays one picture on the map: a scanned historic map, a
 floor plan, a drone photo, a weather chart. Its corners go on four places,
@@ -1822,7 +1864,7 @@ about 90 MB. Of an animated picture the first frame is shown. A new
 picture fades in over a quarter second; a changed picture replaces the old
 one when it is there.
 
-### 4.19 Indoor maps and floors
+### 4.23 Indoor maps and floors
 
 `IndoorLayer` shows the inside of buildings from
 [indoor=](https://indoorequal.org): OpenStreetMap data of rooms,
@@ -1866,7 +1908,7 @@ floors.select('-1');                                // from code
 | `floors` | A `MapFloorController`: the level shown, and the levels in view. |
 | `level` | The level shown without a controller; `'0'` by default. |
 | `language`, `fontFamily` | Names in a language (`name:de`), and their font. |
-| `onTap` | What was tapped: a room, a shop, a name (4.18). |
+| `onTap` | What was tapped: a room, a shop, a name (4.19). |
 
 Levels are written as OpenStreetMap writes them: `'0'` is the ground floor,
 `'1'` the one above, `'-1'` the one below, `'0.5'` a mezzanine. indoor= has
@@ -2073,6 +2115,7 @@ parser, and only a code of up to 64 plain characters gets into a message.
 `TileFetcher.fetch` makes it a `TileFetchException`, or no tile for
 `TileOutOfRange`; `MapCache` does not store a report (`isExceptionReport`)
 and prefers an old entry to it; region downloads count it as failed.
+
 An image overlay (`ImageOverlayLayer`) is drawn by
 `ImageOverlayRenderer` with `raster.fmat` too, on the tiles of the view
 that the picture lies on: the 16×16 quad of the raster tiles
@@ -2325,6 +2368,7 @@ base64, where of points closer together than a unit of the tile the first
 is kept. A shape that reaches past the east or west edge of the world is
 cut a second time, shifted by the width of the world, so that it shows on
 the other side of the antimeridian as well.
+
 Tiles carry the texts, numbers and booleans of the properties only
 (`ProjectedFeature.of`). Lists and dates, such as the heights and times of
 each point of a GPX track, are for the app: in tiles they would be written
@@ -2445,6 +2489,7 @@ offset; a patterned line carries its sprite rectangle in `color` and its
 opacity where other lines carry their dashes. The material has seven
 varyings of its own besides the seven of the engine; GLES 3 guarantees
 fifteen.
+
 ### 5.18 PMTiles archives
 
 `tiles/pmtiles.dart` reads version 3 of the
@@ -2483,7 +2528,8 @@ written from it, not ported:
 (`pmtilesProblem`) and resolves to a `ResolvedTileSource` with the archive;
 `fetch` reads tiles from the open reader. An archive that cannot be shown
 resolves to a source without tiles and is reported once.
-### 5.18 Levels and floors
+
+### 5.19 Levels and floors
 
 `style/levels.dart` reads level values (`levelsOf`): numbers, lists
 separated by `;`, ranges of whole levels, each level once and in one form
@@ -2509,6 +2555,29 @@ text such as `"0"`. For its tiles the filter compares one text; lists and
 ranges are for data of your own. A vector layer whose style layers all
 hide at the zoom of the view (indoor= before 17) downloads and draws no
 tiles.
+
+### 5.20 Feature state
+
+`MapController` keeps the states per `TileSource` (equal sources share
+them), keyed by source layer (null for all) and id, with a version and a
+log of the ids that changed (`_FeatureStates`; the log keeps the last
+4096 changes, beyond them every tile counts as changed). A style reads
+states when a layer's filter does (`Filter.readsState`, through `all`,
+`any` and `not`).
+
+A tile of such a style is built with the states of its source
+(`TileBuildJob.states`): `buildTileMesh` gives every decoded feature its
+state (`MvtFeature.state`, by its id or `$index`) before the filters run,
+and lists in `TileMeshData.stateIds` the features of the source layers
+that state filters look at. Each mesh keeps the state version it was
+built with. Every frame `_followStates` (`vector_tile_renderer.dart`)
+compares it with the controller: a mesh whose features changed is taken
+out of `_meshes` and kept in `_restated` as the stand-in of its key, so
+the next frame builds the key again and draws the old mesh until then; a
+mesh whose features did not change takes the new version. A mesh still
+being built is looked at once it is ready, since its states may be older
+than the change. `featureStatesChanged` on the controller asks the map
+for that frame.
 
 ## 6. Developing
 
@@ -2557,37 +2626,31 @@ number that the coverage badge of the README shows.
 ### 6.3 Tests
 
 Tests are in `test/`, one file per area. They test the logic that does not
-need a GPU: camera and viewport math, globe math, tile building from real
-tiles (`test/fixtures/`), style JSON, sprites, raster sources, terrain
-grids, hillshade, contours and their labels, 3D Tiles (tree, implicit
-tiling, formats, selection, placement, footprints, pressing), Draco point
-clouds (with an encoder in the test), the cache and downloads (with fake
-HTTP clients), sky colors, fonts, circles, heatmaps (with a small vector
-tile writer in the test), style documents, the features and property
-tables of 3D models (with glTF and b3dm files built in the test), and the
-widget's fallback without Flutter GPU, own data (GeoJSON, tile writer,
+need a GPU: camera and viewport math (padding included), globe math, tile
+building from real tiles (`test/fixtures/`), style JSON, sprites, raster
+sources, WMS and WMTS requests and their error reports, terrain grids,
+hillshade, contours and their labels, 3D Tiles (tree, implicit tiling,
+formats, selection, placement, footprints, pressing), Draco point clouds
+(with an encoder in the test), the cache and downloads (with fake HTTP
+clients), sky colors, fonts, circles, heatmaps (with a small vector tile
+writer in the test), style documents, the features and property tables of
+3D models (with glTF and b3dm files built in the test), and the widget's
+fallback without Flutter GPU. Further: own data (GeoJSON, tile writer,
 slicing, the layers made from shapes), lines (offsets, patterns,
 gradients, colors per point, trims, great circles, GeoJSON sources of style
-documents; `lines_test.dart`), clusters and markers, the feature
-query, taps, gesture switches, camera bounds and the idle event. `tooling_test.dart`
-slicing, the layers made from shapes), clusters and markers, the feature
-query, taps, gesture switches, camera bounds and the idle event, PMTiles
-archives (with an archive writer in `pmtiles_test.dart`, written from the
-specification, and a server of ranges). `tooling_test.dart`
-slicing, the layers made from shapes), clusters and markers, the feature
-query, taps, gesture switches, camera bounds and the idle event, image
-overlays (the perspective map, its corners, the tiles a picture lies on,
-its precision in 32-bit floats). `tooling_test.dart`
-slicing, the layers made from shapes), clusters and markers, the feature
-query, taps, gesture switches, camera bounds and the idle event, and the
-readers of files (KML, KMZ, GPX, TopoJSON, FlatGeobuf, shapefiles; the zip
-archives, FlatGeobuf files and shapefiles are written by small writers in
-the tests, the DEFLATE data by `dart:io`). `tooling_test.dart`
-slicing, the layers made from shapes), clusters and markers, the feature
-query, taps, gesture switches, camera bounds and the idle event, indoor
-maps (levels, the level filter, the floor controller and switcher, the
-indoor style, with tiles built in the test). `tooling_test.dart`
-tests the scripts in `tool/`.
+documents; `lines_test.dart`), clusters, their totals and markers, the
+feature query, taps, hover and features in an area, feature states,
+dragging markers and popups, gesture switches, the keyboard and semantics,
+camera bounds, the idle event and the map's events, controls, the location
+of the user, snapshots, PMTiles archives (with an archive writer in
+`pmtiles_test.dart`, written from the specification, and a server of
+ranges), image overlays (the perspective map, its corners, the tiles a
+picture lies on, its precision in 32-bit floats), the readers of files
+(KML, KMZ, GPX, TopoJSON, FlatGeobuf, shapefiles; the zip archives,
+FlatGeobuf files and shapefiles are written by small writers in the tests,
+the DEFLATE data by `dart:io`) and indoor maps (levels, the level filter,
+the floor controller and switcher, the indoor style, with tiles built in
+the test). `tooling_test.dart` tests the scripts in `tool/`.
 
 Practice:
 
@@ -2624,7 +2687,6 @@ command line at every `&`.
 | `shapes` | `1`: a route, an area with a hole and named places of the app's own |
 | `lines` | `1`: lines of every kind over Berlin: a gradient, colors per point, two routes side by side (offsets), arrows (a pattern), a trim that moves, and flights along great circles (zoom out) |
 | `file` | `kml`, `kmz`, `gpx`, `topojson`, `fgb`, `shp`: a small file of that format, made up for the example, read into `MapData` (places, paths and areas in the Tiergarten in Berlin); the camera fits it unless `lat` and `lng` are given |
-| `markers` | A number: that many markers on the GPU over Berlin; `cluster=0` shows them all |
 | `image` | `1`: a plan painted by the app, on four skewed corners around the place the map starts at |
 | `markers` | A number: that many markers on the GPU over Berlin; `cluster=0` shows them all. Every place has seats; a tap on a cluster shows their sum and the most in one place (`ClusterTotal`), then zooms in |
 | `indoor` | `1`: the floors of Berlin's main station from indoor=, with a floor switcher; needs `INDOOREQUAL_API_KEY` |
@@ -2634,6 +2696,7 @@ command line at every `&`.
 | `events` | `1`: prints when the camera comes to rest, and every map event (`controller.events`) |
 | `probe` | `1`: prints what lies under the middle of the screen (hit test); `probe=x,y` asks about that point |
 | `hover` | `1`: shows what the mouse is over in the line at the bottom (`onHover`) |
+| `state` | `1`: the named places of `shapes` light up under the mouse and stay marked once tapped (feature state) |
 | `drag` | `1`: the red widget marker and, with `markers`, the violet GPU marker on the Brandenburg Gate can be dragged |
 | `popup` | `1`: a tap on the vector map opens a popup with what was tapped (`MapPopup`) |
 | `location` | `1`: a made-up walk around the Tiergarten as the location of the user, with a locate button |
