@@ -446,6 +446,29 @@ GpuMap(
 )
 ```
 
+### Location of the user
+
+Give the location of the device to `UserLocationLayer`. Use any location
+plugin. The package does not ask for permissions.
+
+```dart
+GpuMap(
+  controller: controller,
+  layers: [
+    const VectorTileLayer(),
+    UserLocationLayer(
+      location: MapUserLocation(position: here, accuracy: 12, heading: 80),
+    ),
+  ],
+)
+```
+
+The layer shows a dot, a circle for the accuracy, and a cone for the
+heading. Set `controller.followMode` to `MapFollowMode.position` to keep the
+location in the center. `MapFollowMode.heading` also turns the map to the
+heading. A drag of the map stops the follow mode. `MapLocateButton` gives
+the logic for a button that changes the mode.
+
 ### Camera limits and events
 
 ```dart

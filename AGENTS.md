@@ -68,7 +68,7 @@ State: version 0.1.1.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 582 tests, no GPU and no network needed |
+| Tests | `test/`, 594 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -856,6 +856,32 @@ Each rebuilds when the camera changes. Put them in `GpuMap.children`
 (returning a `Positioned`) or anywhere below the map: they find the
 controller with `GpuMap.controllerOf`.
 
+### 4.11b Location of the user
+
+`UserLocationLayer(location: MapUserLocation(position:, accuracy:,
+heading:))` shows where the user is. The app gives the locations, from
+`geolocator`, `location` or a recorded track; the package asks for no
+permission and has no plugin for it. Null draws nothing.
+
+* A dot (`UserLocationStyle`: color, rim, size), a circle as large as the
+  accuracy in meters (left out when it is smaller than the dot) and a cone
+  toward the heading. They are a mesh of `puck.fmat` built again each frame
+  around the place (`buildPuckMesh` in `geometry/puck_mesh.dart`), each
+  corner at the height of the ground there, so they lie on terrain and in
+  tilted views; they bend with the globe and are hidden behind hills and
+  buildings.
+* The dot glides to a new location (and the cone turns) instead of
+  jumping; a location more than 2 km away is a jump.
+* `dotBuilder` puts a widget of the app's own in place of the dot, centered
+  on the gliding location (through `MapLayerRenderer.overlay`).
+
+**Following.** `controller.followMode`: `MapFollowMode.none`, `position`
+(the location stays in the middle of the view, or of the padding) or
+`heading` (also turned so that the heading points up). A drag of the map
+ends it; pinch zoom keeps it and zooms around the location; turning the
+map leaves `heading` for `position`. `MapLocateButton(builder:)` gives the
+mode and a press that goes none → position → heading → position.
+
 ### 4.12 Sky
 
 Tilted past about 72°, the camera sees the horizon. Above it the map draws
@@ -1618,6 +1644,7 @@ committed or published.
 | `points.fmat` | Point clouds (one quad per point) |
 | `tiles3d.fmat` | Unlit textured 3D Tiles that bend with the globe (sRGB to linear in the shader) |
 | `globe.fmat` | The opaque body of the globe |
+| `puck.fmat` | The location of the user (dot, accuracy circle, heading cone) |
 
 Each file starts with a comment that lists its vertex streams. The builders
 in `geometry/` and the materials share that layout; change both together.
@@ -1724,6 +1751,7 @@ command line at every `&`.
 | `hover` | `1`: shows what the mouse is over in the line at the bottom (`onHover`) |
 | `drag` | `1`: the red widget marker and, with `markers`, the violet GPU marker on the Brandenburg Gate can be dragged |
 | `popup` | `1`: a tap on the vector map opens a popup with what was tapped (`MapPopup`) |
+| `location` | `1`: a made-up walk around the Tiergarten as the location of the user, with a locate button |
 | `features` | `1`: prints how many features of each style layer are drawn, whenever a view is drawn (`renderedFeatures`) |
 | `ui` | `0`: the map without the buttons, for recordings |
 | `lat`, `lng`, `zoom`, `pitch`, `bearing` | The camera |

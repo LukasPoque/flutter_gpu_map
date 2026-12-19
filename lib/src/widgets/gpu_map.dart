@@ -984,6 +984,7 @@ class _GpuMapState extends State<GpuMap>
                           loadingBuilder: (_, _) => const SizedBox.expand(),
                         ),
                 ),
+                for (final renderer in _renderers) ?renderer.overlay,
                 ...widget.children,
                 ?_dragPreview,
                 if (widget.attributionBuilder case final build?)

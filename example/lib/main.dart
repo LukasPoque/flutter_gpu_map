@@ -248,6 +248,43 @@ class _MapPageState extends State<MapPage> {
   /// with what was tapped.
   bool _drag = false;
   bool _popups = false;
+
+  /// `&location=1`: a made-up walk around the Tiergarten as the location of
+  /// the user, one place a second, with an accuracy and a heading.
+  Timer? _walk;
+  MapUserLocation? _here;
+
+  void _startWalk() {
+    const center = LatLng(52.5145, 13.3600);
+    var step = 0;
+    void next() {
+      // A loop of about 1.4 km, once around in four minutes.
+      final a = step / 240 * 2 * math.pi;
+      final position = LatLng(
+        center.latitude + 0.0025 * math.cos(a),
+        center.longitude + 0.0045 * math.sin(a),
+      );
+      // Moving clockwise: the heading is along the loop.
+      final heading =
+          (math.atan2(math.cos(a) * 0.0045 * 0.61, -math.sin(a) * 0.0025) *
+                  180 /
+                  math.pi +
+              360) %
+          360;
+      setState(
+        () => _here = MapUserLocation(
+          position: position,
+          accuracy: 12 + 10 * math.sin(step / 7),
+          heading: heading,
+        ),
+      );
+      step++;
+    }
+
+    next();
+    _walk = Timer.periodic(const Duration(seconds: 1), (_) => next());
+  }
+
   LatLng _redPin = _brandenburgGate;
   MapFeatureHit? _popup;
   StreamSubscription<MapEvent>? _eventSubscription;
@@ -450,6 +487,7 @@ class _MapPageState extends State<MapPage> {
     _hoverInfo = query['hover'] == '1';
     _listFeatures = query['features'] == '1';
     _drag = query['drag'] == '1';
+    if (query['location'] == '1') _startWalk();
     _popups = query['popup'] == '1';
     if (_events || _listFeatures) {
       // What the map loads: layers that are ready, views that are drawn,
@@ -638,6 +676,7 @@ class _MapPageState extends State<MapPage> {
 
   @override
   void dispose() {
+    _walk?.cancel();
     _eventSubscription?.cancel();
     _controller.dispose();
     super.dispose();
@@ -974,6 +1013,7 @@ class _MapPageState extends State<MapPage> {
         },
       ),
     if (_hillshade && !_photorealistic) const HillshadeLayer(),
+    if (_here case final here?) UserLocationLayer(location: here),
     if (_contours && !_photorealistic) ContourLayer(labelFontFamily: _font),
     if (_trails case final kind? when !_photorealistic)
       RasterTileLayer(source: RasterSources.waymarkedTrails(kind)),
@@ -1182,6 +1222,20 @@ class _MapPageState extends State<MapPage> {
                                   onPressed: resetNorth,
                                 ),
                           ),
+                          if (_here != null)
+                            MapLocateButton(
+                              builder: (context, mode, onPressed) => _MapButton(
+                                icon: switch (mode) {
+                                  MapFollowMode.none =>
+                                    Icons.location_searching,
+                                  MapFollowMode.position => Icons.my_location,
+                                  MapFollowMode.heading =>
+                                    Icons.assistant_navigation,
+                                },
+                                tooltip: 'Follow my location',
+                                onPressed: onPressed,
+                              ),
+                            ),
                           MapZoomButtons(
                             builder: (context, zoom) => Column(
                               mainAxisSize: MainAxisSize.min,

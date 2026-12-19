@@ -13,6 +13,20 @@ import 'map_camera.dart';
 import 'map_globe.dart';
 import 'map_viewport.dart';
 
+/// How the camera follows the location of the user (see
+/// `UserLocationLayer`).
+enum MapFollowMode {
+  /// The camera stays where the user puts it.
+  none,
+
+  /// The camera keeps the location in the middle of the view.
+  position,
+
+  /// The camera keeps the location in the middle and turns the map so that
+  /// the user's heading points up.
+  heading,
+}
+
 /// Moves a `GpuMap` and reports where it is looking.
 ///
 /// Create one, hand it to the map, and call it from anywhere:
@@ -96,6 +110,33 @@ class MapController extends ChangeNotifier {
     if (value == _padding) return;
     _padding = value;
     notifyListeners();
+  }
+
+  MapFollowMode _followMode = MapFollowMode.none;
+
+  /// Whether the camera follows the location of the user that a
+  /// `UserLocationLayer` of the map shows. A drag of the map ends it;
+  /// zooming keeps it, around the location; turning the map ends
+  /// [MapFollowMode.heading] and keeps following the position.
+  MapFollowMode get followMode => _followMode;
+
+  set followMode(MapFollowMode value) {
+    if (value == _followMode) return;
+    _followMode = value;
+    notifyListeners();
+  }
+
+  /// Called by the layer of the user's location while the camera follows
+  /// it: moves the center to [center] and, in [MapFollowMode.heading],
+  /// turns the map to [heading]. Zoom, tilt and running zooms stay.
+  @internal
+  void follow(LatLng center, {double? heading}) {
+    _set(
+      _camera.copyWith(
+        center: center,
+        bearing: _followMode == MapFollowMode.heading ? heading : null,
+      ),
+    );
   }
 
   /// The size of the attached map in logical pixels, or null while the
@@ -333,6 +374,7 @@ class MapController extends ChangeNotifier {
   /// Moves the map so that the ground under screen point [from] ends up
   /// under [to], the way a finger drags it.
   void drag(Offset from, Offset to) {
+    followMode = MapFollowMode.none;
     final first = viewport;
     if (first == null) return;
     // On the globe one step is not exact: the place that was grabbed is
@@ -382,6 +424,9 @@ class MapController extends ChangeNotifier {
   /// Turns the map by [degrees] clockwise around [focal] (the center of the
   /// map by default).
   void rotateBy(double degrees, {Offset? focal}) {
+    if (_followMode == MapFollowMode.heading) {
+      followMode = MapFollowMode.position;
+    }
     _around(focal, (c) => c.copyWith(bearing: c.bearing + degrees));
   }
 
@@ -429,6 +474,8 @@ class MapController extends ChangeNotifier {
   // [focal] stays where it was.
   void _around(Offset? focal, MapCamera Function(MapCamera) change) {
     final size = _size;
+    // While following, the location stays in the middle.
+    if (_followMode != MapFollowMode.none) focal = null;
     if (focal == null || size == null) {
       _set(change(_camera));
       return;

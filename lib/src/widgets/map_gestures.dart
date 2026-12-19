@@ -301,7 +301,11 @@ class _MapGesturesState extends State<MapGestures> {
       return;
     }
 
-    if (_on.drag) _controller.drag(_lastFocal, focal);
+    // While the camera follows the user's location, two fingers zoom and
+    // turn around it and do not pan.
+    if (_on.drag && _controller.followMode == MapFollowMode.none) {
+      _controller.drag(_lastFocal, focal);
+    }
     if (_on.pinchZoom && details.scale > 0 && _lastScale > 0) {
       final zoom = math.log(details.scale / _lastScale) / math.ln2;
       if (zoom != 0) _controller.zoomBy(zoom, focal: focal);

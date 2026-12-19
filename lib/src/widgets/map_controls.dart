@@ -321,3 +321,58 @@ class MapZoomButtons extends StatelessWidget {
     );
   }
 }
+
+/// The logic of a button that makes the camera follow the location of the
+/// user (see `UserLocationLayer`). The app draws it.
+///
+/// Each press goes from not following to following the place, from there
+/// to following the heading as well, and from the heading back to the
+/// place. A drag of the map ends following.
+///
+/// ```dart
+/// MapLocateButton(
+///   builder: (context, mode, onPressed) => Positioned(
+///     right: 16,
+///     bottom: 96,
+///     child: IconButton(
+///       onPressed: onPressed,
+///       icon: Icon(switch (mode) {
+///         MapFollowMode.none => Icons.location_searching,
+///         MapFollowMode.position => Icons.my_location,
+///         MapFollowMode.heading => Icons.navigation,
+///       }),
+///     ),
+///   ),
+/// )
+/// ```
+class MapLocateButton extends StatelessWidget {
+  /// Creates a locate button drawn by [builder].
+  const MapLocateButton({super.key, required this.builder});
+
+  /// Draws the button, given how the camera follows now and what a press
+  /// does.
+  final Widget Function(
+    BuildContext context,
+    MapFollowMode mode,
+    VoidCallback onPressed,
+  )
+  builder;
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = GpuMap.controllerOf(context);
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final mode = controller.followMode;
+        return builder(context, mode, () {
+          controller.followMode = switch (mode) {
+            MapFollowMode.none => MapFollowMode.position,
+            MapFollowMode.position => MapFollowMode.heading,
+            MapFollowMode.heading => MapFollowMode.position,
+          };
+        });
+      },
+    );
+  }
+}

@@ -74,6 +74,7 @@ More start parameters:
 | `hover=1` | Shows what the mouse is over in the line at the bottom (`onHover`). |
 | `drag=1` | The red marker (a widget) and, with `markers=`, the violet marker on the Brandenburg Gate (on the GPU) can be dragged. |
 | `popup=1` | A tap on the vector map opens a popup with what was tapped (`MapPopup`). |
+| `location=1` | A made-up walk around the Tiergarten as the location of the user (`UserLocationLayer`), with a button that makes the camera follow it. |
 | `features=1` | Prints how many features of each style layer are drawn, whenever a view is drawn (`renderedFeatures`). |
 | `ui=0` | Shows the map without the buttons, for recordings. |
 | `haze=10,25` | Where the map fades into the sky and where it ends, in camera distances (5 and 9 without it). |

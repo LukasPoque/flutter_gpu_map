@@ -1,5 +1,14 @@
 ## Unreleased
 
+* The location of the user: `UserLocationLayer` draws a dot, an accuracy
+  circle in meters and a heading cone from a `MapUserLocation` that the
+  app gives (from any location plugin; the package asks for no
+  permission). They lie on the ground and on terrain, bend with the globe,
+  glide to a new location, and can take a look of their own
+  (`UserLocationStyle`, `dotBuilder`). `MapController.followMode`
+  (`MapFollowMode.position`, `heading`) keeps the location in the middle,
+  and the map turned to the heading; a drag of the map ends it.
+  `MapLocateButton` gives the logic of a button for it.
 * Controls without a look of their own: `MapCompass` (the bearing and a way
   back to north), `MapScaleBar` (a round distance and its length, in
   `MapScaleUnits.metric`, `imperial`, `nautical` or `both`) and

@@ -32,6 +32,8 @@ export 'src/layers/heatmap_layer.dart';
 export 'src/layers/hillshade_layer.dart' show HillshadeLayer;
 export 'src/layers/map_event.dart' hide RenderTracker;
 export 'src/layers/map_hit.dart';
+export 'src/layers/user_location_layer.dart';
+export 'src/geometry/puck_mesh.dart' show UserLocationStyle;
 export 'src/layers/map_layer.dart';
 export 'src/layers/marker_layer.dart';
 export 'src/layers/raster_tile_layer.dart';

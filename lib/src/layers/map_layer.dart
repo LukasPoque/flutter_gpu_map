@@ -205,6 +205,11 @@ abstract class MapLayerRenderer<T extends MapLayer> {
   /// Called before every frame the map draws.
   void frame(MapFrame frame);
 
+  /// A widget the map shows over itself for this layer, in its stack (a
+  /// `Positioned`), below `GpuMap.children`; it keeps itself up to date.
+  /// Null by default.
+  Widget? get overlay => null;
+
   /// What this layer draws in [area] of the screen: everything a tap could
   /// hit there, each feature once. For `MapController.renderedFeatures`.
   /// Empty by default.
