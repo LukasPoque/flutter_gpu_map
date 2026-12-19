@@ -635,6 +635,32 @@ class MapController extends ChangeNotifier {
   @internal
   MapHit? Function(Offset point)? hitTester;
 
+  /// Set by the map: asks its layers what they draw in an area of the
+  /// screen.
+  @internal
+  List<MapHit> Function(Rect area)? featureQuerier;
+
+  /// Everything the layers draw in [area] of the screen (the whole map when
+  /// left out): the features of vector maps and of the app's own data, the
+  /// labels and markers that show, each feature once per style layer that
+  /// draws it. Empty before the map is laid out.
+  ///
+  /// For a list beside the map of what is in view, or a box selection:
+  ///
+  /// ```dart
+  /// final shops = controller
+  ///     .renderedFeatures()
+  ///     .whereType<MapFeatureHit>()
+  ///     .where((hit) => hit.properties['class'] == 'shop');
+  /// ```
+  ///
+  /// Models of 3D Tiles layers are not listed; ask [hitTest] for them.
+  List<MapHit> renderedFeatures({Rect? area}) {
+    final size = _size, query = featureQuerier;
+    if (size == null || query == null) return const [];
+    return query(area ?? Offset.zero & size);
+  }
+
   /// What lies under screen point [point]: the nearest thing a layer of the
   /// map can tell about, such as the model of a 3D Tiles layer with the
   /// feature that was hit and its properties (a `Tiles3DHit`). Null when

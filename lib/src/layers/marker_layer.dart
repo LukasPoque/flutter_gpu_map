@@ -207,6 +207,8 @@ class MarkerLayer extends VectorTileLayer {
     this.onClusterTap,
     super.maxCachedTiles,
     super.onTap,
+    super.onHover,
+    super.cursor,
   });
 
   /// The markers.

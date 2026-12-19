@@ -359,6 +359,25 @@ VectorTileLayer(
 parameter. `MapController.hitTest` gives the same data for each point of the
 screen.
 
+Use `onHover` to know what the mouse is over. The layer calls it with
+`null` when the mouse leaves. A layer with `onTap` shows a hand cursor.
+
+```dart
+VectorTileLayer(
+  onHover: (hit) => setState(() => hovered = hit?.properties['name']),
+  cursor: SystemMouseCursors.click,
+)
+```
+
+`MapController.renderedFeatures` gives all features in the view, or in an
+area of the screen:
+
+```dart
+final shops = controller
+    .renderedFeatures(area: const Rect.fromLTWH(0, 0, 200, 200))
+    .whereType<MapFeatureHit>();
+```
+
 ### Camera limits and events
 
 ```dart

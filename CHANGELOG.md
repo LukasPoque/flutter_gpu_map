@@ -1,5 +1,15 @@
 ## Unreleased
 
+* Hover: `onHover` on `VectorTileLayer`, `DataLayer`, `PolylineLayer`,
+  `PolygonLayer`, `MarkerLayer` and `Tiles3DLayer` tells what the mouse is
+  over (on the web and on desktops), and null when it leaves; each layer
+  hears of its own features. `cursor` sets the mouse cursor over a layer;
+  a layer with `onTap` shows a hand by default. Custom layers take part
+  through `MapLayer.handlesHover`, `handleHover` and `hoverCursor`.
+* `MapController.renderedFeatures` lists what the layers draw in an area of
+  the screen, or in the whole view: features of vector maps and own data,
+  and the labels and markers that show. `MapViewport.groundUnder` gives the
+  ground under a screen rectangle.
 * `MapController.events`: a stream of what happens while the map loads.
   `MapLayerReady` when a layer has its tile source, sprite sheet or
   tileset; `MapRendered` once everything in view is drawn and the camera

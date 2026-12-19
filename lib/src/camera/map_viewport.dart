@@ -1,5 +1,5 @@
 import 'dart:math' as math;
-import 'dart:ui' show Offset, Size;
+import 'dart:ui' show Offset, Rect, Size;
 
 import 'package:flutter/painting.dart' show EdgeInsets;
 import 'package:vector_math/vector_math.dart' show Matrix4;
@@ -578,6 +578,45 @@ class MapViewport {
       );
     }
     return LatLngBounds.fromPoints(points);
+  }
+
+  /// The ground under the screen rectangle [area], as scene positions
+  /// ([x], [z]) going around it. Edges that reach above the horizon or
+  /// beyond [farDistance] end where the map ends. Empty when nothing of
+  /// the area shows ground.
+  List<({double x, double z})> groundUnder(Rect area) {
+    final points = <({double x, double z})>[];
+    // The corners, and on the globe also the middles of the edges, which
+    // bend.
+    final steps = globe.isFlat ? 1 : 4;
+    final ring = <Offset>[
+      for (var i = 0; i < steps; i++)
+        Offset.lerp(area.topLeft, area.topRight, i / steps)!,
+      for (var i = 0; i < steps; i++)
+        Offset.lerp(area.topRight, area.bottomRight, i / steps)!,
+      for (var i = 0; i < steps; i++)
+        Offset.lerp(area.bottomRight, area.bottomLeft, i / steps)!,
+      for (var i = 0; i < steps; i++)
+        Offset.lerp(area.bottomLeft, area.topLeft, i / steps)!,
+    ];
+    for (final point in ring) {
+      var s = screenToScene(point);
+      if (globe.isFlat &&
+          (s == null || _groundDistance(s.x, s.z) > farDistance)) {
+        // Above the horizon or beyond the fade: where the map ends along
+        // the same direction.
+        final xc = (point.dx - _cx) / _distancePixels;
+        final dirX = _fx + rightX * xc, dirZ = _fz + rightZ * xc;
+        final length = math.sqrt(dirX * dirX + dirZ * dirZ);
+        s = (
+          x: eyeX + dirX / length * farDistance,
+          y: centerElevation,
+          z: eyeZ + dirZ / length * farDistance,
+        );
+      }
+      if (s != null) points.add((x: s.x, z: s.z));
+    }
+    return points.length < 3 ? const [] : points;
   }
 
   /// What of the globe is in view: the places under the edges of the

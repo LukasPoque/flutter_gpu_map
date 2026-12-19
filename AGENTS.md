@@ -68,7 +68,7 @@ State: version 0.1.1.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 544 tests, no GPU and no network needed |
+| Tests | `test/`, 563 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -1168,8 +1168,29 @@ first, then what is nearest to the camera, then the later layer.
 `GpuMap.onTap` is called as before, with the place on a building when one
 was hit.
 
+**Hover.** `onHover` (on `VectorTileLayer` and the layers made from it,
+and on `Tiles3DLayer`) is called while the mouse moves over what the layer
+draws, with the same kind of hit as a tap, and once with null when it
+leaves. Each layer hears of its own features, whatever lies above them:
+a route of the app under a label of the base map still reports the
+route. The map hit-tests the layers that want hover at most once per frame
+and again when the camera moves under a resting mouse. `cursor` is the
+mouse cursor over the layer; a layer with `onTap` shows
+`SystemMouseCursors.click` by default.
+
+**Everything in an area.** `controller.renderedFeatures({Rect? area})`
+lists what the layers draw there (the whole view without an area): the
+features of vector layers that lie on the ground under the area (an area
+that overlaps, a line that crosses it, a point in it, a building by its
+footprint) and the labels and markers that show in it. Each feature comes
+once per style layer that draws it, also when it is cut into several
+tiles. 3D Tiles models are not listed. `position` is a place of the
+feature in the area.
+
 A custom layer takes part through `MapLayer.handlesTaps` /
-`MapLayer.handleTap` and `MapLayerRenderer.hitTest`.
+`MapLayer.handleTap` and `MapLayerRenderer.hitTest`, in hover through
+`MapLayer.handlesHover`, `handleHover` and `hoverCursor`, and in
+`renderedFeatures` through `MapLayerRenderer.featuresIn`.
 
 ## 5. How it works
 
@@ -1663,6 +1684,8 @@ command line at every `&`.
 | `gestures` | `flat`: no turning and tilting |
 | `events` | `1`: prints when the camera comes to rest, and every map event (`controller.events`) |
 | `probe` | `1`: prints what lies under the middle of the screen (hit test); `probe=x,y` asks about that point |
+| `hover` | `1`: shows what the mouse is over in the line at the bottom (`onHover`) |
+| `features` | `1`: prints how many features of each style layer are drawn, whenever a view is drawn (`renderedFeatures`) |
 | `ui` | `0`: the map without the buttons, for recordings |
 | `lat`, `lng`, `zoom`, `pitch`, `bearing` | The camera |
 | `base` | `vector`, `cyclingVector`, `osm`, `topo`, `cycle`, `humanitarian` |

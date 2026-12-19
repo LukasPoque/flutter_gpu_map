@@ -1,5 +1,6 @@
 import 'dart:async';
-import 'dart:ui' show Color, Offset;
+import 'dart:math' as math;
+import 'dart:ui' show Color, Offset, Rect;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_scene/gpu.dart' as gpu;
@@ -1033,7 +1034,25 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   }
 
   /// The label or marker under [point], if one shows there.
-  MapFeatureHit? _labelHit(MapViewport viewport, Offset point) {
+  MapFeatureHit? _labelHit(MapViewport viewport, Offset point) => _labelHits(
+    viewport,
+    (left, top, right, bottom) =>
+        point.dx >= left - 2 &&
+        point.dy >= top - 2 &&
+        point.dx <= right + 2 &&
+        point.dy <= bottom + 2,
+    first: true,
+  ).firstOrNull;
+
+  /// The labels and markers that show where [inside] says, the last one
+  /// drawn (the one on top) first; with [first] only that one.
+  List<MapFeatureHit> _labelHits(
+    MapViewport viewport,
+    bool Function(double left, double top, double right, double bottom)
+    inside, {
+    bool first = false,
+  }) {
+    final hits = <MapFeatureHit>[];
     for (final entry in _slots.entries) {
       final labels = entry.value.labels;
       if (labels == null) continue;
@@ -1055,15 +1074,11 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
           viewport,
         )?.boxes;
         if (boxes == null) continue;
-        var inside = false;
-        for (var b = 0; b + 3 < boxes.length && !inside; b += 4) {
-          inside =
-              point.dx >= boxes[b] - 2 &&
-              point.dy >= boxes[b + 1] - 2 &&
-              point.dx <= boxes[b + 2] + 2 &&
-              point.dy <= boxes[b + 3] + 2;
+        var found = false;
+        for (var b = 0; b + 3 < boxes.length && !found; b += 4) {
+          found = inside(boxes[b], boxes[b + 1], boxes[b + 2], boxes[b + 3]);
         }
-        if (!inside) continue;
+        if (!found) continue;
         final index = sprite.styleIndex;
         if (index < 0 || index >= _style.layers.length) continue;
         final styleLayer = _style.layers[index];
@@ -1077,18 +1092,98 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
           y: 0.5 - sprite.z / mesh.tileSize,
         );
         if (feature == null) continue;
-        return _hit(
-          viewport,
-          styleLayer,
-          feature,
-          x: originX + sprite.x,
-          y: sprite.y,
-          z: originZ + sprite.z,
-          overlay: true,
+        hits.add(
+          _hit(
+            viewport,
+            styleLayer,
+            feature,
+            x: originX + sprite.x,
+            y: sprite.y,
+            z: originZ + sprite.z,
+            overlay: true,
+          ),
+        );
+        if (first) return hits;
+      }
+    }
+    return hits;
+  }
+
+  @override
+  List<MapHit> featuresIn(MapViewport viewport, Rect area) {
+    if (!isAttached) return const [];
+    final hits = <MapHit>[];
+    final seen = <String>{};
+    void add(MapFeatureHit hit) {
+      // A feature is cut into the tiles it crosses: once is enough.
+      final key = '${hit.styleLayer.id}|${hit.id}|${hit.properties}';
+      if (seen.add(key)) hits.add(hit);
+    }
+
+    if (_hasLabels) {
+      _labelHits(
+        viewport,
+        (left, top, right, bottom) =>
+            right >= area.left &&
+            left <= area.right &&
+            bottom >= area.top &&
+            top <= area.bottom,
+      ).forEach(add);
+    }
+    if (layer.labelsOnly) return hits;
+    final ground = viewport.groundUnder(area);
+    if (ground.isEmpty) return hits;
+    final zoom = viewport.camera.zoom;
+    final done = <(int, _TileMesh)>{};
+    for (final (wrap, mesh, _) in _slots.keys) {
+      if (!done.add((wrap, mesh))) continue;
+      final tile = _tileOf(mesh.id);
+      if (tile == null) continue;
+      final m = 1 << mesh.id.z;
+      final fractions = [
+        for (final p in ground) ...[
+          (viewport.centerX + p.x / WebMercator.worldSize - wrap) * m -
+              mesh.id.x,
+          (viewport.centerY - p.z / WebMercator.worldSize) * m - mesh.id.y,
+        ],
+      ];
+      var minX = double.infinity, minY = double.infinity;
+      var maxX = double.negativeInfinity, maxY = double.negativeInfinity;
+      for (var i = 0; i + 1 < fractions.length; i += 2) {
+        minX = math.min(minX, fractions[i]);
+        maxX = math.max(maxX, fractions[i]);
+        minY = math.min(minY, fractions[i + 1]);
+        maxY = math.max(maxY, fractions[i + 1]);
+      }
+      // Vector tiles carry a little beyond their edges.
+      if (maxX < -0.1 || minX > 1.1 || maxY < -0.1 || minY > 1.1) continue;
+      for (final found in findFeaturesIn(
+        tile,
+        _style,
+        area: fractions,
+        zoom: zoom,
+      )) {
+        final extent = tile.layers[found.layer.sourceLayer]?.extent ?? 4096;
+        final place = placeIn(found.feature, fractions, extent);
+        final x =
+            ((mesh.id.x + place.x) / m + wrap - viewport.centerX) *
+            WebMercator.worldSize;
+        final z =
+            -((mesh.id.y + place.y) / m - viewport.centerY) *
+            WebMercator.worldSize;
+        add(
+          _hit(
+            viewport,
+            found.layer,
+            found.feature,
+            x: x,
+            y: viewport.sceneHeightAt(x, z),
+            z: z,
+          ),
         );
       }
     }
-    return null;
+    return hits;
   }
 
   @override

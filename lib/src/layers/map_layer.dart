@@ -1,6 +1,7 @@
-import 'dart:ui' show Color, Offset;
+import 'dart:ui' show Color, Offset, Rect;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show MouseCursor;
 import 'package:flutter_scene/scene.dart';
 import 'package:http/http.dart' as http;
 
@@ -28,6 +29,19 @@ abstract class MapLayer {
   /// Called by the map when a tap hit this layer first: tells whoever
   /// asked the layer for taps. [controller] is the map's.
   void handleTap(MapHit hit, MapController controller) {}
+
+  /// Whether the layer wants to know what the mouse is over (on the web and
+  /// on desktops): the map then hit-tests this layer as the mouse moves.
+  bool get handlesHover => false;
+
+  /// Called by the map while the mouse moves over something this layer
+  /// draws, with what it is over, and once with null when it leaves.
+  /// [controller] is the map's.
+  void handleHover(MapHit? hit, MapController controller) {}
+
+  /// The mouse cursor over something this layer draws;
+  /// [MouseCursor.defer] leaves the cursor as it is.
+  MouseCursor get hoverCursor => MouseCursor.defer;
 
   /// Creates the object that draws this layer. Called once when the layer
   /// first appears in a map; later rebuilds update that renderer through
@@ -162,6 +176,11 @@ abstract class MapLayerRenderer<T extends MapLayer> {
 
   /// Called before every frame the map draws.
   void frame(MapFrame frame);
+
+  /// What this layer draws in [area] of the screen: everything a tap could
+  /// hit there, each feature once. For `MapController.renderedFeatures`.
+  /// Empty by default.
+  List<MapHit> featuresIn(MapViewport viewport, Rect area) => const [];
 
   /// Whether the layer is still waiting for data of the current view
   /// (tiles, a style, a tileset) or still fading it in. The map reports

@@ -71,6 +71,8 @@ More start parameters:
 | `gestures=flat` | No turning and tilting (`MapInteractions`). |
 | `events=1` | Prints when the camera comes to rest (`onCameraIdle`), and what the map loads: layers that are ready, views that are drawn, failed downloads (`controller.events`). |
 | `probe=1` | Prints what lies under the middle of the screen, as a tap there would; `probe=x,y` asks about that point. |
+| `hover=1` | Shows what the mouse is over in the line at the bottom (`onHover`). |
+| `features=1` | Prints how many features of each style layer are drawn, whenever a view is drawn (`renderedFeatures`). |
 | `ui=0` | Shows the map without the buttons, for recordings. |
 | `haze=10,25` | Where the map fades into the sky and where it ends, in camera distances (5 and 9 without it). |
 

@@ -236,6 +236,11 @@ class _MapPageState extends State<MapPage> {
   bool _bounded = false;
   bool _flatGestures = false;
   bool _events = false;
+
+  /// `&hover=1` shows what the mouse is over; `&features=1` prints what the
+  /// map draws in view whenever a view is completely drawn.
+  bool _hoverInfo = false;
+  bool _listFeatures = false;
   StreamSubscription<MapEvent>? _eventSubscription;
 
   /// `&padding=0,0,0,300` (left, top, right, bottom): a panel covers that
@@ -433,12 +438,15 @@ class _MapPageState extends State<MapPage> {
     }
     _flatGestures = query['gestures'] == 'flat';
     _events = query['events'] == '1';
-    if (_events) {
+    _hoverInfo = query['hover'] == '1';
+    _listFeatures = query['features'] == '1';
+    if (_events || _listFeatures) {
       // What the map loads: layers that are ready, views that are drawn,
       // downloads that failed (without keys).
-      _eventSubscription = _controller.events.listen(
-        (event) => debugPrint('Event: $event'),
-      );
+      _eventSubscription = _controller.events.listen((event) {
+        if (_events) debugPrint('Event: $event');
+        if (_listFeatures && event is MapRendered) _printFeatures();
+      });
     }
     _markers = _randomMarkers(int.tryParse(query['markers'] ?? '') ?? 0);
     _cluster = query['cluster'] != '0';
@@ -695,8 +703,19 @@ class _MapPageState extends State<MapPage> {
   /// what it is.
   void _onFeatureTap(MapFeatureHit hit) {
     debugPrint('Hit: $hit');
+    setState(() => _cacheStatus = _describe(hit));
+  }
+
+  /// The mouse over something of the vector map (`&hover=1`).
+  void _onFeatureHover(MapFeatureHit? hit) {
+    final what = hit == null ? '' : 'Over: ${_describe(hit)}';
+    if (what != _cacheStatus) setState(() => _cacheStatus = what);
+  }
+
+  /// What a feature of the map or of the app's own data is, in a line.
+  String _describe(MapFeatureHit hit) {
     final layer = hit.layer;
-    final what = switch (layer) {
+    return switch (layer) {
       PolylineLayer() =>
         'Line ${layer.polylines.indexOf(layer.polylineOf(hit)!)}',
       PolygonLayer() => 'Area ${layer.polygons.indexOf(layer.polygonOf(hit)!)}',
@@ -706,7 +725,23 @@ class _MapPageState extends State<MapPage> {
             '${hit.properties['name'] == null ? '' : ' · ${hit.properties['name']}'}'
             '${hit.properties['class'] == null ? '' : ' · ${hit.properties['class']}'}',
     };
-    setState(() => _cacheStatus = what);
+  }
+
+  /// Prints how many features of each style layer are drawn in view
+  /// (`&features=1`).
+  void _printFeatures() {
+    final counts = <String, int>{};
+    for (final hit in _controller.renderedFeatures()) {
+      final name = hit is MapFeatureHit ? hit.styleLayer.id : '${hit.layer}';
+      counts[name] = (counts[name] ?? 0) + 1;
+    }
+    final total = counts.values.fold(0, (a, b) => a + b);
+    final top =
+        (counts.entries.toList()..sort((a, b) => b.value.compareTo(a.value)))
+            .take(8)
+            .map((e) => '${e.key} ${e.value}')
+            .join(', ');
+    debugPrint('Features: $total in view; $top');
   }
 
   /// A tap on a model: says where it was hit and what the model knows
@@ -806,6 +841,7 @@ class _MapPageState extends State<MapPage> {
     ] else
       VectorTileLayer(
         onTap: _onFeatureTap,
+        onHover: _hoverInfo ? _onFeatureHover : null,
         style:
             _jsonStyle ??
             (_circles ? _withCircles : null) ??

@@ -79,6 +79,8 @@ class DataLayer extends VectorTileLayer {
     super.showLabels,
     super.maxCachedTiles,
     super.onTap,
+    super.onHover,
+    super.cursor,
   });
 
   /// What to draw.
@@ -278,6 +280,8 @@ class PolylineLayer extends VectorTileLayer {
     required this.polylines,
     super.maxCachedTiles,
     super.onTap,
+    super.onHover,
+    super.cursor,
   });
 
   /// The lines.
@@ -361,6 +365,8 @@ class PolygonLayer extends VectorTileLayer {
     required this.polygons,
     super.maxCachedTiles,
     super.onTap,
+    super.onHover,
+    super.cursor,
   });
 
   /// The areas.

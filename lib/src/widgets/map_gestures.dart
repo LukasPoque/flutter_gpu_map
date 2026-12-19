@@ -91,6 +91,8 @@ class MapGestures extends StatefulWidget {
     this.interactions = MapInteractions.all,
     this.onTap,
     this.onLongPress,
+    this.onHover,
+    this.cursor = MouseCursor.defer,
     this.child,
   });
 
@@ -108,6 +110,13 @@ class MapGestures extends StatefulWidget {
 
   /// Called with the position of a long press.
   final ValueChanged<Offset>? onLongPress;
+
+  /// Called as the mouse moves over the map without a button pressed, with
+  /// its position, and with null when it leaves the map.
+  final ValueChanged<Offset?>? onHover;
+
+  /// The mouse cursor over the map.
+  final MouseCursor cursor;
 
   /// The widget below.
   final Widget? child;
@@ -320,10 +329,16 @@ class _MapGesturesState extends State<MapGestures> {
     final onLongPress = widget.onLongPress;
     final enabled = widget.enabled;
     final child = widget.child;
+    final onHover = widget.onHover;
     return MouseRegion(
       opaque: false,
+      cursor: widget.cursor,
       onEnter: (_) => _takeMenu(_orbits),
-      onExit: (_) => _takeMenu(false),
+      onHover: onHover == null ? null : (event) => onHover(event.localPosition),
+      onExit: (_) {
+        _takeMenu(false);
+        onHover?.call(null);
+      },
       child: Listener(
         behavior: HitTestBehavior.translucent,
         onPointerDown: _onPointerDown,

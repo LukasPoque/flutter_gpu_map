@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show MouseCursor, SystemMouseCursors;
 import 'package:http/http.dart' as http;
 
 import '../camera/map_controller.dart';
@@ -33,6 +34,8 @@ class VectorTileLayer extends MapLayer {
     this.labelsOnly = false,
     this.maxCachedTiles = 256,
     this.onTap,
+    this.onHover,
+    this.cursor,
   });
 
   /// What to draw and where the tiles come from. Defaults to
@@ -77,6 +80,16 @@ class VectorTileLayer extends MapLayer {
   /// `GpuMap.onTap` is called as well.
   final void Function(MapFeatureHit hit)? onTap;
 
+  /// Called while the mouse moves over something this layer draws (on the
+  /// web and on desktops), with what it is over, and once with null when
+  /// it leaves. Each layer hears of its own features, whatever lies above
+  /// them.
+  final void Function(MapFeatureHit? hit)? onHover;
+
+  /// The mouse cursor over what this layer draws. Left out, it is a hand
+  /// ([SystemMouseCursors.click]) for a layer that takes taps.
+  final MouseCursor? cursor;
+
   /// For a layer that draws data of the app's own: that data.
   MapData? get mapData => null;
 
@@ -87,6 +100,20 @@ class VectorTileLayer extends MapLayer {
   void handleTap(MapHit hit, MapController controller) {
     if (hit is MapFeatureHit) onTap?.call(hit);
   }
+
+  @override
+  bool get handlesHover => onHover != null || cursor != null || handlesTaps;
+
+  @override
+  void handleHover(MapHit? hit, MapController controller) {
+    if (hit == null || hit is MapFeatureHit) {
+      onHover?.call(hit as MapFeatureHit?);
+    }
+  }
+
+  @override
+  MouseCursor get hoverCursor =>
+      cursor ?? (handlesTaps ? SystemMouseCursors.click : MouseCursor.defer);
 
   /// The style in effect.
   MapStyle get effectiveStyle => style ?? MapStyles.openFreeMap();

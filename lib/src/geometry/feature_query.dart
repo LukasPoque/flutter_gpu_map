@@ -298,3 +298,186 @@ MvtFeature? findLabelFeature(
   }
   return byText;
 }
+
+/// Whether ([x], [y]) is inside the polygon [area], given as pairs of
+/// coordinates.
+bool _inArea(List<double> area, double x, double y) {
+  var inside = false;
+  final n = area.length ~/ 2;
+  for (var i = 0, j = n - 1; i < n; j = i++) {
+    final xi = area[i * 2], yi = area[i * 2 + 1];
+    final xj = area[j * 2], yj = area[j * 2 + 1];
+    if ((yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+/// Whether the segments from ([ax], [ay]) to ([bx], [by]) and from ([cx],
+/// [cy]) to ([dx], [dy]) cross or touch.
+bool _crosses(
+  double ax,
+  double ay,
+  double bx,
+  double by,
+  double cx,
+  double cy,
+  double dx,
+  double dy,
+) {
+  double side(
+    double px,
+    double py,
+    double qx,
+    double qy,
+    double rx,
+    double ry,
+  ) => (qx - px) * (ry - py) - (qy - py) * (rx - px);
+  final d1 = side(cx, cy, dx, dy, ax, ay), d2 = side(cx, cy, dx, dy, bx, by);
+  final d3 = side(ax, ay, bx, by, cx, cy), d4 = side(ax, ay, bx, by, dx, dy);
+  return ((d1 > 0) != (d2 > 0) || d1 == 0 || d2 == 0) &&
+      ((d3 > 0) != (d4 > 0) || d3 == 0 || d4 == 0) &&
+      !(d1 == 0 &&
+          d2 == 0 &&
+          d3 == 0 &&
+          d4 == 0 &&
+          (math.max(ax, bx) < math.min(cx, dx) ||
+              math.max(cx, dx) < math.min(ax, bx) ||
+              math.max(ay, by) < math.min(cy, dy) ||
+              math.max(cy, dy) < math.min(ay, by)));
+}
+
+/// Whether the path [path] (pairs of coordinates; with [closed] also the
+/// piece back to its start) has a point in [area] or crosses its edge.
+bool _pathMeetsArea(Int32List path, List<double> area, bool closed) {
+  final points = path.length ~/ 2;
+  for (var i = 0; i < points; i++) {
+    if (_inArea(area, path[i * 2].toDouble(), path[i * 2 + 1].toDouble())) {
+      return true;
+    }
+  }
+  final edges = area.length ~/ 2;
+  final segments = closed ? points : points - 1;
+  for (var i = 0; i < segments; i++) {
+    final j = (i + 1) % points;
+    final ax = path[i * 2].toDouble(), ay = path[i * 2 + 1].toDouble();
+    final bx = path[j * 2].toDouble(), by = path[j * 2 + 1].toDouble();
+    for (var k = 0; k < edges; k++) {
+      final l = (k + 1) % edges;
+      if (_crosses(
+        ax,
+        ay,
+        bx,
+        by,
+        area[k * 2],
+        area[k * 2 + 1],
+        area[l * 2],
+        area[l * 2 + 1],
+      )) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/// Whether the polygon [rings] (outline and holes) and [area] overlap.
+bool _polygonMeetsArea(List<Int32List> rings, List<double> area) {
+  // The area inside the polygon: its corners are, and not in a hole.
+  for (var i = 0; i + 1 < area.length; i += 2) {
+    if (_inPolygon(rings, area[i], area[i + 1])) return true;
+  }
+  // The outline in the area, or crossing it.
+  return rings.isNotEmpty && _pathMeetsArea(rings.first, area, true);
+}
+
+/// Finds everything that [style] draws of [tile] on the ground within
+/// [area]: a polygon given as pairs of coordinates, as fractions of the
+/// tile (0 to 1 from its west and north edges). [zoom] is the camera's.
+///
+/// A feature is found when any part of it lies in the area: an area that
+/// overlaps it, a line that has a point in it or crosses its edge, a point
+/// in it. Each style layer that draws a feature finds it once. Buildings
+/// are found by their footprint; labels are not looked at (they are found
+/// on the screen).
+List<FoundFeature> findFeaturesIn(
+  MvtTile tile,
+  MapStyle style, {
+  required List<double> area,
+  required double zoom,
+}) {
+  final styleZoom = zoom.floor();
+  final found = <FoundFeature>[];
+  for (final layer in style.layers) {
+    if (!layer.isVisibleAt(styleZoom)) continue;
+    final source = tile.layers[layer.sourceLayer];
+    if (source == null) continue;
+    final visible = switch (layer) {
+      FillStyle() => layer.color.at(zoom).a * layer.opacity.at(zoom) > 0,
+      LineStyle() => layer.color.at(zoom).a * layer.opacity.at(zoom) > 0,
+      ExtrusionStyle() => layer.opacity.at(zoom) > 0,
+      CircleStyle() => true,
+      SymbolStyle() => false,
+    };
+    if (!visible) continue;
+    final extent = source.extent.toDouble();
+    final scaled = [for (final v in area) v * extent];
+    final filter = layer.filter;
+    for (final feature in source.features) {
+      if (filter != null && !filter.matches(feature)) continue;
+      final meets = switch (layer) {
+        FillStyle() || ExtrusionStyle() =>
+          feature.type == GeometryType.polygon &&
+              classifyRings(
+                feature.decodeGeometry(),
+              ).any((polygon) => _polygonMeetsArea(polygon, scaled)),
+        LineStyle() =>
+          (feature.type == GeometryType.lineString ||
+                  feature.type == GeometryType.polygon) &&
+              feature.decodeGeometry().any(
+                (path) => _pathMeetsArea(
+                  path,
+                  scaled,
+                  feature.type == GeometryType.polygon,
+                ),
+              ),
+        CircleStyle() => feature.decodeGeometry().any((path) {
+          for (var i = 0; i + 1 < path.length; i += 2) {
+            if (_inArea(scaled, path[i].toDouble(), path[i + 1].toDouble())) {
+              return true;
+            }
+          }
+          return false;
+        }),
+        SymbolStyle() => false,
+      };
+      if (meets) found.add(FoundFeature(layer, feature));
+    }
+  }
+  return found;
+}
+
+/// A place of [feature] within [area] (both as fractions of the tile, see
+/// [findFeaturesIn]): its first corner or point that lies in the area, or
+/// else the middle of the area.
+({double x, double y}) placeIn(
+  MvtFeature feature,
+  List<double> area,
+  int extent,
+) {
+  final scaled = [for (final v in area) v * extent];
+  for (final path in feature.decodeGeometry()) {
+    for (var i = 0; i + 1 < path.length; i += 2) {
+      final x = path[i].toDouble(), y = path[i + 1].toDouble();
+      if (_inArea(scaled, x, y)) return (x: x / extent, y: y / extent);
+    }
+  }
+  var sx = 0.0, sy = 0.0;
+  final n = area.length ~/ 2;
+  for (var i = 0; i < n; i++) {
+    sx += area[i * 2];
+    sy += area[i * 2 + 1];
+  }
+  return (x: sx / n, y: sy / n);
+}

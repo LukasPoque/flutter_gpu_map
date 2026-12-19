@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart' show MouseCursor, SystemMouseCursors;
 import 'package:http/http.dart' as http;
 
 import '../camera/map_controller.dart';
@@ -106,6 +107,8 @@ class Tiles3DLayer extends MapLayer {
     this.attribution,
     this.onLoaded,
     this.onTap,
+    this.onHover,
+    this.cursor,
     this.features,
     this.httpClient,
   }) : ionAssetId = null,
@@ -136,6 +139,8 @@ class Tiles3DLayer extends MapLayer {
     this.attribution,
     this.onLoaded,
     this.onTap,
+    this.onHover,
+    this.cursor,
     this.features,
     this.httpClient,
   }) : url = '',
@@ -166,6 +171,8 @@ class Tiles3DLayer extends MapLayer {
     this.attribution,
     this.onLoaded,
     this.onTap,
+    this.onHover,
+    this.cursor,
     this.features,
     this.httpClient,
   }) : url = 'https://tile.googleapis.com/v1/3dtiles/root.json?key=$apiKey',
@@ -263,14 +270,23 @@ class Tiles3DLayer extends MapLayer {
   /// `GpuMap.onTap` is called as well, as for every tap.
   final void Function(Tiles3DHit hit)? onTap;
 
+  /// Called while the mouse moves over a model of this layer (on the web
+  /// and on desktops), with what it is over, and once with null when it
+  /// leaves.
+  final void Function(Tiles3DHit? hit)? onHover;
+
+  /// The mouse cursor over the models of this layer. Left out, it is a hand
+  /// ([SystemMouseCursors.click]) for a layer that takes taps.
+  final MouseCursor? cursor;
+
   /// Whether to keep what tells the features of the models apart and their
   /// properties, so that a hit ([onTap], `MapController.hitTest`) can name
   /// the feature. Costs memory and, for compressed models, time while a
-  /// tile loads. Left out, it is on for a layer with [onTap].
+  /// tile loads. Left out, it is on for a layer with [onTap] or [onHover].
   final bool? features;
 
   /// Whether the features of the models are kept; see [features].
-  bool get keepsFeatures => features ?? onTap != null;
+  bool get keepsFeatures => features ?? (onTap != null || onHover != null);
 
   @override
   bool get handlesTaps => onTap != null;
@@ -279,6 +295,18 @@ class Tiles3DLayer extends MapLayer {
   void handleTap(MapHit hit, MapController controller) {
     if (hit is Tiles3DHit) onTap?.call(hit);
   }
+
+  @override
+  bool get handlesHover => onHover != null || cursor != null || handlesTaps;
+
+  @override
+  void handleHover(MapHit? hit, MapController controller) {
+    if (hit == null || hit is Tiles3DHit) onHover?.call(hit as Tiles3DHit?);
+  }
+
+  @override
+  MouseCursor get hoverCursor =>
+      cursor ?? (handlesTaps ? SystemMouseCursors.click : MouseCursor.defer);
 
   /// The HTTP client for requests. The layer does not close a client it was
   /// given.

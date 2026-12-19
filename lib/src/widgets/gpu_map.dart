@@ -27,6 +27,7 @@ import '../terrain/map_terrain.dart';
 import '../terrain/terrain_provider.dart';
 import '../tiles3d/cutout.dart';
 import 'map_attribution.dart';
+import 'hover_tracker.dart';
 import 'map_gestures.dart';
 import 'map_marker.dart';
 import 'map_sky.dart';
@@ -290,7 +291,8 @@ class _GpuMapState extends State<GpuMap>
     if (padding != null) _controller.padding = padding;
     _controller
       ..addListener(_onCameraChanged)
-      ..hitTester = _hitTest;
+      ..hitTester = _hitTest
+      ..featureQuerier = _featuresIn;
     _syncTerrain();
     _syncLayers();
   }
@@ -338,10 +340,12 @@ class _GpuMapState extends State<GpuMap>
       }
       previous
         ..terrain = null
-        ..hitTester = null;
+        ..hitTester = null
+        ..featureQuerier = null;
       _controller
         ..addListener(_onCameraChanged)
-        ..hitTester = _hitTest;
+        ..hitTester = _hitTest
+        ..featureQuerier = _featuresIn;
     }
     final padding = widget.padding;
     if (padding != null &&
@@ -515,6 +519,8 @@ class _GpuMapState extends State<GpuMap>
 
   void _onCameraChanged() {
     _rendered.changed();
+    // What lies under a resting mouse changes with the view.
+    if (_hoverPoint != null) _hoverDirty = true;
     requestFrame();
     widget.onCameraChanged?.call(_controller.camera);
     _moved = true;
@@ -686,6 +692,7 @@ class _GpuMapState extends State<GpuMap>
     for (final renderer in _renderers) {
       renderer.frame(frame);
     }
+    _updateHover(viewport);
     final busy =
         _controller.isMoving ||
         (_terrain?.isLoading ?? false) ||
@@ -817,6 +824,57 @@ class _GpuMapState extends State<GpuMap>
     return first;
   }
 
+  /// What the layers draw in [area] of the screen.
+  List<MapHit> _featuresIn(Rect area) {
+    final viewport = _controller.viewport;
+    if (viewport == null) return const [];
+    return [
+      for (final renderer in _renderers) ...renderer.featuresIn(viewport, area),
+    ];
+  }
+
+  // Where the mouse is over the map, while a layer wants to know.
+  Offset? _hoverPoint;
+  bool _hoverDirty = false;
+  final _hover = HoverTracker();
+  MouseCursor _cursor = MouseCursor.defer;
+
+  void _hovered(Offset? point) {
+    if (point == null) {
+      _hoverPoint = null;
+      _hoverDirty = false;
+      _hover.leave(_reportHover);
+      _setCursor(MouseCursor.defer);
+      return;
+    }
+    if (!widget.layers.any((layer) => layer.handlesHover)) return;
+    _hoverPoint = point;
+    _hoverDirty = true;
+    // Hit-tested once per frame, however fast the mouse moves.
+    requestFrame();
+  }
+
+  void _reportHover(MapLayer layer, MapHit? hit) =>
+      layer.handleHover(hit, _controller);
+
+  /// Asks the layers that want it what the mouse is over now.
+  void _updateHover(MapViewport viewport) {
+    final point = _hoverPoint;
+    if (!_hoverDirty || point == null) return;
+    _hoverDirty = false;
+    _hover.update({
+      for (final renderer in _renderers)
+        if (renderer.layer.handlesHover)
+          renderer.layer: renderer.hitTest(viewport, point),
+    }, _reportHover);
+    _setCursor(_hover.cursor((layer) => layer.hoverCursor));
+  }
+
+  void _setCursor(MouseCursor cursor) {
+    if (cursor == _cursor || !mounted) return;
+    setState(() => _cursor = cursor);
+  }
+
   /// A tap at [point]: tells the layer whose model was hit, then the map.
   void _tapped(Offset point) {
     final hit = _hitTest(point);
@@ -877,6 +935,8 @@ class _GpuMapState extends State<GpuMap>
                   onLongPress: onLongPress == null
                       ? null
                       : (p) => onLongPress(_locate(p)),
+                  onHover: _hovered,
+                  cursor: _cursor,
                   child: scene == null
                       ? _Unavailable('$_sceneError')
                       : SceneView(
@@ -905,7 +965,8 @@ class _GpuMapState extends State<GpuMap>
     _idleTimer?.cancel();
     _controller
       ..removeListener(_onCameraChanged)
-      ..hitTester = null;
+      ..hitTester = null
+      ..featureQuerier = null;
     _renderers.forEach(_remove);
     _renderers.clear();
     _controller.terrain = null;
