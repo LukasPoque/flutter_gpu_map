@@ -57,6 +57,7 @@ What it draws:
 | Indoor maps | The floors of buildings from indoor=, one level at a time, with the logic of a floor switcher; levels as a filter for own data too |
 | Taps, hover | What a tap or the mouse hits on a vector map, on own data, on markers and on 3D models, with the feature's properties; everything drawn in an area |
 | Feature state | Values the app sets per feature (`hover`, `selected`) that the style draws differently, without downloading again |
+| Computed values | Style values worked out from the properties of each feature, its state and the zoom: MapLibre's expressions, written in Dart or read from JSON |
 | Location | The location of the user as a dot with accuracy and heading; a camera that follows it |
 | Controls | The logic of a compass, a scale bar, zoom buttons and a locate button, in the look of the app; a credit line that folds on narrow maps |
 | Camera | Padding for panels and sheets, an area the camera stays in, gestures that can be turned off one by one, keyboard control |
@@ -76,7 +77,7 @@ State: version 0.1.1.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 931 tests, no GPU and no network needed |
+| Tests | `test/`, 987 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -124,7 +125,8 @@ lib/src/
                               PMTiles reader
   mvt/                        protobuf reader and Mapbox Vector Tile decoder
   style/                      MapStyle, style layers, filters, zoom values,
-                              themes, ready-made styles, MapLibre style JSON, sprites
+                              expressions and their evaluator, themes,
+                              ready-made styles, MapLibre style JSON, sprites
   geometry/                   tile mesh builder, line mesher, earcut, terrain draping,
                               the perspective map of image overlays
   labels/                     label atlas, placement, GPU label sets
@@ -186,6 +188,7 @@ Where things are, by task:
 | PMTiles archives | `lib/src/tiles/pmtiles.dart`, `_resolveArchive` in `tile_fetcher.dart` |
 | Styles in Dart | `lib/src/style/style_layer.dart`, `map_styles.dart`, `map_theme.dart` |
 | MapLibre style JSON | `lib/src/style/style_json.dart` |
+| Values from feature properties: expressions | `lib/src/style/expression.dart` (the class, reading, JSON), `expression_eval.dart` (the one evaluator, `FeatureNumber`, `FeatureColor`), their use in `tile_builder.dart`, `feature_query.dart`, `label_atlas.dart` |
 | Labels | `lib/src/labels/` |
 | Terrain | `lib/src/terrain/terrain_provider.dart`, `geometry/terrain_drape.dart` |
 | Contour lines and their labels | `lib/src/terrain/contours.dart`, `render/contour_renderer.dart` |
@@ -585,12 +588,22 @@ GpuMap(layers: [VectorTileLayer(style: style)])
   (text) layers of one vector source, with zoom ranges and visibility;
 * filters in the old syntax and as expressions (`==`, `!=`, comparisons,
   `in`, `has`, `!`, `all`, `any`, `none`, `match`, `geometry-type`);
-* colors, widths, opacities, gaps, dashes, caps and joins, text size, color,
-  halo, font weight and style, as constants, zoom functions, or
-  `interpolate` / `step` expressions over the zoom;
-* values that depend on the feature through `match`, `case` or a categorical
-  property function: the layer is drawn once per case;
-* building heights and colors read from feature properties;
+* colors, widths, opacities, gaps, offsets, dashes, caps and joins, text
+  size, color and halo, icon size, rotation and opacity, font weight and
+  style, as constants, zoom functions, or expressions;
+* numbers, colors, label texts (`text-field`), icon names (`icon-image`),
+  sort keys, building heights and bases computed from feature properties,
+  as expressions (4.24): `["*", ["get", "lanes"], 2]`, `["concat", ...]`,
+  `interpolate` over a property, functions of the old syntax (identity,
+  categorical, interval, exponential, of zoom and property). They are
+  worked out for each feature;
+* values that cannot differ from feature to feature within one layer here
+  (`line-cap`, `line-join`, `line-dasharray`, `line-pattern`,
+  `fill-pattern`, fonts, `text-transform`, placement, alignments, anchors)
+  and depend on the feature through `match`, `case` or a categorical
+  function: the layer is drawn once per case;
+* filters that compute (`["==", ["get", "a"], ["get", "b"]]`,
+  arithmetic, `slice`, ...) as a `Filter.expression`;
 * the style's sprite sheet: icons, road shields, one-way arrows, patterns;
 * `line-offset` and `line-pattern`; `line-gradient` (an `interpolate` or
   `step` over `line-progress`) and `line-trim-offset` only for layers of a
@@ -601,9 +614,10 @@ GpuMap(layers: [VectorTileLayer(style: style)])
 `fill`, `line`, `circle`, `fill-extrusion` and `symbol` layers.
 `MapStyleJson.loadDocument` (4.15) reads the whole document: `raster`,
 `hillshade` and `heatmap` layers, further vector sources, terrain and sky.
-Not read, and reported to `onWarning`: expressions that compute with
-feature properties. Text is drawn with Flutter's fonts (4.14), not with the style's
-glyphs.
+Not read, and reported to `onWarning`: the operators `collator`,
+`within`, `distance` and those of other kinds of layers; a value that uses
+them takes its default, a filter that uses them leaves its layer out.
+Text is drawn with Flutter's fonts (4.14), not with the style's glyphs.
 
 ### 4.6 Image maps
 
@@ -1645,9 +1659,11 @@ that id, or for data of the app its place in the `MapData`. A state
 belongs to the tile source of the layer, so layers of one source share
 it; `sourceLayer:` keeps it to the features of one layer of the tiles.
 Values are numbers, texts and booleans. Style documents read
-`["feature-state", key]` in filters and `case` conditions, also inside
-`boolean` and compared with `==` or `!=`; a `case` becomes one style
-layer per branch, as for properties.
+`["feature-state", key]` in filters (as `Filter.state`, also inside
+`boolean` and compared with `==` or `!=`) and in any value as an
+expression (4.24): `["case", ["boolean", ["feature-state", "hover"],
+false], "#f00", "#0a0"]` is one style layer whose color reads the state.
+In Dart, `Expression.featureState('hover')` does the same.
 
 A change builds again only the tiles that hold the feature, from the bytes
 the layer keeps; until a tile is ready its old mesh stays on screen, its
@@ -2022,6 +2038,143 @@ ListenableBuilder(
 
 `MapFloorController.levelsOf('0;2-3')` reads a level value the same way:
 `['0', '2', '3']`.
+
+### 4.24 Values from feature properties
+
+An `Expression` works a value out for each feature: from its properties,
+its id, its geometry type, its feature state and the zoom. The operators
+and their rules are those of MapLibre's style expressions, so a value
+from a style document and one written in Dart mean the same.
+
+```dart
+GpuMap(
+  layers: [
+    VectorTileLayer(
+      style: MapStyle(
+        source: const VectorTileSource.tileJson(
+          'https://tiles.openfreemap.org/planet',
+        ),
+        layers: [
+          ExtrusionStyle(
+            id: 'buildings',
+            sourceLayer: 'building',
+            heightProperty: 'render_height',
+            // Low houses pale, towers red.
+            color: ZoomColor.expression(
+              Expression.interpolate(Expression.get('render_height'), [
+                (0, Color(0xFFF3E9D2)),
+                (80, Color(0xFF9B1D20)),
+              ]),
+            ),
+          ),
+          LineStyle(
+            id: 'lanes',
+            sourceLayer: 'transportation',
+            color: const ZoomColor(Color(0xFF888888)),
+            // Two pixels per lane; roads without lanes are one pixel wide.
+            width: ZoomDouble.expression(
+              Expression.get('lanes') * 2,
+              fallback: 1,
+            ),
+          ),
+          SymbolStyle(
+            id: 'road-names',
+            sourceLayer: 'transportation_name',
+            placement: SymbolPlacement.line,
+            text: Expression.cases([
+              (Expression.has('ref'), Expression.concat([
+                Expression.get('name'), ' (', Expression.get('ref'), ')',
+              ])),
+            ], Expression.get('name')),
+          ),
+        ],
+      ),
+    ),
+  ],
+)
+```
+
+The same in the JSON of a style document, which `Expression.fromJson`
+reads too:
+
+```json
+"fill-extrusion-color": ["interpolate", ["linear"], ["get", "render_height"],
+                         0, "#f3e9d2", 80, "#9b1d20"],
+"line-width": ["*", ["get", "lanes"], 2],
+"text-field": ["case", ["has", "ref"],
+               ["concat", ["get", "name"], " (", ["get", "ref"], ")"],
+               ["get", "name"]]
+```
+
+| Where | Value |
+| --- | --- |
+| `ZoomDouble.expression(e, fallback:)` | Any number of a style layer: widths, opacities, gaps, offsets, radii, text and icon sizes, halo widths, `iconRotate`, `iconOpacity`, `sortKey`, `ExtrusionStyle.height` and `base`. |
+| `ZoomColor.expression(e, fallback:)` | Any color: a `Color`, or a CSS color as a text. |
+| `SymbolStyle.text`, `SymbolStyle.icon` | The text of a label, the name of an icon. `textProperties` and `iconImage` stay for the simple cases. |
+| `Filter.expression(e)` | A filter: features for which it is `true`. |
+
+Constructors: `Expression.literal`, `get`, `has`, `featureState`,
+`concat`, `coalesce`, `match`, `cases` (MapLibre's `case`), `step`,
+`interpolate` (`Interpolation.linear`, `exponential`, `cubicBezier`),
+`all`, `any`, `not`, and the constants `Expression.zoom`, `id`,
+`geometryType`, `properties`; the operators `+ - * / %` and unary `-`,
+and `equalTo`, `notEqualTo`, `lessThan`, `lessThanOrEqual`,
+`greaterThan`, `greaterThanOrEqual`. Any other operator by its name:
+`Expression('sqrt', [Expression.get('area')])`. Arguments are
+expressions or plain values; a list or map is a literal value.
+
+The operators: `literal`, `get` (also from an object), `has`, `id`,
+`geometry-type`, `properties`, `feature-state`, `zoom`, `coalesce`,
+`case`, `match`, `step`, `interpolate` (also `-hcl`, `-lab`, which mix
+like `interpolate`), `==`, `!=`, `<`, `<=`, `>`, `>=`, `all`, `any`, `!`,
+`in`, `index-of`, `slice`, `at`, `length`, `+`, `-`, `*`, `/`, `%`, `^`,
+`sqrt`, `abs`, `ceil`, `floor`, `round`, `min`, `max`, `ln`, `log10`,
+`log2`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `e`, `pi`, `ln2`,
+`to-number`, `to-string`, `to-boolean`, `to-color`, `number`, `string`,
+`boolean`, `object`, `array`, `typeof`, `concat`, `upcase`, `downcase`,
+`number-format`, `rgb`, `rgba`, `to-rgba`, `let`, `var`, `format` (its
+sections as plain text) and `image` (the name of the image).
+
+Rules, as MapLibre has them:
+
+* `["get", "lanes"]` of a feature without the property is null; `["*",
+  null, 2]` is an error, and so are a text where a number is needed, a
+  comparison of a number with a text, an index out of range. A value
+  whose expression fails, or gives no number (no color), is its
+  `fallback`: `ZoomDouble.expression` defaults to 0, `ZoomColor.expression`
+  to black. Style documents take the default of the style specification
+  (`line-width` 1, `text-size` 16, ...). A filter that fails leaves the
+  feature out.
+* `==` compares type and value (`"1"` is not `1`); `match` matches labels
+  of the input's type; `to-number` reads texts as JavaScript does
+  (`"0x10"` is 16) and null as 0; `to-string` writes `3`, not `3.0`;
+  `to-boolean` is JavaScript's truth.
+* `number-format` writes numbers as in English (`1,234.5`) whatever the
+  `locale`; a `currency` comes before the number with its symbol (`€`,
+  `$`, `£`, `¥`) or its code.
+* `Expression(...)` and `Expression.fromJson` throw an `ArgumentError`
+  for an operator that is not known (`collator`, `within`, `distance`,
+  `heatmap-density`, `line-progress`, `accumulated` are not read) or a
+  wrong number of arguments; `evaluate` throws an `ExpressionException`
+  where MapLibre reports an error.
+
+The zoom in an expression is that of the tile: a width or an offset is
+worked out at the zoom of the tile and one closer and the map goes
+smoothly from one to the other, as for zoom stops; colors, opacities and
+heights take the zoom of the tile, filters too; the look of labels the
+middle between the tile's zoom and the next.
+
+Expressions compare by value: a style built again with equal expressions
+keeps its tiles. `expression.dependsOnFeature`, `readsState` and
+`readsZoom` say what they read; a style layer whose values read the
+feature state is built again when a state changes (4.19). A value that
+does not depend on the feature is worked out once per tile, as a value of
+the zoom alone.
+
+`SymbolStyle.iconRotate` turns the icon clockwise on the screen (a pin
+about its tip with `iconAnchor: SymbolAnchor.bottom`), `iconOpacity`
+makes it translucent; the text keeps its own. Both are drawn into the
+picture of the label.
 
 ## 5. How it works
 
@@ -2685,8 +2838,10 @@ tiles.
 them), keyed by source layer (null for all) and id, with a version and a
 log of the ids that changed (`_FeatureStates`; the log keeps the last
 4096 changes, beyond them every tile counts as changed). A style reads
-states when a layer's filter does (`Filter.readsState`, through `all`,
-`any` and `not`).
+states when a layer does (`StyleLayer.readsState`): its filter
+(`Filter.readsState`, through `all`, `any` and `not`, or an expression
+filter), or an expression of one of its values (`feature-state` in
+`Expression.readsState`).
 
 A tile of such a style is built with the states of its source
 (`TileBuildJob.states`): `buildTileMesh` gives every decoded feature its
@@ -2701,6 +2856,72 @@ mesh whose features did not change takes the new version. A mesh still
 being built is looked at once it is ready, since its states may be older
 than the change. `featureStatesChanged` on the controller asks the map
 for that frame.
+
+### 5.21 Expressions
+
+`Expression` (`style/expression.dart`) is a sealed class of plain data:
+the named constructors are `const` and redirect to small private classes
+(`_Get`, `_Match`, ...), the generic one and `fromJson` make a `_Call` of
+a name and arguments. Every kind answers `name` and `arguments`, the JSON
+form after the operator, and equality and hashing work on those, with
+literals written one way (a literal expression of a plain value is the
+value, a color is `["rgba", r, g, b, a]`): `Expression.get('a') * 2`
+equals `Expression.fromJson(['*', ['get', 'a'], 2])`. In the arguments a
+plain list or map is a literal value; `match` labels, `step` and
+`interpolate` stops, `let` names and the options of `format` and
+`number-format` are kept as they are written. Being plain data, a style
+with expressions goes to the build isolate as it is.
+
+There is one evaluator (`style/expression_eval.dart`).
+`compiledExpression` turns an expression once (cached in an `Expando`)
+into a tree of closures over an `ExpressionScope` (the feature, or the
+properties of one, its id, type and state, the zoom); compiling checks
+the names and the numbers of arguments, which is how `Expression(...)`
+and `fromJson` throw their `ArgumentError`, and notes whether the
+expression reads the feature, the state or the zoom. Parts that read
+neither the feature nor the zoom are worked out while compiling. Errors
+do not throw while a tile is built (a tile may have thousands of features
+without the property a value reads): a closure that fails returns a
+private sentinel and notes why in the scope; `evaluate` turns that into
+an `ExpressionException`, the style values into their fallback, filters
+into false. The conversions are MapLibre's: `typeNameOf`, `stringOf`
+(JavaScript's numbers), `colorOf` (colors, CSS texts, `[r, g, b, a]`).
+
+The tile builder resolves every value of a style layer once per tile:
+`FeatureNumber(value, zoom)` and `FeatureColor(value, zoom)` are a
+constant when the value does not depend on the feature, and otherwise
+compile the expression; the loop over the features asks them only for the
+features its filter lets through, and only when one of the layer's values
+is per feature does it work out a look per feature (`_LineLook`,
+`_CircleLook`, the color of a fill or a building). Widths, gaps, offsets
+and radii are worked out at the style zoom and one closer (`w0`, `w1`),
+as for zoom stops. Labels carry what differs per feature in a
+`LabelLook` (size, colors, halo, icon size, rotation and opacity); the
+atlas takes the layer's value where it is null, and labels of one look
+share a cell as before. A turned icon takes the box around it in the
+atlas and is drawn turned about its middle, or its tip for a bottom
+anchor. The same values decide what taps and `renderedFeatures` find
+(`feature_query.dart`: the width of each line, the height of each
+building, `extrusionHeightsOf`) and which feature a label belongs to
+(`labelTextOf` with the zoom of the tile).
+
+`MapStyleJson` reads a value as before where it can (a constant, zoom
+stops), and as an expression otherwise (`_expression`): functions of the
+old syntax are turned into expressions first (`_legacyFunction`),
+`{tokens}` of texts into `concat`. A value that depends on the feature is
+allowed where the property can differ within a layer (`_perLayer` lists
+those that cannot: those still split a layer into one per case, 4.5),
+with the default of the specification as its fallback. Text fields that
+show the first property a feature has (`{name}`, `["get", ...]`, a
+`coalesce` of them) stay `textProperties`; others become
+`SymbolStyle.text`, wrapped in a `coalesce` with `name:<language>` when a
+language is asked for and they read a name. Icon names that are a token
+template stay `iconImage`. Building heights that are a property, or one
+that grows with the zoom, stay `heightProperty` (buildings rise here by
+themselves); computed ones become `ExtrusionStyle.height`. A filter is
+read into the filters of the package where it can be, and as a
+`Filter.expression` when it is written as an expression (MapLibre's
+`isExpressionFilter`) and they cannot say it.
 
 ## 6. Developing
 
@@ -2777,13 +2998,19 @@ picture lies on, its precision in 32-bit floats), the readers of files
 FlatGeobuf files and shapefiles are written by small writers in the tests,
 the DEFLATE data by `dart:io`) and indoor maps (levels, the level filter,
 the floor controller and switcher, the indoor style, with tiles built in
-the test). `tooling_test.dart` tests the scripts in `tool/`.
+the test) and expressions (every operator with its conversions, missing
+values and errors, `fromJson` and the constructors equal, `toJson` read
+back; `expression_test.dart`; and what tiles, the label atlas, taps and
+feature states make of them, with tiles built in the test;
+`expression_tiles_test.dart`). `tooling_test.dart` tests the scripts in
+`tool/`.
 
 The readers of files, the DEFLATE decoder and the PMTiles reader are also
 fed bytes changed at random (seeded `Random`), and may throw only their
 own exception (`FormatException`, `PMTilesException`). The test files
-without `dart:io` (file readers, `wms_wmts_test.dart`) also run in a
-browser: `flutter test --platform chrome <file>`.
+without `dart:io` (file readers, `wms_wmts_test.dart`,
+`expression_test.dart`) also run in a browser:
+`flutter test --platform chrome <file>`.
 
 Practice:
 
@@ -2815,6 +3042,7 @@ command line at every `&`.
 | `haze` | `10,25`: where the map fades into the sky and where it ends, in camera distances |
 | `font` | A font family for the labels, such as `Georgia` |
 | `circles`, `heat` | `1`: dots on, or a heatmap of, the points of interest |
+| `expressions` | `1`: values from feature properties on the vector map: buildings colored by their height (with `demo=buildings`), the names of major roads with their numbers ("Straße des 17. Juni (B 2)"), names of places sized by their rank |
 | `document` | `demo`, or the URL of a style to read as a whole |
 | `labels` | `0`: no names on Google's 3D Tiles |
 | `shapes` | `1`: a route, an area with a hole and named places of the app's own |
@@ -3086,9 +3314,30 @@ shortest complete example, and the store tests in
 * **Labels:** laid out by Flutter's text engine with fonts of the app or
   the platform; a style's glyph files are not used. Labels along streets
   lie level rather than on the slope of terrain.
-* **Style JSON:** no arithmetic on feature properties. A source whose
+* **Style JSON:** a value that cannot differ within one layer here
+  (caps, joins, dashes, patterns, fonts, placement, alignments, anchors)
+  and depends on the feature is drawn as one layer per case, up to 48
+  cases; beyond them some of its values take their default. A source whose
   layers a style draws in several goes becomes several map layers, whose
   labels do not make room for each other.
+* **Expressions:** `collator`, `within`, `distance`, `accumulated`,
+  `heatmap-density`, `line-progress` (outside `line-gradient`),
+  `resolved-locale`, `is-supported-script`, `global-state` and `config`
+  are not read. `number-format` ignores its `locale` (English). `format`
+  is plain text: the fonts, sizes, colors and pictures of its sections are
+  not drawn. `interpolate-hcl` and `-lab` mix colors like `interpolate`,
+  and colors mix with straight alpha, not premultiplied. Expressions are
+  not type-checked when they are read, only when they are worked out: a
+  value that MapLibre refuses when it reads the style may work here. The
+  zoom of an expression is that of the tile, with widths, offsets and
+  radii going smoothly to the next zoom; a color that depends on the zoom
+  in the middle of a feature expression changes at whole zoom levels.
+  Text fields that work out several properties do not prefer the
+  language asked for over the whole text: they show the name in that
+  language alone where there is one. A heatmap's weight from an
+  expression is not read. `iconRotate` turns icons on the screen only:
+  an icon that keeps its direction on the map (`icon-rotation-alignment:
+  map`) needs the label material and is not drawn so.
 * **Circles** lie on the ground (MapLibre's face the screen). An outline is
   a second circle under the fill, so it shows through a translucent fill.
 * **Heatmap:** painted per tile on the CPU. Beyond the deepest zoom of its

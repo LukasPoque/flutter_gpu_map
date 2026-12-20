@@ -10,10 +10,39 @@
   and a fling ends there. `GpuMap.cameraBoundsMode` (`CameraBoundsMode`)
   chooses, and `MapController.boundsMode` tells; to keep only the center
   in the area as before, set `cameraBoundsMode: CameraBoundsMode.center`.
+* **Breaking:** `SymbolStyle.haloColor` is a `ZoomColor` and
+  `SymbolStyle.haloWidth` a `ZoomDouble`, so that they can change with
+  the zoom and the feature. The way back: `haloColor: ZoomColor(color)`,
+  `haloWidth: ZoomDouble(width)`. `SymbolStyle.textProperties` is no
+  longer required.
 * Fixed: with `padding`, the camera kept half the height of the map
   around the camera center inside the world, so at a low zoom a map with
   a sheet could show past the north or south edge of the world. It now
   keeps the whole map inside, and a new padding moves the camera back in.
+* Values from feature properties: `Expression` is a value worked out for
+  each feature from its properties, its feature state and the zoom, with
+  the operators and the rules of MapLibre's style expressions:
+  `ZoomDouble.expression(Expression.get('lanes') * 2)`,
+  `ZoomColor.expression(...)`, `Filter.expression(...)`,
+  `SymbolStyle.text` and `SymbolStyle.icon`, `ExtrusionStyle.height` and
+  `base`, `SymbolStyle.sortKey`. `Expression.fromJson` reads the JSON form
+  of MapLibre. Expressions compare by value; values that do not depend on
+  the feature cost nothing more. A style layer whose values read the
+  feature state is built again when a state changes.
+* `SymbolStyle.iconRotate` turns icons on the screen and
+  `SymbolStyle.iconOpacity` makes them translucent.
+* Style documents: numbers, colors, label texts, icon names and sort keys
+  computed from feature properties are read (`["*", ["get", "lanes"], 2]`,
+  `["concat", ...]`, `interpolate` over a property, functions of the old
+  syntax) instead of being replaced by their default. A `match` or `case`
+  on such a value is worked out for each feature; the layer is no longer
+  drawn once per case (which kept its features in another order and gave
+  the parts ids such as `roads#2`). Values that cannot differ within one
+  layer here (caps, joins, dashes, patterns, fonts, placement) are still
+  drawn once per case. Filters that compute are read as expressions.
+  A text field of several tokens (`{name:latin}\n{name:nonlatin}`) now
+  shows all of them, as in MapLibre. `icon-rotate`, `icon-opacity` and
+  `text-halo-*` that change with the zoom are read.
 * Fixed: after a long flight over the globe the map could draw nothing
   or flicker. flutter_scene raised the near plane of the camera to the
   nearest bounds it saw and kept it beyond the far plane; the map now

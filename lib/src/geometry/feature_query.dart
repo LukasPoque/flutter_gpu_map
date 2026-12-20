@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../mvt/vector_tile.dart';
+import '../style/expression_eval.dart';
 import '../style/map_style.dart';
 import '../style/style_layer.dart';
 import 'line_mesher.dart';
@@ -30,8 +31,15 @@ class FoundFeature {
 /// far along the line that is. Null where it never gets there.
 typedef SightAt = ({double x, double y, double t})? Function(double meters);
 
-/// The text a symbol layer shows for [feature], or null when it has none.
-String? labelTextOf(SymbolStyle layer, MvtFeature feature) {
+/// The text a symbol layer shows for [feature] on a tile of style zoom
+/// [zoom], or null when it has none.
+String? labelTextOf(SymbolStyle layer, MvtFeature feature, {double zoom = 0}) {
+  final expression = layer.text;
+  if (expression != null) {
+    final text = compiledExpression(expression).text(feature, zoom);
+    if (text == null) return null;
+    return layer.uppercase ? text.toUpperCase() : text;
+  }
   for (final key in layer.textProperties) {
     final value = feature[key];
     if (value == null) continue;
@@ -47,6 +55,50 @@ double? _number(Object? value) => switch (value) {
   final String text => double.tryParse(text),
   _ => null,
 };
+
+/// How high the top and the underside of [feature] are, in meters, as
+/// [layer] extrudes it on a tile of style zoom [zoom].
+({double top, double bottom}) extrusionHeightsOf(
+  ExtrusionStyle layer,
+  MvtFeature feature,
+  double zoom,
+) {
+  final height = layer.height;
+  var top = layer.defaultHeight;
+  if (height != null) {
+    top = height.valueFor(feature, zoom);
+  } else if (layer.heightProperty case final key?) {
+    top = _number(feature[key]) ?? top;
+  }
+  final base = layer.base;
+  var bottom = 0.0;
+  if (base != null) {
+    bottom = base.valueFor(feature, zoom);
+  } else if (layer.baseProperty case final key?) {
+    bottom = _number(feature[key]) ?? 0;
+  }
+  return (top: top, bottom: bottom);
+}
+
+/// Whether [layer] draws [feature] at all at [zoom]: its color or opacity
+/// may hide it.
+bool _drawn(StyleLayer layer, MvtFeature feature, double zoom) =>
+    switch (layer) {
+      FillStyle() =>
+        (layer.pattern != null ? 1.0 : layer.color.valueFor(feature, zoom).a) *
+                layer.opacity.valueFor(feature, zoom) >
+            0,
+      // A patterned line, or one colored along its length, is drawn
+      // whatever its color.
+      LineStyle() =>
+        (layer.pattern == null && layer.gradient == null && !layer.pointColors
+                    ? layer.color.valueFor(feature, zoom).a
+                    : 1.0) *
+                layer.opacity.valueFor(feature, zoom) >
+            0,
+      ExtrusionStyle() => layer.opacity.valueFor(feature, zoom) > 0,
+      CircleStyle() || SymbolStyle() => true,
+    };
 
 bool _inRing(Int32List ring, double x, double y) {
   var inside = false;
@@ -160,20 +212,25 @@ FoundFeature? findFeatureAt(
 
   // Buildings stand in front of what is on the ground.
   FoundFeature? building;
+  // Values that depend on the feature are those of its tile.
+  final tileZoom = styleZoom.toDouble();
   for (final layer in style.layers) {
     if (layer is! ExtrusionStyle || !layer.isVisibleAt(styleZoom)) continue;
-    if (layer.opacity.at(zoom) <= 0) continue;
+    if (!layer.opacity.dependsOnFeature && layer.opacity.at(zoom) <= 0) {
+      continue;
+    }
     final source = tile.layers[layer.sourceLayer];
     if (source == null) continue;
     final extent = source.extent.toDouble();
     for (final feature in source.features) {
       if (feature.type != GeometryType.polygon) continue;
-      if (layer.filter?.matches(feature) == false) continue;
-      var height = layer.defaultHeight;
-      final heightKey = layer.heightProperty;
-      if (heightKey != null) height = _number(feature[heightKey]) ?? height;
-      final baseKey = layer.baseProperty;
-      final bottom = baseKey == null ? 0.0 : _number(feature[baseKey]) ?? 0;
+      if (layer.filter?.matches(feature, zoom: tileZoom) == false) continue;
+      if (!_drawn(layer, feature, zoom)) continue;
+      final (top: height, :bottom) = extrusionHeightsOf(
+        layer,
+        feature,
+        tileZoom,
+      );
       if (height <= bottom) continue;
       final top = sightAt?.call(height), foot = sightAt?.call(bottom);
       for (final polygon in classifyRings(feature.decodeGeometry())) {
@@ -214,12 +271,15 @@ FoundFeature? findFeatureAt(
     final extent = source.extent.toDouble();
     final px = x * extent, py = y * extent;
     final filter = layer.filter;
+    final tileZoom = styleZoom.toDouble();
     switch (layer) {
       case FillStyle():
-        if (layer.color.at(zoom).a * layer.opacity.at(zoom) <= 0) continue;
         for (final feature in source.features.reversed) {
           if (feature.type != GeometryType.polygon) continue;
-          if (filter != null && !filter.matches(feature)) continue;
+          if (filter != null && !filter.matches(feature, zoom: tileZoom)) {
+            continue;
+          }
+          if (!_drawn(layer, feature, zoom)) continue;
           for (final polygon in classifyRings(feature.decodeGeometry())) {
             if (_inPolygon(polygon, px, py)) {
               return FoundFeature(layer, feature);
@@ -227,26 +287,21 @@ FoundFeature? findFeatureAt(
           }
         }
       case LineStyle():
-        // A patterned line, or one colored along its length, is drawn
-        // whatever its color.
-        final alpha =
-            layer.pattern == null &&
-                layer.gradient == null &&
-                !layer.pointColors
-            ? layer.color.at(zoom).a
-            : 1.0;
-        if (alpha * layer.opacity.at(zoom) <= 0) continue;
-        var width = layer.width.at(zoom);
-        final gap = layer.gapWidth;
-        if (gap != null) width = gap.at(zoom) + 2 * width;
-        final within = (math.max(width, 1) / 2 * pixel + reach) * extent;
-        // A line with an offset is where it is drawn, beside its geometry.
-        // Tiles count rows to the south, so its right is the other way.
-        final offset = -layer.offset.at(zoom) * pixel * extent;
         for (final feature in source.features.reversed) {
           final closed = feature.type == GeometryType.polygon;
           if (!closed && feature.type != GeometryType.lineString) continue;
-          if (filter != null && !filter.matches(feature)) continue;
+          if (filter != null && !filter.matches(feature, zoom: tileZoom)) {
+            continue;
+          }
+          if (!_drawn(layer, feature, zoom)) continue;
+          var width = layer.width.valueFor(feature, zoom);
+          final gap = layer.gapWidth;
+          if (gap != null) width = gap.valueFor(feature, zoom) + 2 * width;
+          final within = (math.max(width, 1) / 2 * pixel + reach) * extent;
+          // A line with an offset is where it is drawn, beside its
+          // geometry. Tiles count rows to the south, so its right is the
+          // other way.
+          final offset = -layer.offset.valueFor(feature, zoom) * pixel * extent;
           for (final path in feature.decodeGeometry()) {
             if (path.length < 4) continue;
             final List<num> drawn = offset == 0
@@ -262,12 +317,16 @@ FoundFeature? findFeatureAt(
           }
         }
       case CircleStyle():
-        final radius =
-            layer.radius.at(zoom) +
-            (layer.strokeOpacity.at(zoom) > 0 ? layer.strokeWidth.at(zoom) : 0);
-        final within = (radius * pixel + reach) * extent;
         for (final feature in source.features.reversed) {
-          if (filter != null && !filter.matches(feature)) continue;
+          if (filter != null && !filter.matches(feature, zoom: tileZoom)) {
+            continue;
+          }
+          final radius =
+              layer.radius.valueFor(feature, zoom) +
+              (layer.strokeOpacity.valueFor(feature, zoom) > 0
+                  ? layer.strokeWidth.valueFor(feature, zoom)
+                  : 0);
+          final within = (radius * pixel + reach) * extent;
           for (final path in feature.decodeGeometry()) {
             for (var i = 0; i + 1 < path.length; i += 2) {
               final dx = path[i] - px, dy = path[i + 1] - py;
@@ -287,20 +346,24 @@ FoundFeature? findFeatureAt(
 /// Finds the feature of [tile] that the symbol layer [layer] shows a label
 /// for at ([x], [y]), given as fractions of the tile, with the text [text]
 /// (empty for an icon alone).
+///
+/// [zoom] is the style zoom of the tile, for filters and texts that read
+/// it.
 MvtFeature? findLabelFeature(
   MvtTile tile,
   SymbolStyle layer, {
   required String text,
   required double x,
   required double y,
+  double zoom = 0,
 }) {
   final source = tile.layers[layer.sourceLayer];
   if (source == null) return null;
   final px = x * source.extent, py = y * source.extent;
   MvtFeature? byText;
   for (final feature in source.features) {
-    if (layer.filter?.matches(feature) == false) continue;
-    final itsText = labelTextOf(layer, feature) ?? '';
+    if (layer.filter?.matches(feature, zoom: zoom) == false) continue;
+    final itsText = labelTextOf(layer, feature, zoom: zoom) ?? '';
     if (itsText != text) continue;
     if (feature.type != GeometryType.point) {
       // The label of a line or an area: by its text.
@@ -428,30 +491,19 @@ List<FoundFeature> findFeaturesIn(
 }) {
   final styleZoom = zoom.floor();
   final found = <FoundFeature>[];
+  final tileZoom = styleZoom.toDouble();
   for (final layer in style.layers) {
-    if (!layer.isVisibleAt(styleZoom)) continue;
+    if (!layer.isVisibleAt(styleZoom) || layer is SymbolStyle) continue;
     final source = tile.layers[layer.sourceLayer];
     if (source == null) continue;
-    final visible = switch (layer) {
-      FillStyle() => layer.color.at(zoom).a * layer.opacity.at(zoom) > 0,
-      // A patterned line, or one colored along its length, is drawn
-      // whatever its color.
-      LineStyle() =>
-        (layer.pattern == null && layer.gradient == null && !layer.pointColors
-                    ? layer.color.at(zoom).a
-                    : 1.0) *
-                layer.opacity.at(zoom) >
-            0,
-      ExtrusionStyle() => layer.opacity.at(zoom) > 0,
-      CircleStyle() => true,
-      SymbolStyle() => false,
-    };
-    if (!visible) continue;
     final extent = source.extent.toDouble();
     final scaled = [for (final v in area) v * extent];
     final filter = layer.filter;
     for (final feature in source.features) {
-      if (filter != null && !filter.matches(feature)) continue;
+      if (filter != null && !filter.matches(feature, zoom: tileZoom)) {
+        continue;
+      }
+      if (!_drawn(layer, feature, zoom)) continue;
       final meets = switch (layer) {
         FillStyle() || ExtrusionStyle() =>
           feature.type == GeometryType.polygon &&

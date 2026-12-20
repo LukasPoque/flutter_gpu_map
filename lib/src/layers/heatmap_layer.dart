@@ -160,6 +160,7 @@ class HeatmapLayer extends ImageTileLayer {
       weightProperty: weightProperty,
       weightStops: weightStops,
       ramp: heatmapRamp(colors),
+      zoom: zoom,
     );
   }
 

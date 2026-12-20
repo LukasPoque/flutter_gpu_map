@@ -103,7 +103,7 @@ void main() {
         sourceLayer: 'transportation_name',
         textProperties: ['name'],
         placement: SymbolPlacement.line,
-        haloWidth: 1,
+        haloWidth: ZoomDouble(1),
       );
       const style = MapStyle(
         source: VectorTileSource.xyz('https://example.com/{z}/{x}/{y}'),

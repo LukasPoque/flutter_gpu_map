@@ -270,7 +270,7 @@ void main() {
       expect(circle.strokeWidth.at(10), 0);
     });
 
-    test('circles that depend on the feature are drawn once per case', () {
+    test('circles that depend on the feature are one layer', () {
       final style = MapStyleJson.parse(
         document({
           'circle-color': [
@@ -284,8 +284,13 @@ void main() {
           ],
         }),
       );
-      expect(style.layers.length, 3);
-      expect(style.layers.every((l) => l is CircleStyle), isTrue);
+      // The color is worked out for each feature.
+      final circles = style.layers.single as CircleStyle;
+      expect(circles.color.dependsOnFeature, isTrue);
+      expect(
+        circles.color.expression!.evaluate(properties: {'class': 'rail'}),
+        '#0000ff',
+      );
     });
   });
 }

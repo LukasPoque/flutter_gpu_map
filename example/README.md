@@ -62,6 +62,7 @@ More start parameters:
 | `pitch=80` | The sky above the horizon. `sky=sun` adds a sun, `sky=sunset` is a sky of the app's own, `sky=0` none. |
 | `font=Georgia` | The labels in a font of the app or the system. |
 | `circles=1` | A dot on every point of interest (`CircleStyle`). |
+| `expressions=1` | Values from feature properties (`Expression`): buildings colored by their height (with `demo=buildings`), the names of major roads with their numbers, names of places sized by their rank. |
 | `heat=1` | A heatmap of the points of interest (`HeatmapLayer`). |
 | `document=demo` | A style document read as a whole: image tiles, hillshade, heatmap, circles, labels, terrain and sky. `document=<url>` reads a style from the network. |
 | `labels=0` | Google's 3D Tiles without the names of the vector map on them. |

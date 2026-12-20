@@ -48,6 +48,7 @@ export 'src/layers/vector_tile_layer.dart';
 export 'src/mvt/vector_tile.dart' show GeometryType, MvtFeature;
 export 'src/render/globe_parameters.dart';
 export 'src/style/css_color.dart';
+export 'src/style/expression.dart';
 export 'src/style/filter.dart';
 export 'src/style/map_style.dart';
 export 'src/style/map_styles.dart';

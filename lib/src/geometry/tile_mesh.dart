@@ -106,6 +106,67 @@ class ExtrusionMeshData {
   bool get isEmpty => indices.isEmpty;
 }
 
+/// How one label looks where values of its `SymbolStyle` are worked out for
+/// its feature (`ZoomDouble.expression`): the values of the feature. Null
+/// takes the value of the style layer.
+///
+/// Plain data, so it can come from the isolate that builds the tile.
+class LabelLook {
+  /// Creates the look of a label.
+  const LabelLook({
+    this.size,
+    this.color,
+    this.haloColor,
+    this.haloWidth,
+    this.iconSize,
+    this.iconRotate,
+    this.iconOpacity,
+  });
+
+  /// The font size in logical pixels.
+  final double? size;
+
+  /// The text color, as 32-bit ARGB.
+  final int? color;
+
+  /// The color of the outline around the text, as 32-bit ARGB.
+  final int? haloColor;
+
+  /// The width of the outline around the text, in logical pixels.
+  final double? haloWidth;
+
+  /// How much larger than its natural size the icon is drawn.
+  final double? iconSize;
+
+  /// How far the icon is turned clockwise on the screen, in degrees.
+  final double? iconRotate;
+
+  /// The opacity of the icon, 0 to 1.
+  final double? iconOpacity;
+
+  @override
+  bool operator ==(Object other) =>
+      other is LabelLook &&
+      other.size == size &&
+      other.color == color &&
+      other.haloColor == haloColor &&
+      other.haloWidth == haloWidth &&
+      other.iconSize == iconSize &&
+      other.iconRotate == iconRotate &&
+      other.iconOpacity == iconOpacity;
+
+  @override
+  int get hashCode => Object.hash(
+    size,
+    color,
+    haloColor,
+    haloWidth,
+    iconSize,
+    iconRotate,
+    iconOpacity,
+  );
+}
+
 /// A label that may be shown for a tile, before text layout and collision
 /// detection.
 class LabelCandidate {
@@ -122,10 +183,15 @@ class LabelCandidate {
     this.icon,
     this.path,
     this.pathAnchor = 0,
+    this.look,
   });
 
   /// The text to draw; empty for a label that is only an icon.
   final String text;
+
+  /// The values of the label's look worked out for its feature; null when
+  /// it looks as its style layer says.
+  final LabelLook? look;
 
   /// The name of the sprite image to draw with the label, if any.
   final String? icon;

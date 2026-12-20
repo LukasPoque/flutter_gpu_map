@@ -455,7 +455,7 @@ class _MarkerCache {
       size: const ZoomDouble(13),
       fontWeight: 700,
       color: ZoomColor(layer.clusterTextColor),
-      haloWidth: 0,
+      haloWidth: const ZoomDouble(0),
       fontFamily: layer.fontFamily,
     );
     SymbolStyle singles(SymbolAnchor anchor) => SymbolStyle(
@@ -469,7 +469,7 @@ class _MarkerCache {
       size: ZoomDouble(layer.labelSize),
       fontWeight: 600,
       color: ZoomColor(layer.labelColor),
-      haloColor: layer.labelHaloColor,
+      haloColor: ZoomColor(layer.labelHaloColor),
       fontFamily: layer.fontFamily,
     );
     final data = MapData(features, cluster: layer.cluster);

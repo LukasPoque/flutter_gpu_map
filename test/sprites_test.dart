@@ -263,7 +263,7 @@ void main() {
           sourceLayer: 'poi',
           textProperties: ['name'],
           iconImage: '{class}',
-          haloWidth: 0,
+          haloWidth: ZoomDouble(0),
         );
         const shield = SymbolStyle(
           id: 'shield',
@@ -271,7 +271,7 @@ void main() {
           textProperties: ['ref'],
           iconImage: 'red',
           iconTextFit: true,
-          haloWidth: 0,
+          haloWidth: ZoomDouble(0),
         );
         // An image made for its text: the text lies on its middle.
         const badge = SymbolStyle(
@@ -281,7 +281,7 @@ void main() {
           iconImage: 'blue',
           textOverIcon: true,
           size: ZoomDouble(10),
-          haloWidth: 0,
+          haloWidth: ZoomDouble(0),
         );
         final style = MapStyle(source: source, layers: [poi, shield, badge]);
         LabelCandidate candidate(String text, String? icon, int layer) =>

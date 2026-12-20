@@ -444,9 +444,18 @@ void main() {
             'odd',
             'line',
             filter: [
-              '==',
-              ['get', 'a'],
-              ['get', 'b'],
+              '<',
+              [
+                'distance',
+                [
+                  'literal',
+                  {
+                    'type': 'Point',
+                    'coordinates': [0, 0],
+                  },
+                ],
+              ],
+              100,
             ],
           ),
           layer('fine', 'line'),
@@ -455,11 +464,67 @@ void main() {
       );
       expect(style.layers.map((l) => l.id), ['fine']);
       expect(warnings.single, contains('"odd"'));
+      expect(warnings.single, contains('"distance"'));
+    });
+
+    test('a filter that computes is read as an expression', () {
+      final warnings = <String>[];
+      Filter? read(Object filter) => MapStyleJson.parse(
+        document([layer('l', 'line', filter: filter)]),
+        onWarning: warnings.add,
+      ).layers.single.filter;
+      // Two computed values compared.
+      expect(
+        count(
+          read([
+            '==',
+            ['get', 'class'],
+            ['get', 'subclass'],
+          ]),
+        ),
+        roads.where((f) => f['class'] == f['subclass']).length,
+      );
+      // Arithmetic on a property.
+      expect(
+        count(
+          read([
+            '>',
+            [
+              '*',
+              ['get', 'layer'],
+              2,
+            ],
+            1,
+          ]),
+        ),
+        roads
+            .where((f) => f['layer'] is num && (f['layer']! as num) * 2 > 1)
+            .length,
+      );
+      // Texts that start with a letter.
+      final startsWithA = read([
+        '==',
+        [
+          'slice',
+          [
+            'to-string',
+            ['get', 'class'],
+          ],
+          0,
+          1,
+        ],
+        'p',
+      ]);
+      expect(
+        count(startsWithA),
+        roads.where((f) => '${f['class']}'.startsWith('p')).length,
+      );
+      expect(warnings, isEmpty);
     });
   });
 
   group('values that depend on the feature', () {
-    test('a match splits the layer, one variant per look', () {
+    test('a match on a color and a width is worked out per feature', () {
       final style = MapStyleJson.parse(
         document([
           layer(
@@ -501,44 +566,29 @@ void main() {
           ),
         ]),
       );
-      final variants = style.layers.cast<LineStyle>();
-      expect(variants, hasLength(3));
-      expect(variants.map((l) => l.id).toSet(), hasLength(3));
-      expect(variants.first.id, 'roads');
-
-      LineStyle withColor(Color color) =>
-          variants.singleWhere((l) => l.color.at(12) == color);
-      final red = withColor(const Color(0xFFFF0000));
-      final green = withColor(const Color(0xFF00FF00));
-      final blue = withColor(const Color(0xFF0000FF));
-      expect(red.width.at(10), 4);
-      expect(red.width.at(16), 20);
-      expect(green.width.at(10), 1);
-      expect(blue.width.at(16), 6);
-
-      // Every line of the tile is drawn by exactly one variant.
-      final lineFeatures = roads.where(
-        (f) => f.type == GeometryType.lineString,
-      );
-      for (final feature in lineFeatures) {
-        final matching = variants.where((l) => l.filter!.matches(feature));
-        expect(matching, hasLength(1));
-        final expected = switch (feature['class']) {
-          'motorway' => red,
-          'primary' || 'secondary' => green,
-          _ => blue,
+      // One layer, as in MapLibre: drawn in the order of the features,
+      // with the color and width of each.
+      final line = style.layers.single as LineStyle;
+      expect(line.id, 'roads');
+      expect(line.color.dependsOnFeature, isTrue);
+      expect(line.width.dependsOnFeature, isTrue);
+      for (final feature in roads) {
+        expect(
+          line.filter!.matches(feature),
+          feature.type == GeometryType.lineString,
+        );
+        final (color, at10, at16) = switch (feature['class']) {
+          'motorway' => (const Color(0xFFFF0000), 4, 20),
+          'primary' || 'secondary' => (const Color(0xFF00FF00), 1, 6),
+          _ => (const Color(0xFF0000FF), 1, 6),
         };
-        expect(matching.single, same(expected));
+        expect(line.color.valueFor(feature, 12), color);
+        expect(line.width.valueFor(feature, 10), at10);
+        expect(line.width.valueFor(feature, 16), at16);
       }
-      expect(
-        roads
-            .where((f) => f.type != GeometryType.lineString)
-            .every((f) => variants.every((l) => !l.filter!.matches(f))),
-        isTrue,
-      );
     });
 
-    test('a case splits by its conditions', () {
+    test('a case is worked out per feature', () {
       final style = MapStyleJson.parse(
         document([
           layer(
@@ -555,17 +605,16 @@ void main() {
           ),
         ]),
       );
-      final variants = style.layers.cast<LineStyle>();
-      expect(variants, hasLength(2));
+      final line = style.layers.single as LineStyle;
       for (final feature in roads) {
-        final matching = variants.singleWhere(
-          (l) => l.filter!.matches(feature),
+        expect(
+          line.opacity.valueFor(feature, 12),
+          feature['brunnel'] != null ? 0.3 : 1,
         );
-        expect(matching.opacity.at(12), feature['brunnel'] != null ? 0.3 : 1);
       }
     });
 
-    test('a legacy property function splits the same way', () {
+    test('a legacy property function is read as an expression', () {
       final style = MapStyleJson.parse(
         document([
           layer(
@@ -585,14 +634,53 @@ void main() {
           ),
         ]),
       );
-      expect(style.layers, hasLength(3));
-      final motorway = style.layers.cast<LineStyle>().singleWhere(
-        (l) => l.color.at(12) == const Color(0xFFFF0000),
+      final line = style.layers.single as LineStyle;
+      for (final feature in roads) {
+        expect(line.color.valueFor(feature, 12), switch (feature['class']) {
+          'motorway' => const Color(0xFFFF0000),
+          'primary' => const Color(0xFF00FF00),
+          _ => const Color(0xFF0000FF),
+        });
+      }
+    });
+
+    test('a dash that depends on the feature still splits the layer', () {
+      final style = MapStyleJson.parse(
+        document([
+          layer(
+            'roads',
+            'line',
+            paint: {
+              'line-dasharray': [
+                'match',
+                ['get', 'class'],
+                'path',
+                [
+                  'literal',
+                  [2, 1],
+                ],
+                [
+                  'literal',
+                  [1, 0],
+                ],
+              ],
+              'line-width': [
+                '*',
+                ['get', 'layer'],
+                2,
+              ],
+            },
+          ),
+        ]),
       );
-      expect(
-        count(motorway.filter),
-        roads.where((f) => f['class'] == 'motorway').length,
-      );
+      final variants = style.layers.cast<LineStyle>().toList();
+      expect(variants, hasLength(2));
+      expect(variants.map((l) => l.dash?.first).toSet(), {2, 1});
+      // Every line is drawn by one of them, with its own width.
+      for (final feature in roads) {
+        expect(variants.where((l) => l.filter!.matches(feature)), hasLength(1));
+      }
+      expect(variants.every((l) => l.width.dependsOnFeature), isTrue);
     });
 
     test('a layer that does not depend on the feature is not split', () {
@@ -611,6 +699,303 @@ void main() {
         count(style.layers.single.filter),
         roads.where((f) => f['class'] == 'motorway').length,
       );
+    });
+  });
+
+  group('values computed from feature properties', () {
+    test('widths, colors and texts read without warnings', () {
+      final warnings = <String>[];
+      final style = MapStyleJson.parse(
+        document([
+          layer(
+            'lanes',
+            'line',
+            paint: {
+              'line-width': [
+                '*',
+                ['get', 'lanes'],
+                2,
+              ],
+            },
+          ),
+          {
+            ...layer(
+              'buildings',
+              'fill-extrusion',
+              paint: {
+                'fill-extrusion-color': [
+                  'interpolate',
+                  ['linear'],
+                  ['get', 'height'],
+                  0,
+                  '#ccc',
+                  100,
+                  '#c33',
+                ],
+                'fill-extrusion-height': [
+                  '*',
+                  ['get', 'levels'],
+                  3,
+                ],
+              },
+            ),
+            'source-layer': 'building',
+          },
+          layer(
+            'names',
+            'symbol',
+            layout: {
+              'text-field': [
+                'concat',
+                ['get', 'name'],
+                ' ',
+                ['get', 'ref'],
+              ],
+              'text-size': [
+                'interpolate',
+                ['linear'],
+                ['zoom'],
+                10,
+                [
+                  'match',
+                  ['get', 'class'],
+                  'motorway',
+                  12,
+                  10,
+                ],
+                16,
+                [
+                  'match',
+                  ['get', 'class'],
+                  'motorway',
+                  18,
+                  14,
+                ],
+              ],
+              'symbol-sort-key': [
+                '-',
+                ['get', 'rank'],
+              ],
+              'icon-image': [
+                'step',
+                ['zoom'],
+                'dot',
+                14,
+                [
+                  'concat',
+                  ['get', 'class'],
+                  '_11',
+                ],
+              ],
+              'icon-rotate': ['get', 'bearing'],
+            },
+            paint: {
+              'text-halo-color': [
+                'case',
+                ['has', 'ref'],
+                '#ffffff',
+                'rgba(0, 0, 0, 0)',
+              ],
+              'icon-opacity': 0.5,
+            },
+          ),
+        ]),
+        onWarning: warnings.add,
+      );
+      expect(warnings, isEmpty);
+      final [
+        line as LineStyle,
+        building as ExtrusionStyle,
+        names as SymbolStyle,
+      ] = style.layers;
+      expect(line.width.expression!.evaluate(properties: {'lanes': 3}), 6);
+      // A road without lanes has the default width of a line.
+      expect(line.width.fallback, 1);
+
+      final middle =
+          building.color.expression!.evaluate(properties: {'height': 50})
+              as Color;
+      expect(middle.r, closeTo((0.8 + 0.8) / 2, 0.01));
+      expect(middle.g, closeTo((0.8 + 0.2) / 2, 0.01));
+      expect(building.heightProperty, isNull);
+      expect(
+        building.height!.expression!.evaluate(properties: {'levels': 4}),
+        12,
+      );
+
+      expect(
+        names.text!.evaluate(properties: {'name': 'Ring', 'ref': 'B 1'}),
+        'Ring B 1',
+      );
+      expect(names.size.dependsOnFeature, isTrue);
+      expect(
+        names.size.expression!.evaluate(
+          properties: {'class': 'motorway'},
+          zoom: 13,
+        ),
+        15,
+      );
+      expect(names.sortProperty, isNull);
+      expect(names.sortKey!.expression!.evaluate(properties: {'rank': 4}), -4);
+      expect(names.iconImage, isNull);
+      expect(names.icon!.evaluate(zoom: 12), 'dot');
+      expect(
+        names.icon!.evaluate(zoom: 15, properties: {'class': 'bus'}),
+        'bus_11',
+      );
+      expect(names.iconRotate.dependsOnFeature, isTrue);
+      expect(names.iconOpacity.at(12), 0.5);
+      expect(names.haloColor.dependsOnFeature, isTrue);
+    });
+
+    test('a value that cannot be read uses its default, loudly', () {
+      final warnings = <String>[];
+      final style = MapStyleJson.parse(
+        document([
+          layer(
+            'roads',
+            'line',
+            paint: {
+              'line-width': [
+                'frobnicate',
+                ['get', 'lanes'],
+              ],
+              'line-color': '#123456',
+            },
+          ),
+        ]),
+        onWarning: warnings.add,
+      );
+      final line = style.layers.single as LineStyle;
+      expect(line.width, const ZoomDouble(1));
+      expect(line.color.at(12), const Color(0xFF123456));
+      expect(warnings.single, contains('"roads"'));
+      expect(warnings.single, contains('"line-width"'));
+      expect(warnings.single, contains('"frobnicate"'));
+    });
+
+    test('a computed text prefers the language asked for', () {
+      final style = MapStyleJson.parse(
+        document([
+          layer(
+            'places',
+            'symbol',
+            layout: {
+              'text-field': [
+                'concat',
+                ['get', 'name'],
+                ' (',
+                ['get', 'ref'],
+                ')',
+              ],
+            },
+          ),
+        ]),
+        language: 'de',
+      );
+      final text = (style.layers.single as SymbolStyle).text!;
+      expect(
+        text.evaluate(properties: {'name': 'Munich', 'ref': '1'}),
+        'Munich (1)',
+      );
+      expect(
+        text.evaluate(
+          properties: {'name': 'Munich', 'name:de': 'München', 'ref': '1'},
+        ),
+        'München',
+      );
+    });
+
+    test('functions of the old syntax', () {
+      Object? value(Object function, Map<String, Object?> properties) {
+        final style = MapStyleJson.parse(
+          document([
+            layer('l', 'line', paint: {'line-width': function}),
+          ]),
+        );
+        return (style.layers.single as LineStyle).width.expression!.evaluate(
+          properties: properties,
+          zoom: 12,
+        );
+      }
+
+      final interval = {
+        'property': 'n',
+        'type': 'interval',
+        'stops': [
+          [0, 1],
+          [10, 2],
+        ],
+      };
+      expect(value(interval, {'n': 5}), 1);
+      expect(value(interval, {'n': 10}), 2);
+      final exponential = {
+        'property': 'n',
+        'stops': [
+          [0, 0],
+          [10, 100],
+        ],
+      };
+      expect(value(exponential, {'n': 5}), 50);
+      final withDefault = {...exponential, 'default': 7};
+      expect(value(withDefault, {'n': 'many'}), 7);
+      final identity = {'property': 'n', 'type': 'identity'};
+      expect(value(identity, {'n': 4}), 4);
+      final zoomAndProperty = {
+        'property': 'n',
+        'stops': [
+          [
+            {'zoom': 10, 'value': 0},
+            0,
+          ],
+          [
+            {'zoom': 10, 'value': 10},
+            10,
+          ],
+          [
+            {'zoom': 14, 'value': 0},
+            0,
+          ],
+          [
+            {'zoom': 14, 'value': 10},
+            30,
+          ],
+        ],
+      };
+      // Half way between zoom 10 and 14, at n = 10: half way from 10 to 30.
+      expect(value(zoomAndProperty, {'n': 10}), 20);
+    });
+
+    test('a value of the zoom alone may be any expression', () {
+      final warnings = <String>[];
+      final style = MapStyleJson.parse(
+        document([
+          layer(
+            'roads',
+            'line',
+            paint: {
+              'line-width': [
+                '+',
+                1,
+                [
+                  'interpolate',
+                  ['linear'],
+                  ['zoom'],
+                  10,
+                  0,
+                  20,
+                  10,
+                ],
+              ],
+            },
+          ),
+        ]),
+        onWarning: warnings.add,
+      );
+      final line = style.layers.single as LineStyle;
+      expect(line.width.dependsOnFeature, isFalse);
+      expect(line.width.at(15), 6);
+      expect(warnings, isEmpty);
     });
   });
 
@@ -708,8 +1093,16 @@ void main() {
       ]);
       expect(symbols[3].iconImage, 'bus');
       expect(symbols[3].textProperties, isEmpty);
+      expect(symbols[3].text, isNull);
       final tokens = symbols[0];
-      expect(tokens.textProperties, ['name:latin', 'name:nonlatin']);
+      // Both lines, as MapLibre shows them.
+      expect(tokens.textProperties, isEmpty);
+      expect(
+        tokens.text!.evaluate(
+          properties: {'name:latin': 'Moskva', 'name:nonlatin': 'Москва'},
+        ),
+        'Moskva\nМосква',
+      );
       expect(tokens.fontWeight, 700);
       expect(tokens.italic, isTrue);
       expect(tokens.size.at(12), closeTo(13, 1e-9));
@@ -719,12 +1112,16 @@ void main() {
       expect(tokens.maxWidthEms, 8);
       expect(tokens.sortProperty, 'rank');
       expect(tokens.color.at(12), const Color(0xFF333333));
-      expect(tokens.haloWidth, 1.5);
-      expect(tokens.haloColor.a, closeTo(0.8, 0.01));
+      expect(tokens.haloWidth.at(12), 1.5);
+      expect(tokens.haloColor.at(12).a, closeTo(0.8, 0.01));
       expect(symbols[1].textProperties, ['name:en', 'name']);
       expect(symbols[1].fontWeight, 400);
       expect(symbols[1].placement, SymbolPlacement.point);
-      expect(symbols[2].textProperties, ['ref', 'name']);
+      expect(symbols[2].textProperties, isEmpty);
+      expect(
+        symbols[2].text!.evaluate(properties: {'ref': 'B 2', 'name': 'Main'}),
+        'B 2 Main',
+      );
     });
 
     test('a language is preferred for names', () {
@@ -846,9 +1243,11 @@ void main() {
       expect(oneway.iconImage, 'arrow');
       expect(oneway.upright, isFalse, reason: 'arrows follow the road');
 
-      // A match on the icon gives one variant per icon.
-      final byClass = symbols.where((s) => s.id.startsWith('by class'));
-      expect(byClass.map((s) => s.iconImage).toSet(), {'railway', 'bus'});
+      // A match on the icon is worked out per feature.
+      final byClass = symbols.singleWhere((s) => s.id == 'by class');
+      expect(byClass.iconImage, isNull);
+      expect(byClass.icon!.evaluate(properties: {'class': 'rail'}), 'railway');
+      expect(byClass.icon!.evaluate(properties: {'class': 'tram'}), 'bus');
     });
 
     test('choices that change with the zoom use the closest zooms', () {
@@ -969,7 +1368,7 @@ void main() {
       ]),
     );
     // The style is plain data: it survives the trip to a build isolate.
-    expect(style.layers.length, 3);
-    expect(style.layers.whereType<LineStyle>().length, 2);
+    expect(style.layers.length, 2);
+    expect(style.layers.whereType<LineStyle>().length, 1);
   });
 }

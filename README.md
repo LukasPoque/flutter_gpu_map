@@ -63,6 +63,8 @@ This code shows a full interactive map. The map data comes from
 - A style document can contain vector, raster, hillshade, circle, and
   heatmap layers.
 - A light theme and a dark theme are available. You can change each color.
+- A style value can come from the properties of each feature, for example
+  the color of a building from its height (MapLibre expressions).
 - Labels can use the fonts of your application.
 - A raster layer shows image tiles from OpenStreetMap, OpenTopoMap, CyclOSM,
   or your server.
@@ -771,6 +773,40 @@ final shops = controller
     .renderedFeatures(area: const Rect.fromLTWH(0, 0, 200, 200))
     .whereType<MapFeatureHit>();
 ```
+
+### Values from feature properties
+
+An `Expression` calculates a value for each feature. It uses the
+properties of the feature, its feature state, and the zoom. The operators
+and their rules are those of MapLibre style expressions.
+
+```dart
+ExtrusionStyle(
+  id: 'buildings',
+  sourceLayer: 'building',
+  heightProperty: 'render_height',
+  color: ZoomColor.expression(
+    Expression.interpolate(Expression.get('render_height'), [
+      (0, Color(0xFFF3E9D2)),
+      (80, Color(0xFF9B1D20)),
+    ]),
+  ),
+)
+SymbolStyle(
+  id: 'road-names',
+  sourceLayer: 'transportation_name',
+  placement: SymbolPlacement.line,
+  text: Expression.concat([
+    Expression.get('name'), ' (', Expression.get('ref'), ')',
+  ]),
+)
+```
+
+`Expression.fromJson` reads the JSON form:
+`Expression.fromJson(['*', ['get', 'lanes'], 2])`. A filter can also be
+an expression: `Filter.expression(...)`. Style documents use expressions
+in the same way. When an expression gives no value for a feature, the
+style uses the `fallback`.
 
 ### Feature state
 

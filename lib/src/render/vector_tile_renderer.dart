@@ -363,9 +363,10 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   }
 
   void _inspectStyle() {
-    _readsState = _style.layers.any((l) => l.filter?.readsState ?? false);
+    // In their filters or in expressions of their values.
+    _readsState = _style.layers.any((l) => l.readsState);
     _labelsReadState = _style.layers.any(
-      (l) => l is SymbolStyle && (l.filter?.readsState ?? false),
+      (l) => l is SymbolStyle && l.readsState,
     );
     _hasExtrusions = _style.layers.any((l) => l is ExtrusionStyle);
     _hasLabels = layer.showLabels && _style.layers.any((l) => l is SymbolStyle);
@@ -1300,6 +1301,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
           text: sprite.text,
           x: sprite.x / mesh.tileSize + 0.5,
           y: 0.5 - sprite.z / mesh.tileSize,
+          zoom: mesh.styleZoom.toDouble(),
         );
         if (feature == null) continue;
         hits.add(

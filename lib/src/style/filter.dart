@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'equality.dart';
 
 import '../mvt/vector_tile.dart';
+import 'expression.dart';
+import 'expression_eval.dart';
 import 'levels.dart';
 
 /// Selects which features of a source layer a style layer draws.
@@ -83,8 +85,21 @@ sealed class Filter {
   /// ```
   const factory Filter.state(String key, [Object value]) = _State;
 
-  /// Whether [feature] passes this filter.
-  bool matches(MvtFeature feature);
+  /// Matches features for which [expression] is true, as a filter of a
+  /// MapLibre style does: features for which it is false, not a boolean,
+  /// or an error are left out.
+  ///
+  /// ```dart
+  /// Filter.expression(
+  ///   (Expression.get('height') - Expression.get('min_height'))
+  ///       .greaterThan(20),
+  /// )
+  /// ```
+  const factory Filter.expression(Expression expression) = _ExpressionFilter;
+
+  /// Whether [feature] passes this filter, on a tile drawn at [zoom] (for
+  /// a [Filter.expression] that reads the zoom).
+  bool matches(MvtFeature feature, {double zoom = 0});
 
   /// Whether this filter looks at the feature state of a feature: tiles of
   /// a layer with such a filter are built again when a state changes.
@@ -122,7 +137,8 @@ class _Equals extends Filter {
   List<Object?> get _parts => [key, value];
 
   @override
-  bool matches(MvtFeature feature) => _looseEquals(feature[key], value);
+  bool matches(MvtFeature feature, {double zoom = 0}) =>
+      _looseEquals(feature[key], value);
 }
 
 class _NotEquals extends Filter {
@@ -133,7 +149,8 @@ class _NotEquals extends Filter {
   List<Object?> get _parts => [key, value];
 
   @override
-  bool matches(MvtFeature feature) => !_looseEquals(feature[key], value);
+  bool matches(MvtFeature feature, {double zoom = 0}) =>
+      !_looseEquals(feature[key], value);
 }
 
 class _In extends Filter {
@@ -144,7 +161,7 @@ class _In extends Filter {
   List<Object?> get _parts => [key, values];
 
   @override
-  bool matches(MvtFeature feature) {
+  bool matches(MvtFeature feature, {double zoom = 0}) {
     final v = feature[key];
     if (v == null) return false;
     for (final candidate in values) {
@@ -162,7 +179,7 @@ class _NotIn extends Filter {
   List<Object?> get _parts => [key, values];
 
   @override
-  bool matches(MvtFeature feature) {
+  bool matches(MvtFeature feature, {double zoom = 0}) {
     final v = feature[key];
     if (v == null) return true;
     for (final candidate in values) {
@@ -179,7 +196,7 @@ class _Has extends Filter {
   List<Object?> get _parts => [key];
 
   @override
-  bool matches(MvtFeature feature) => feature[key] != null;
+  bool matches(MvtFeature feature, {double zoom = 0}) => feature[key] != null;
 }
 
 class _NotHas extends Filter {
@@ -189,7 +206,7 @@ class _NotHas extends Filter {
   List<Object?> get _parts => [key];
 
   @override
-  bool matches(MvtFeature feature) => feature[key] == null;
+  bool matches(MvtFeature feature, {double zoom = 0}) => feature[key] == null;
 }
 
 num? _number(Object? value) => value is num ? value : null;
@@ -202,7 +219,7 @@ class _LessThan extends Filter {
   List<Object?> get _parts => [key, value];
 
   @override
-  bool matches(MvtFeature feature) {
+  bool matches(MvtFeature feature, {double zoom = 0}) {
     final v = _number(feature[key]);
     return v != null && v < value;
   }
@@ -216,7 +233,7 @@ class _LessOrEqual extends Filter {
   List<Object?> get _parts => [key, value];
 
   @override
-  bool matches(MvtFeature feature) {
+  bool matches(MvtFeature feature, {double zoom = 0}) {
     final v = _number(feature[key]);
     return v != null && v <= value;
   }
@@ -230,7 +247,7 @@ class _GreaterThan extends Filter {
   List<Object?> get _parts => [key, value];
 
   @override
-  bool matches(MvtFeature feature) {
+  bool matches(MvtFeature feature, {double zoom = 0}) {
     final v = _number(feature[key]);
     return v != null && v > value;
   }
@@ -244,7 +261,7 @@ class _GreaterOrEqual extends Filter {
   List<Object?> get _parts => [key, value];
 
   @override
-  bool matches(MvtFeature feature) {
+  bool matches(MvtFeature feature, {double zoom = 0}) {
     final v = _number(feature[key]);
     return v != null && v >= value;
   }
@@ -257,7 +274,7 @@ class _Geometry extends Filter {
   List<Object?> get _parts => [type];
 
   @override
-  bool matches(MvtFeature feature) => feature.type == type;
+  bool matches(MvtFeature feature, {double zoom = 0}) => feature.type == type;
 }
 
 class _All extends Filter {
@@ -267,9 +284,9 @@ class _All extends Filter {
   List<Object?> get _parts => [filters];
 
   @override
-  bool matches(MvtFeature feature) {
+  bool matches(MvtFeature feature, {double zoom = 0}) {
     for (final f in filters) {
-      if (!f.matches(feature)) return false;
+      if (!f.matches(feature, zoom: zoom)) return false;
     }
     return true;
   }
@@ -282,9 +299,9 @@ class _Any extends Filter {
   List<Object?> get _parts => [filters];
 
   @override
-  bool matches(MvtFeature feature) {
+  bool matches(MvtFeature feature, {double zoom = 0}) {
     for (final f in filters) {
-      if (f.matches(feature)) return true;
+      if (f.matches(feature, zoom: zoom)) return true;
     }
     return false;
   }
@@ -297,7 +314,8 @@ class _Not extends Filter {
   List<Object?> get _parts => [filter];
 
   @override
-  bool matches(MvtFeature feature) => !filter.matches(feature);
+  bool matches(MvtFeature feature, {double zoom = 0}) =>
+      !filter.matches(feature, zoom: zoom);
 }
 
 class _OnLevel extends Filter {
@@ -308,7 +326,7 @@ class _OnLevel extends Filter {
   List<Object?> get _parts => [canonicalLevel(level), key];
 
   @override
-  bool matches(MvtFeature feature) {
+  bool matches(MvtFeature feature, {double zoom = 0}) {
     final value = feature[key];
     if (value == null) return false;
     // Most data has one level per feature, written as the level is asked.
@@ -328,5 +346,20 @@ class _State extends Filter {
   bool get readsState => true;
 
   @override
-  bool matches(MvtFeature feature) => _looseEquals(feature.state[key], value);
+  bool matches(MvtFeature feature, {double zoom = 0}) =>
+      _looseEquals(feature.state[key], value);
+}
+
+class _ExpressionFilter extends Filter {
+  const _ExpressionFilter(this.expression);
+  final Expression expression;
+  @override
+  List<Object?> get _parts => [expression];
+
+  @override
+  bool get readsState => expression.readsState;
+
+  @override
+  bool matches(MvtFeature feature, {double zoom = 0}) =>
+      compiledExpression(expression).test(feature, zoom);
 }

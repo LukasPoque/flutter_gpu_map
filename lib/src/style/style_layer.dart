@@ -3,6 +3,7 @@ import 'equality.dart';
 
 import 'package:flutter/foundation.dart';
 
+import 'expression.dart';
 import 'filter.dart';
 import 'zoom_value.dart';
 
@@ -83,6 +84,19 @@ sealed class StyleLayer {
   /// Everything the layer is made of: two layers of the same kind with
   /// equal values are equal.
   List<Object?> get _values => [id, sourceLayer, filter, minZoom, maxZoom];
+
+  /// Whether the layer looks at the feature state of features, in its
+  /// filter or in an expression of its values: tiles of a layer that does
+  /// are built again when a state changes.
+  bool get readsState => _values.any(
+    (value) => switch (value) {
+      final Filter filter => filter.readsState,
+      final ZoomDouble number => number.expression?.readsState ?? false,
+      final ZoomColor color => color.expression?.readsState ?? false,
+      final Expression expression => expression.readsState,
+      _ => false,
+    },
+  );
 
   @override
   bool operator ==(Object other) =>
@@ -303,6 +317,8 @@ class ExtrusionStyle extends StyleLayer {
     this.baseProperty,
     this.defaultHeight = 8,
     this.colorProperty,
+    this.height,
+    this.base,
   });
 
   /// The block color.
@@ -325,6 +341,19 @@ class ExtrusionStyle extends StyleLayer {
   /// that overrides [color] when present.
   final String? colorProperty;
 
+  /// The height of the top in meters, worked out for each feature
+  /// (`ZoomDouble.expression`): used instead of [heightProperty] and
+  /// [defaultHeight] when set.
+  ///
+  /// ```dart
+  /// height: ZoomDouble.expression(Expression.get('levels') * 3, fallback: 8)
+  /// ```
+  final ZoomDouble? height;
+
+  /// The height of the underside in meters, worked out for each feature:
+  /// used instead of [baseProperty] when set.
+  final ZoomDouble? base;
+
   @override
   List<Object?> get _values => [
     ...super._values,
@@ -334,6 +363,8 @@ class ExtrusionStyle extends StyleLayer {
     baseProperty,
     defaultHeight,
     colorProperty,
+    height,
+    base,
   ];
 }
 
@@ -346,12 +377,13 @@ class SymbolStyle extends StyleLayer {
     super.filter,
     super.minZoom,
     super.maxZoom,
-    required this.textProperties,
+    this.textProperties = const [],
+    this.text,
     this.placement = SymbolPlacement.point,
     this.size = const ZoomDouble(14),
     this.color = const ZoomColor(Color(0xFF333333)),
-    this.haloColor = const Color(0xFFFFFFFF),
-    this.haloWidth = 1.5,
+    this.haloColor = const ZoomColor(Color(0xFFFFFFFF)),
+    this.haloWidth = const ZoomDouble(1.5),
     this.fontWeight = 400,
     this.italic = false,
     this.fontFamily,
@@ -360,11 +392,15 @@ class SymbolStyle extends StyleLayer {
     this.letterSpacing = 0,
     this.maxWidthEms = 9,
     this.sortProperty,
+    this.sortKey,
     this.sortDescending = false,
     this.padding = 3,
     this.dot = false,
     this.iconImage,
+    this.icon,
     this.iconSize = const ZoomDouble(1),
+    this.iconRotate = const ZoomDouble(0),
+    this.iconOpacity = const ZoomDouble(1),
     this.iconTextFit = false,
     this.textOverIcon = false,
     this.upright = false,
@@ -374,8 +410,19 @@ class SymbolStyle extends StyleLayer {
 
   /// The feature properties to read the label text from; the first one a
   /// feature has is used. Typically `['name:en', 'name']`. May be empty for
-  /// a layer that only draws icons.
+  /// a layer that only draws icons, or that has a [text].
   final List<String> textProperties;
+
+  /// The label text worked out for each feature, used instead of
+  /// [textProperties] when set: a name and a number, a height with its
+  /// unit. A feature whose text is empty or null gets no text.
+  ///
+  /// ```dart
+  /// text: Expression.concat([
+  ///   Expression.get('name'), ' (', Expression.get('ref'), ')',
+  /// ])
+  /// ```
+  final Expression? text;
 
   /// The name of an image in the style's sprite sheet to draw with the
   /// label: a point of interest icon, a road shield, a one-way arrow.
@@ -383,8 +430,21 @@ class SymbolStyle extends StyleLayer {
   /// `'{class}_11'`. Features whose image is missing get no icon.
   final String? iconImage;
 
+  /// The name of the image worked out for each feature, used instead of
+  /// [iconImage] when set:
+  /// `Expression.match(Expression.get('class'), [('rail', 'railway')], 'bus')`.
+  /// A feature whose name is null or empty gets no icon.
+  final Expression? icon;
+
   /// How much larger than its natural size the icon is drawn.
   final ZoomDouble iconSize;
+
+  /// How far the icon is turned clockwise, in degrees, on the screen: a
+  /// marker that points the way a vehicle drives. The text is not turned.
+  final ZoomDouble iconRotate;
+
+  /// The opacity of the icon, 0 to 1. The text keeps its own.
+  final ZoomDouble iconOpacity;
 
   /// Stretches the icon behind the text instead of putting it above: a
   /// road shield around its number.
@@ -417,10 +477,10 @@ class SymbolStyle extends StyleLayer {
   final ZoomColor color;
 
   /// The color of the outline that keeps text legible over the map.
-  final Color haloColor;
+  final ZoomColor haloColor;
 
   /// The outline width in logical pixels. 0 draws no outline.
-  final double haloWidth;
+  final ZoomDouble haloWidth;
 
   /// The font weight, 100 to 900.
   final int fontWeight;
@@ -450,7 +510,13 @@ class SymbolStyle extends StyleLayer {
   /// values are placed first (see [sortDescending]).
   final String? sortProperty;
 
-  /// Places higher [sortProperty] values first instead of lower ones.
+  /// The rank of a label within this layer worked out for each feature,
+  /// used instead of [sortProperty] when set: lower values are placed
+  /// first (see [sortDescending]). MapLibre calls it `symbol-sort-key`.
+  final ZoomDouble? sortKey;
+
+  /// Places higher [sortProperty] or [sortKey] values first instead of
+  /// lower ones.
   final bool sortDescending;
 
   /// Extra clearance around the label when testing for collisions, in
@@ -464,8 +530,12 @@ class SymbolStyle extends StyleLayer {
   List<Object?> get _values => [
     ...super._values,
     textProperties,
+    text,
     iconImage,
+    icon,
     iconSize,
+    iconRotate,
+    iconOpacity,
     iconTextFit,
     textOverIcon,
     upright,
@@ -484,6 +554,7 @@ class SymbolStyle extends StyleLayer {
     letterSpacing,
     maxWidthEms,
     sortProperty,
+    sortKey,
     sortDescending,
     padding,
     dot,

@@ -214,7 +214,7 @@ void main() {
   });
 
   group('style documents', () {
-    test('a case on feature-state becomes layers filtered by state', () {
+    test('a case on feature-state becomes a color that reads the state', () {
       final style = MapStyleJson.parse({
         'version': 8,
         'sources': {
@@ -244,18 +244,62 @@ void main() {
           },
         ],
       });
-      final fills = style.layers.cast<FillStyle>().toList();
-      expect(fills, hasLength(2));
-      expect(fills.any((f) => f.filter?.readsState ?? false), isTrue);
-      final hovered = MvtTile.decode(
+      // One layer whose color is worked out for each feature, and that is
+      // built again when a state changes.
+      final fill = style.layers.single as FillStyle;
+      expect(fill.readsState, isTrue);
+      expect(fill.filter, isNull);
+      final park = MvtTile.decode(
         encodeVectorTile([
           TileFeature(GeometryType.polygon, [
             ints([0, 0, 10, 0, 10, 10]),
           ], id: 1),
         ], layer: 'park')!,
-      ).layers['park']!.features.single..state = {'hover': true};
-      final drawn = fills.where((f) => f.filter?.matches(hovered) ?? true);
-      expect(drawn.single.color.at(14), const Color(0xFFFF0000));
+      ).layers['park']!.features.single;
+      expect(fill.color.valueFor(park, 14), const Color(0xFF00AA00));
+      park.state = {'hover': true};
+      expect(fill.color.valueFor(park, 14), const Color(0xFFFF0000));
+    });
+
+    test('a case on feature-state of a dash still splits the layer', () {
+      final style = MapStyleJson.parse({
+        'version': 8,
+        'sources': {
+          'v': {
+            'type': 'vector',
+            'tiles': ['https://e.test/{z}/{x}/{y}'],
+          },
+        },
+        'layers': [
+          {
+            'id': 'routes',
+            'type': 'line',
+            'source': 'v',
+            'source-layer': 'route',
+            'paint': {
+              'line-dasharray': [
+                'case',
+                [
+                  'boolean',
+                  ['feature-state', 'planned'],
+                  false,
+                ],
+                [
+                  'literal',
+                  [2, 1],
+                ],
+                [
+                  'literal',
+                  [1, 0],
+                ],
+              ],
+            },
+          },
+        ],
+      });
+      final lines = style.layers.cast<LineStyle>().toList();
+      expect(lines, hasLength(2));
+      expect(lines.every((l) => l.readsState), isTrue);
     });
   });
 }

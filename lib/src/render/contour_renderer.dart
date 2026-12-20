@@ -493,10 +493,10 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
         placement: SymbolPlacement.line,
         size: ZoomDouble(layer.labelSize),
         color: ZoomColor(layer.labelColor),
-        haloColor: layer.labelHaloColor,
+        haloColor: ZoomColor(layer.labelHaloColor),
         fontFamily: layer.labelFontFamily,
         // Wide enough to interrupt the line under the number.
-        haloWidth: 2.4,
+        haloWidth: const ZoomDouble(2.4),
         fontWeight: 500,
         padding: 4,
       ),

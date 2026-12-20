@@ -21,6 +21,7 @@ import '../tiles/tile_source.dart';
 import '../widgets/map_sky.dart';
 import '../layers/map_event.dart' show withoutSecrets;
 import 'css_color.dart';
+import 'expression.dart';
 import 'filter.dart';
 import 'map_style.dart';
 import 'style_layer.dart';
@@ -41,10 +42,13 @@ import 'zoom_value.dart';
 ///
 /// What is read: the background, `fill`, `line`, `circle`,
 /// `fill-extrusion` and `symbol` layers of one vector source, their filters
-/// (both the old and the expression syntax), and paint values that are
-/// constants, zoom functions, or `interpolate` / `step` expressions over
-/// the zoom. A value that depends on the feature through `match` or `case`
-/// is honored by drawing the layer once per case.
+/// (both the old and the expression syntax), and their values: constants,
+/// zoom functions, and expressions, also those that are worked out from
+/// the properties of each feature (see [Expression]). A value that cannot
+/// differ from feature to feature within one layer here (line caps and
+/// joins, dashes, patterns, fonts, placement) and depends on the feature
+/// through `match` or `case` is honored by drawing the layer once per
+/// case.
 ///
 /// [loadDocument] reads a style as a whole instead: every vector source,
 /// `geojson` sources as data of the app's own (`DataLayer`), `raster` and
@@ -52,9 +56,11 @@ import 'zoom_value.dart';
 /// and camera the style names. `line-gradient` and `line-trim-offset` are
 /// read, as in MapLibre, from layers of GeoJSON sources with `lineMetrics`.
 ///
-/// What is not read: expressions that compute with feature properties.
-/// Those are replaced by their default, and reported to
-/// `onWarning`.
+/// What is not read: the operators `collator`, `within`, `distance` and
+/// those of other kinds of layers (`heatmap-density`, `line-progress`
+/// outside `line-gradient`). A value that uses them is replaced by its
+/// default and reported to `onWarning`, a filter that uses them leaves
+/// its layer out.
 abstract final class MapStyleJson {
   /// Converts the decoded style document [json].
   ///
@@ -420,6 +426,8 @@ class _StyleReader {
       final id = '${layer['id'] ?? type}';
       final layout = _map(layer['layout']);
       if (layout['visibility'] == 'none') continue;
+      _layerId = id;
+      _valueName = null;
       if (type == 'background') {
         final color = _zoomColor(_map(layer['paint'])['background-color']);
         if (color != null) background = color.at(12);
@@ -502,6 +510,8 @@ class _StyleReader {
       final id = '${layer['id'] ?? type}';
       if (type == 'background') continue;
       if (_map(layer['layout'])['visibility'] == 'none') continue;
+      _layerId = id;
+      _valueName = null;
       if (!_documentLayerTypes.contains(type)) {
         _warn('Layers of type "$type" are not drawn (layer "$id").');
         continue;
@@ -1074,11 +1084,14 @@ class _StyleReader {
       throw _Unsupported('it has neither text nor an icon');
     }
 
-    // Which of the layer's values depend on the feature, and how.
+    // Which of the layer's values that are the same for all its features
+    // depend on the feature, and how. Others are worked out for each
+    // feature.
     final relevant = _relevant[type]!;
+    final perLayer = _perLayer[type]!;
     final discriminators = <_Discriminator>[];
     for (final name in relevant) {
-      _collect(properties[name], discriminators);
+      if (perLayer.contains(name)) _collect(properties[name], discriminators);
     }
     var total = 1;
     var used = 0;
@@ -1108,7 +1121,9 @@ class _StyleReader {
       final values = <String, Object?>{
         for (final name in relevant)
           if (properties[name] != null)
-            name: _reduce(properties[name], discriminators, scenario),
+            name: perLayer.contains(name)
+                ? _reduce(properties[name], discriminators, scenario)
+                : properties[name],
       };
       final key = jsonEncode(values);
       (variants[key] ??= (
@@ -1173,6 +1188,8 @@ class _StyleReader {
       'text-color',
       'text-halo-color',
       'text-halo-width',
+      'icon-rotate',
+      'icon-opacity',
       'text-font',
       'text-transform',
       'text-letter-spacing',
@@ -1188,6 +1205,36 @@ class _StyleReader {
     ],
   };
 
+  /// The properties of [_relevant] that have one value for all features of
+  /// a layer here: a layer whose value of one of them depends on the
+  /// feature is drawn once per case. The others are worked out for each
+  /// feature.
+  static const _perLayer = <String, Set<String>>{
+    'fill': {'fill-pattern'},
+    'line': {
+      'line-cap',
+      'line-join',
+      'line-dasharray',
+      'line-pattern',
+      'line-gradient',
+      'line-trim-offset',
+    },
+    'circle': {},
+    'fill-extrusion': {},
+    'symbol': {
+      'text-font',
+      'text-transform',
+      'text-letter-spacing',
+      'text-max-width',
+      'text-padding',
+      'symbol-placement',
+      'text-rotation-alignment',
+      'icon-text-fit',
+      'icon-rotation-alignment',
+      'text-anchor',
+    },
+  };
+
   StyleLayer? _build(
     String type,
     String id,
@@ -1197,10 +1244,21 @@ class _StyleReader {
     double maxZoom,
     Map<String, Object?> values,
   ) {
-    ZoomDouble number(String name, double fallback) =>
-        _zoomDouble(values[name]) ?? ZoomDouble(fallback);
-    ZoomColor color(String name, Color fallback) =>
-        _zoomColor(values[name]) ?? ZoomColor(fallback);
+    _layerId = id;
+    // Values that may be worked out for each feature, with the default of
+    // the style specification where a feature gives none.
+    ZoomDouble number(String name, double fallback) {
+      _valueName = name;
+      return _zoomDouble(values[name], perFeature: fallback) ??
+          ZoomDouble(fallback);
+    }
+
+    ZoomColor color(String name, Color fallback) {
+      _valueName = name;
+      return _zoomColor(values[name], perFeature: fallback) ??
+          ZoomColor(fallback);
+    }
+
     const black = Color(0xFF000000);
 
     switch (type) {
@@ -1262,7 +1320,7 @@ class _StyleReader {
           opacity: number('line-opacity', 1),
           gapWidth: values['line-gap-width'] == null
               ? null
-              : _zoomDouble(values['line-gap-width']),
+              : number('line-gap-width', 0),
           cap: switch (_choice(values['line-cap'])) {
             'round' => LineCap.round,
             'square' => LineCap.square,
@@ -1286,8 +1344,8 @@ class _StyleReader {
     }
   }
 
-  // The height and base of an extrusion come from a feature property; they
-  // are read from the whole layer, not per scenario.
+  // The height and base of an extrusion, the text of a label and its sort
+  // key are read from the whole layer, not per scenario.
   final _extrusionSource = <String, Map<String, Object?>>{};
 
   StyleLayer _extrusion(
@@ -1302,27 +1360,74 @@ class _StyleReader {
     final paint = _map(layer['paint']);
     final height = paint['fill-extrusion-height'];
     final base = paint['fill-extrusion-base'];
-    final colorValue = paint['fill-extrusion-color'];
+    final heightProperty = _simpleProperty(height);
+    final baseProperty = _simpleProperty(base);
+    // A height worked out otherwise is an expression for each feature.
+    ZoomDouble? computed(String name, Object? value, String? property) {
+      if (value == null || property != null || _number(value) != null) {
+        return null;
+      }
+      _valueName = name;
+      return _zoomDouble(value, perFeature: 0);
+    }
+
+    _valueName = 'fill-extrusion-color';
+    final color = _zoomColor(
+      values['fill-extrusion-color'],
+      perFeature: const Color(0xFF000000),
+    );
+    _valueName = 'fill-extrusion-opacity';
+    final opacity = _zoomDouble(
+      values['fill-extrusion-opacity'],
+      perFeature: 1,
+    );
     return ExtrusionStyle(
       id: id,
       sourceLayer: sourceLayer,
       filter: filter,
       minZoom: minZoom,
       maxZoom: maxZoom,
-      color:
-          _zoomColor(values['fill-extrusion-color']) ??
-          const ZoomColor(Color(0xFFD9D0C9)),
-      opacity:
-          _zoomDouble(values['fill-extrusion-opacity']) ?? const ZoomDouble(1),
-      heightProperty: _propertyOf(height),
-      baseProperty: _propertyOf(base),
+      color: color ?? const ZoomColor(Color(0xFFD9D0C9)),
+      opacity: opacity ?? const ZoomDouble(1),
+      heightProperty: heightProperty,
+      baseProperty: baseProperty,
       defaultHeight: _number(height) ?? 8,
-      // A color read straight from the feature (OpenStreetMap's
-      // building:colour) overrides the layer's color.
-      colorProperty: _zoomColor(values['fill-extrusion-color']) == null
-          ? _propertyOf(colorValue)
-          : null,
+      height: computed('fill-extrusion-height', height, heightProperty),
+      base: computed('fill-extrusion-base', base, baseProperty),
     );
+  }
+
+  /// The feature property [value] reads as it is, as a number: `["get",
+  /// key]`, an identity function, or such a property that the value grows
+  /// to with the zoom (buildings that rise as the map zooms in rise here by
+  /// themselves). Null for anything else.
+  static String? _simpleProperty(Object? value) {
+    String? direct(Object? v) => switch (v) {
+      ['get', final String key] => key,
+      ['to-number' || 'number', ['get', final String key]] => key,
+      {'property': final String key, 'type': 'identity'} => key,
+      _ => null,
+    };
+    final key = direct(value);
+    if (key != null || value is! List || value.length < 4) return key;
+    bool isZoom(Object? input) =>
+        input is List && input.length == 1 && input.first == 'zoom';
+    final Iterable<Object?> outputs;
+    if (value.first == 'interpolate' && isZoom(value[2])) {
+      outputs = [for (var i = 4; i < value.length; i += 2) value[i]];
+    } else if (value.first == 'step' && isZoom(value[1])) {
+      outputs = [for (var i = 2; i < value.length; i += 2) value[i]];
+    } else {
+      return null;
+    }
+    String? found;
+    for (final output in outputs) {
+      if (output is num) continue;
+      final key = direct(output);
+      if (key == null || (found != null && key != found)) return null;
+      found = key;
+    }
+    return found;
   }
 
   Map<String, Object?> _layerById(String id) {
@@ -1347,13 +1452,20 @@ class _StyleReader {
   ) {
     final layer = _layerById(id);
     final layout = _map(layer['layout']);
-    final properties = _textProperties(layout['text-field']);
-    final icon = _imageName(values['icon-image']);
-    if (properties.isEmpty && icon == null) return null;
+    _valueName = 'text-field';
+    final text = _labelText(layout['text-field']);
+    _valueName = 'icon-image';
+    final iconValue = values['icon-image'];
+    final icon = _imageName(iconValue);
+    final iconExpression = iconValue == null || icon != null
+        ? null
+        : _expression(iconValue, tokens: true, interpolatable: false);
+    final hasText = text.properties.isNotEmpty || text.expression != null;
+    if (!hasText && icon == null && iconExpression == null) return null;
     final placement = _choice(values['symbol-placement']);
     final alongLine = placement == 'line' || placement == 'line-center';
     // Road shields: placed along the road, but facing the reader.
-    final facesScreen = properties.isEmpty
+    final facesScreen = !hasText
         ? _choice(values['icon-rotation-alignment']) == 'viewport'
         : _choice(values['text-rotation-alignment']) == 'viewport';
     final fontStack = [
@@ -1381,23 +1493,38 @@ class _StyleReader {
         : fonts.contains('light')
         ? 300
         : 400;
-    final sortKey = layout['symbol-sort-key'];
+    final sortValue = layout['symbol-sort-key'];
+    final sortProperty = _simpleProperty(sortValue);
+    _valueName = 'symbol-sort-key';
+    // Features without a sort key are placed after those with one.
+    final sortKey = sortValue == null || sortProperty != null
+        ? null
+        : _zoomDouble(sortValue, perFeature: 1e6);
+    ZoomDouble number(String name, double fallback) {
+      _valueName = name;
+      return _zoomDouble(values[name], perFeature: fallback) ??
+          ZoomDouble(fallback);
+    }
+
+    ZoomColor color(String name, Color fallback) {
+      _valueName = name;
+      return _zoomColor(values[name], perFeature: fallback) ??
+          ZoomColor(fallback);
+    }
+
     return SymbolStyle(
       id: id,
       sourceLayer: sourceLayer,
       filter: filter,
       minZoom: minZoom,
       maxZoom: maxZoom,
-      textProperties: properties,
+      textProperties: text.properties,
+      text: text.expression,
       placement: alongLine ? SymbolPlacement.line : SymbolPlacement.point,
-      size: _zoomDouble(values['text-size']) ?? const ZoomDouble(16),
-      color:
-          _zoomColor(values['text-color']) ??
-          const ZoomColor(Color(0xFF000000)),
-      haloColor:
-          _zoomColor(values['text-halo-color'])?.at(12) ??
-          const Color(0x00000000),
-      haloWidth: _zoomDouble(values['text-halo-width'])?.at(12) ?? 0,
+      size: number('text-size', 16),
+      color: color('text-color', const Color(0xFF000000)),
+      haloColor: color('text-halo-color', const Color(0x00000000)),
+      haloWidth: number('text-halo-width', 0),
       fontWeight: weight,
       italic: fonts.contains('italic') || fonts.contains('oblique'),
       fontFamily: families.isEmpty ? null : families.first,
@@ -1406,9 +1533,13 @@ class _StyleReader {
       letterSpacing: _zoomDouble(values['text-letter-spacing'])?.at(12) ?? 0,
       maxWidthEms: _zoomDouble(values['text-max-width'])?.at(12) ?? 10,
       padding: _zoomDouble(values['text-padding'])?.at(12) ?? 2,
-      sortProperty: _propertyOf(sortKey),
+      sortProperty: sortProperty,
+      sortKey: sortKey,
       iconImage: icon,
-      iconSize: _zoomDouble(values['icon-size']) ?? const ZoomDouble(1),
+      icon: iconExpression,
+      iconSize: number('icon-size', 1),
+      iconRotate: number('icon-rotate', 0),
+      iconOpacity: number('icon-opacity', 1),
       iconTextFit: switch (_choice(values['icon-text-fit'])) {
         null || 'none' => false,
         _ => true,
@@ -1446,79 +1577,284 @@ class _StyleReader {
   }
 
   /// The name of a sprite image as [value] gives it, with `{property}` for
-  /// the parts read from the feature; null when it cannot be told.
+  /// the parts read from the feature; null when it is not that simple and
+  /// is worked out as an expression instead.
   String? _imageName(Object? value) {
     if (value is String) return value.isEmpty ? null : value;
-    if (value is Map) {
-      // A zoom function of names: the one for the closest zooms.
-      final stops = value['stops'];
-      if (stops is List && stops.isNotEmpty) {
-        final last = stops.last;
-        if (last is List && last.length == 2) return _imageName(last[1]);
-      }
-      return null;
-    }
     if (value is! List || value.isEmpty) return null;
     switch (value.first) {
       case 'get' when value.length == 2 && value[1] is String:
         return '{${value[1]}}';
       case 'literal' || 'image' || 'to-string' || 'string'
-          when value.length >= 2:
-        return _imageName(value[1]);
-      case 'coalesce' when value.length >= 2:
-        return _imageName(value[1]);
+          when value.length == 2:
+        final inner = value[1];
+        // A text in an expression is the text itself, without tokens.
+        if (inner is String) return inner.contains('{') ? null : inner;
+        return _imageName(inner);
       case 'concat':
-        final parts = [for (final part in value.skip(1)) _imageName(part)];
-        if (parts.contains(null)) return null;
+        final parts = [
+          for (final part in value.skip(1))
+            part is String && part.contains('{') ? null : _imageName(part),
+        ];
+        if (parts.isEmpty || parts.contains(null)) return null;
         return parts.join();
-      case 'step' || 'interpolate' when value.length >= 3:
-        // The image for the closest zooms.
-        return _imageName(value.last);
     }
     return null;
   }
 
-  /// The feature properties a `text-field` reads, in the order it prefers
-  /// them.
-  List<String> _textProperties(Object? field) {
-    final out = <String>[];
-    void add(String name) {
-      final preferred = language;
-      if (preferred != null && name.startsWith('name')) {
-        final localized = 'name:$preferred';
-        if (!out.contains(localized)) out.add(localized);
+  /// What a `text-field` shows: the feature properties it reads, in the
+  /// order it prefers them, where it shows the first of them a feature
+  /// has; or else the expression that works the text out.
+  ({List<String> properties, Expression? expression}) _labelText(
+    Object? field,
+  ) {
+    const none = (properties: <String>[], expression: null);
+    if (field == null) return none;
+    final names = _textProperties(field);
+    if (names != null) {
+      final out = <String>[];
+      for (final name in names) {
+        final preferred = language;
+        if (preferred != null && name.startsWith('name')) {
+          final localized = 'name:$preferred';
+          if (!out.contains(localized)) out.add(localized);
+        }
+        if (!out.contains(name)) out.add(name);
       }
-      if (!out.contains(name)) out.add(name);
+      return (properties: out, expression: null);
     }
+    var json = field is Map
+        ? _legacyFunction(field, tokens: true, interpolatable: false)
+        : field is String
+        ? _tokenString(field)
+        : field;
+    if (json == null) {
+      _warn('$_where the text is not read.');
+      return none;
+    }
+    // A name is shown in the language asked for, where the feature has it.
+    final preferred = language;
+    if (preferred != null && _readsName(json)) {
+      json = [
+        'coalesce',
+        ['get', 'name:$preferred'],
+        json,
+      ];
+    }
+    return (properties: const [], expression: _expression(json));
+  }
 
-    void visit(Object? value) {
-      if (value is String) {
-        for (final match in RegExp(r'\{([^}]+)\}').allMatches(value)) {
-          add(match.group(1)!);
+  /// The feature properties a `text-field` reads when it shows the first
+  /// of them a feature has: one token, `["get", name]`, or a `coalesce` of
+  /// them. Null when it works its text out otherwise.
+  static List<String>? _textProperties(Object? field) {
+    switch (field) {
+      case final String text:
+        final match = RegExp(r'^\{([^{}]+)\}$').firstMatch(text);
+        return match == null ? null : [match.group(1)!];
+      case ['get', final String key]:
+        return [key];
+      case ['to-string' || 'string', final inner]:
+        return field[1] is String ? null : _textProperties(inner);
+      case ['format', final inner] || ['format', final inner, Map()]:
+        return inner is String ? null : _textProperties(inner);
+      case ['coalesce', ...final values] when values.isNotEmpty:
+        final out = <String>[];
+        for (final value in values) {
+          if (value is String) return null;
+          final names = _textProperties(value);
+          if (names == null) return null;
+          out.addAll(names);
         }
-      } else if (value is List && value.isNotEmpty) {
-        if (value.first == 'get' && value.length >= 2 && value[1] is String) {
-          add(value[1] as String);
-          return;
-        }
-        // The operator name of an expression is not a token string.
-        for (final child in value.skip(value.first is String ? 1 : 0)) {
-          if (child is String) continue;
-          visit(child);
-        }
-      } else if (value is Map) {
-        // A legacy zoom function over token strings.
-        final stops = value['stops'];
-        if (stops is List) {
-          for (final stop in stops.reversed) {
-            if (stop is List && stop.length == 2) visit(stop[1]);
+        return out;
+    }
+    return null;
+  }
+
+  /// Whether [json] reads a property whose name starts with `name`.
+  static bool _readsName(Object? json) => switch (json) {
+    ['get', final String key, ...] => key.startsWith('name'),
+    final List list => list.any(_readsName),
+    final Map map => map.values.any(_readsName),
+    _ => false,
+  };
+
+  /// A text with `{property}` tokens as the expression MapLibre makes of
+  /// it: the values of the properties in their places, nothing for those
+  /// a feature lacks.
+  static Object _tokenString(String text) {
+    final tokens = RegExp(r'\{([^{}]+)\}');
+    if (!tokens.hasMatch(text)) return text;
+    final parts = <Object>[];
+    var at = 0;
+    for (final match in tokens.allMatches(text)) {
+      if (match.start > at) parts.add(text.substring(at, match.start));
+      parts.add(['get', match.group(1)!]);
+      at = match.end;
+    }
+    if (at < text.length) parts.add(text.substring(at));
+    return ['concat', ...parts];
+  }
+
+  /// A function of the old syntax (`{"property": ..., "stops": ...}`) as
+  /// an expression, or null when it cannot be read. [tokens] replaces
+  /// `{property}` in its texts; [interpolatable] is whether its outputs are
+  /// numbers or colors, which makes `exponential` the default type.
+  Object? _legacyFunction(
+    Map value, {
+    bool tokens = false,
+    bool interpolatable = true,
+  }) {
+    Object? output(Object? v) => switch (v) {
+      final String text when tokens => _tokenString(text),
+      final List list => ['literal', list],
+      final Map map => ['literal', map],
+      _ => v,
+    };
+    final property = value['property'];
+    final fallback = value['default'];
+    final type =
+        value['type'] as String? ??
+        (interpolatable ? 'exponential' : 'interval');
+    if (type == 'identity') {
+      if (property is! String) return null;
+      final get = ['get', property];
+      return fallback == null ? get : ['coalesce', get, output(fallback)];
+    }
+    final stops = value['stops'];
+    if (stops is! List || stops.isEmpty) return null;
+    final base = value['base'] is num ? value['base'] as num : 1;
+    final curve = base == 1 ? ['linear'] : ['exponential', base];
+    // The function of [input] over [pairs] of input and output.
+    Object? over(Object input, List<(Object?, Object?)> pairs) {
+      switch (type) {
+        case 'categorical':
+          if (pairs.every((p) => p.$1 is String || p.$1 is num)) {
+            return [
+              'match',
+              input,
+              for (final (label, out) in pairs) ...[label, output(out)],
+              output(fallback),
+            ];
           }
-        }
+          return [
+            'case',
+            for (final (label, out) in pairs) ...[
+              ['==', input, label],
+              output(out),
+            ],
+            output(fallback),
+          ];
+        case 'interval':
+          if (!pairs.every((p) => p.$1 is num)) return null;
+          return [
+            'step',
+            input,
+            output(pairs.first.$2),
+            for (final (at, out) in pairs.skip(1)) ...[at, output(out)],
+          ];
+        case 'exponential':
+          if (!pairs.every((p) => p.$1 is num)) return null;
+          return [
+            'interpolate',
+            curve,
+            input,
+            for (final (at, out) in pairs) ...[at, output(out)],
+          ];
       }
+      return null;
     }
 
-    visit(field);
-    return out;
+    final pairs = <(Object?, Object?)>[
+      for (final stop in stops)
+        if (stop is List && stop.length == 2) (stop[0], stop[1]),
+    ];
+    if (pairs.length != stops.length) return null;
+    if (property is! String) return over(['zoom'], pairs);
+    final get = ['get', property];
+    if (pairs.first.$1 is! Map) {
+      final function = over(get, pairs);
+      // Where the property is no number, the default.
+      if (function == null || fallback == null || type == 'categorical') {
+        return function;
+      }
+      return [
+        'case',
+        [
+          '==',
+          ['typeof', get],
+          'number',
+        ],
+        function,
+        output(fallback),
+      ];
+    }
+    // A function of the zoom and the property: one of the property per
+    // zoom, and between the zooms as the type says.
+    final byZoom = <num, List<(Object?, Object?)>>{};
+    for (final (key, out) in pairs) {
+      if (key is! Map || key['zoom'] is! num) return null;
+      (byZoom[key['zoom'] as num] ??= []).add((key['value'], out));
+    }
+    final zooms = byZoom.keys.toList()..sort();
+    final inner = [for (final zoom in zooms) over(get, byZoom[zoom]!)];
+    if (inner.contains(null)) return null;
+    if (type == 'exponential') {
+      return [
+        'interpolate',
+        curve,
+        ['zoom'],
+        for (var i = 0; i < zooms.length; i++) ...[zooms[i], inner[i]],
+      ];
+    }
+    return [
+      'step',
+      ['zoom'],
+      inner.first,
+      for (var i = 1; i < zooms.length; i++) ...[zooms[i], inner[i]],
+    ];
+  }
+
+  /// The layer whose values are being read, and the value, for warnings.
+  String? _layerId;
+  String? _valueName;
+
+  String get _where {
+    final parts = [
+      if (_layerId != null) 'Layer "$_layerId"',
+      if (_valueName != null) '"$_valueName"',
+    ];
+    return parts.isEmpty ? 'A value:' : '${parts.join(', ')}:';
+  }
+
+  /// [value] as an expression; null, and a warning that says why, where it
+  /// cannot be read. A function of the old syntax is read as MapLibre
+  /// reads it; with [tokens] so are `{property}` tokens in texts.
+  Expression? _expression(
+    Object? value, {
+    bool tokens = false,
+    bool interpolatable = true,
+  }) {
+    var json = value;
+    if (json is Map) {
+      json = _legacyFunction(
+        json,
+        tokens: tokens,
+        interpolatable: interpolatable,
+      );
+    } else if (tokens && json is String) {
+      json = _tokenString(json);
+    }
+    if (json == null) {
+      _warn('$_where its function is not read; it uses its default.');
+      return null;
+    }
+    try {
+      return Expression.fromJson(json);
+    } on ArgumentError catch (error) {
+      _warn('$_where ${error.message} It uses its default.');
+      return null;
+    }
   }
 
   // ------------------------------------------------- feature-dependent values
@@ -1786,23 +2122,6 @@ class _StyleReader {
     return null;
   }
 
-  /// The feature property [value] reads, if it reads exactly one.
-  String? _propertyOf(Object? value) {
-    if (value is Map) {
-      final property = value['property'];
-      return property is String ? property : null;
-    }
-    if (value is! List || value.isEmpty) return null;
-    if (value.first == 'get' && value.length == 2 && value[1] is String) {
-      return value[1] as String;
-    }
-    for (final child in value.skip(1)) {
-      final found = _propertyOf(child);
-      if (found != null) return found;
-    }
-    return null;
-  }
-
   /// The zoom stops of [value] with outputs converted by [convert]; null
   /// when [value] is not a function of the zoom alone.
   ({List<(double, T)> stops, double base})? _stops<T>(
@@ -1857,7 +2176,11 @@ class _StyleReader {
     return stops.isEmpty ? null : (stops: stops, base: base);
   }
 
-  ZoomDouble? _zoomDouble(Object? value) {
+  /// [value] as a number of the zoom, or worked out for each feature by
+  /// an expression where [perFeature] is given: the default where a
+  /// feature has none. Without [perFeature] a value that depends on the
+  /// feature is not read.
+  ZoomDouble? _zoomDouble(Object? value, {double? perFeature}) {
     if (value == null) return null;
     final constant = _number(value);
     if (constant != null) return ZoomDouble(constant);
@@ -1880,8 +2203,13 @@ class _StyleReader {
         }
       }
     }
-    _warn('A value that depends on the feature uses its default.');
-    return null;
+    final expression = _expression(value);
+    if (expression == null) return null;
+    if (perFeature == null && expression.dependsOnFeature) {
+      _warn('A value that depends on the feature uses its default.');
+      return null;
+    }
+    return ZoomDouble.expression(expression, fallback: perFeature ?? 0);
   }
 
   Color? _color(Object? value) {
@@ -1903,16 +2231,28 @@ class _StyleReader {
     return null;
   }
 
-  ZoomColor? _zoomColor(Object? value) {
+  /// [value] as a color of the zoom, or worked out for each feature by an
+  /// expression where [perFeature] is given: the default where a feature
+  /// has none. Without [perFeature] a color that depends on the feature is
+  /// not read.
+  ZoomColor? _zoomColor(Object? value, {Color? perFeature}) {
     if (value == null) return null;
     final constant = _color(value);
     if (constant != null) return ZoomColor(constant);
     final function = _stops<Color>(value, _color);
     if (function != null) return ZoomColor.stops(function.stops);
-    if (value is! String) {
+    // A text that is no color.
+    if (value is String) return null;
+    final expression = _expression(value);
+    if (expression == null) return null;
+    if (perFeature == null && expression.dependsOnFeature) {
       _warn('A color that depends on the feature uses its default.');
+      return null;
     }
-    return null;
+    return ZoomColor.expression(
+      expression,
+      fallback: perFeature ?? const Color(0xFF000000),
+    );
   }
 
   // ----------------------------------------------------------------- filters
@@ -1938,7 +2278,46 @@ class _StyleReader {
     return null;
   }
 
+  /// [expression] as a filter: as the filters of the package where it
+  /// is one of them, as a [Filter.expression] where it is an expression
+  /// they cannot say.
   Filter _filter(Object? expression) {
+    try {
+      return _nativeFilter(expression);
+    } on _Unsupported {
+      if (!_isExpressionFilter(expression)) rethrow;
+      try {
+        return Filter.expression(Expression.fromJson(expression));
+      } on ArgumentError catch (error) {
+        throw _Unsupported('its filter is not read: ${error.message}');
+      }
+    }
+  }
+
+  /// Whether [filter] is written as an expression rather than in the old
+  /// syntax, as MapLibre tells them apart.
+  static bool _isExpressionFilter(Object? filter) {
+    if (filter is bool) return true;
+    if (filter is! List || filter.isEmpty) return false;
+    final arguments = filter.length - 1;
+    switch (filter.first) {
+      case 'has':
+        return arguments >= 1 && filter[1] != r'$id' && filter[1] != r'$type';
+      case 'in':
+        return arguments >= 2 && (filter[1] is! String || filter[2] is List);
+      case '!in' || '!has' || 'none':
+        return false;
+      case '==' || '!=' || '>' || '>=' || '<' || '<=':
+        return arguments != 2 || filter[1] is List || filter[2] is List;
+      case 'any' || 'all':
+        return filter
+            .skip(1)
+            .every((part) => part is bool || _isExpressionFilter(part));
+    }
+    return true;
+  }
+
+  Filter _nativeFilter(Object? expression) {
     if (expression == true) return const Filter.all([]);
     if (expression == false) return const Filter.any([]);
     if (expression is! List || expression.isEmpty) {
@@ -1948,15 +2327,17 @@ class _StyleReader {
     final arguments = expression.sublist(1);
     switch (op) {
       case 'all':
-        return Filter.all([for (final a in arguments) _filter(a)]);
+        return Filter.all([for (final a in arguments) _nativeFilter(a)]);
       case 'any':
-        return Filter.any([for (final a in arguments) _filter(a)]);
+        return Filter.any([for (final a in arguments) _nativeFilter(a)]);
       case 'none':
-        return Filter.not(Filter.any([for (final a in arguments) _filter(a)]));
+        return Filter.not(
+          Filter.any([for (final a in arguments) _nativeFilter(a)]),
+        );
       case '!' when arguments.length == 1:
-        return Filter.not(_filter(arguments[0]));
+        return Filter.not(_nativeFilter(arguments[0]));
       case 'boolean' || 'to-boolean' when arguments.isNotEmpty:
-        return _filter(arguments[0]);
+        return _nativeFilter(arguments[0]);
       // The feature state of a feature (MapController.setFeatureState).
       case 'feature-state' when arguments.length == 1 && arguments[0] is String:
         return Filter.state(arguments[0] as String);

@@ -21,6 +21,7 @@ class HeatmapJob {
     this.weightStops,
     this.size = 256,
     this.tileSize = 512,
+    this.zoom = 0,
   }) : assert(tiles.length == 9);
 
   /// The decompressed vector tiles around the tile to paint, row by row
@@ -64,6 +65,9 @@ class HeatmapJob {
 
   /// The side of a tile on screen at its own zoom, in logical pixels.
   final int tileSize;
+
+  /// The zoom of the tile, for a [filter] that reads it.
+  final double zoom;
 }
 
 /// The gradient of a heatmap as 256 RGBA colors: [stops] of `heat, color`
@@ -145,7 +149,9 @@ Float32List? heatmapDensity(HeatmapJob job) {
       final extent = layer.extent;
       final filter = job.filter;
       for (final feature in layer.features) {
-        if (filter != null && !filter.matches(feature)) continue;
+        if (filter != null && !filter.matches(feature, zoom: job.zoom)) {
+          continue;
+        }
         final weight = _weightOf(job, feature);
         if (weight <= 0) continue;
         for (final path in feature.decodeGeometry()) {

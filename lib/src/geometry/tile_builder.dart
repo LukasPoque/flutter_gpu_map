@@ -1,10 +1,12 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' show Color;
 
 import '../geo/tile_id.dart';
 import '../geo/web_mercator.dart';
 import '../mvt/vector_tile.dart';
 import '../style/css_color.dart';
+import '../style/expression_eval.dart';
 import '../style/levels.dart';
 import '../style/map_style.dart';
 import '../style/line_trims.dart';
@@ -96,6 +98,36 @@ typedef _Pattern = ({
   double v,
   double du,
   double dv,
+});
+
+/// How a line looks for one feature: its linear color, its opacity, its
+/// alpha, its widths (with the gap of a casing) and offsets at the style
+/// zoom and one closer.
+typedef _LineLook = ({
+  double r,
+  double g,
+  double b,
+  double opacity,
+  double alpha,
+  double w0,
+  double w1,
+  double offset0,
+  double offset1,
+});
+
+/// How a circle looks for one feature: its diameters and those of its
+/// outline at the style zoom and one closer, and its colors.
+typedef _CircleLook = ({
+  double d0,
+  double d1,
+  double s0,
+  double s1,
+  Color fill,
+  double fillAlpha,
+  Color stroke,
+  double strokeAlpha,
+  bool hasFill,
+  bool hasStroke,
 });
 
 double _srgbToLinear(double c) =>
@@ -308,7 +340,7 @@ class _TileBuilder {
     // The features whose states the style looks at.
     final stateLayers = {
       for (final layer in job.style.layers)
-        if (layer.filter?.readsState ?? false) layer.sourceLayer,
+        if (layer.readsState) layer.sourceLayer,
     };
     return TileMeshData(
       levels: levelKey == null ? null : levelsIn(tile, levelKey),
@@ -373,12 +405,8 @@ class _TileBuilder {
   }
 
   void _buildFill(FillStyle layer, MvtLayer source) {
-    final color = layer.color.at(zoom);
-    final opacity = layer.opacity.at(zoom).clamp(0.0, 1.0);
-    var alpha = color.a * opacity;
-    var r = _srgbToLinear(color.r);
-    var g = _srgbToLinear(color.g);
-    var b = _srgbToLinear(color.b);
+    final colorOf = FeatureColor(layer.color, zoom);
+    final opacityOf = FeatureNumber(layer.opacity, zoom);
     _Pattern? pattern;
     final patternName = layer.pattern;
     if (patternName != null) {
@@ -398,18 +426,35 @@ class _TileBuilder {
         du: (image.width - 1) / job.spriteWidth,
         dv: (image.height - 1) / job.spriteHeight,
       );
-      alpha = opacity;
-      r = g = b = 1;
     }
-    if (alpha <= 0) return;
+    // The linear color of a feature, with its opacity.
+    (double, double, double, double) look(Color color, double opacity) {
+      final o = opacity.clamp(0.0, 1.0);
+      if (pattern != null) return (1, 1, 1, o);
+      return (
+        _srgbToLinear(color.r),
+        _srgbToLinear(color.g),
+        _srgbToLinear(color.b),
+        color.a * o,
+      );
+    }
+
+    final perFeature = colorOf.perFeature || opacityOf.perFeature;
+    final same = look(colorOf.constant, opacityOf.constant);
+    if (!perFeature && same.$4 <= 0) return;
     final filter = layer.filter;
     for (final feature in source.features) {
       if (feature.type != GeometryType.polygon) continue;
-      if (filter != null && !filter.matches(feature)) continue;
+      if (filter != null && !filter.matches(feature, zoom: zoom)) continue;
+      // Values that depend on the feature, for the features drawn only.
+      final (r, g, b, a) = perFeature
+          ? look(colorOf.of(feature), opacityOf.of(feature))
+          : same;
+      if (a <= 0) continue;
       final rings = feature.decodeGeometry();
       for (final polygon in classifyRings(rings)) {
         if (!_touchesTile(polygon.first, source.extent, 0)) continue;
-        _addPolygon(polygon, source.extent, r, g, b, alpha, pattern);
+        _addPolygon(polygon, source.extent, r, g, b, a, pattern);
       }
     }
   }
@@ -545,8 +590,17 @@ class _TileBuilder {
   }
 
   void _buildLine(LineStyle layer, MvtLayer source, int trimSlot) {
-    final color = layer.color.at(zoom);
-    final opacity = layer.opacity.at(zoom).clamp(0.0, 1.0);
+    final colorOf = FeatureColor(layer.color, zoom);
+    final opacityOf = FeatureNumber(layer.opacity, zoom);
+    // Widths and offsets at the style zoom and one closer; the material
+    // goes from one to the other.
+    final width0 = FeatureNumber(layer.width, zoom);
+    final width1 = FeatureNumber(layer.width, zoom + 1);
+    final gapWidth = layer.gapWidth;
+    final gap0 = gapWidth == null ? null : FeatureNumber(gapWidth, zoom);
+    final gap1 = gapWidth == null ? null : FeatureNumber(gapWidth, zoom + 1);
+    final offsetAt0 = FeatureNumber(layer.offset, zoom);
+    final offsetAt1 = FeatureNumber(layer.offset, zoom + 1);
     LinePattern? pattern;
     final patternName = layer.pattern;
     if (patternName != null) {
@@ -571,35 +625,96 @@ class _TileBuilder {
         : null;
     final colorsAlong =
         pattern == null && (styleStops != null || layer.pointColors);
-    final alpha = pattern == null ? color.a * opacity : opacity;
-    if (opacity <= 0 || (alpha <= 0 && !colorsAlong)) return;
-    var w0 = layer.width.at(zoom);
-    var w1 = layer.width.at(zoom + 1);
-    final gapWidth = layer.gapWidth;
-    if (gapWidth != null) {
-      w0 = gapWidth.at(zoom) + 2 * w0;
-      w1 = gapWidth.at(zoom + 1) + 2 * w1;
+
+    // The look of a feature: its linear color, opacity, alpha, the widths
+    // and the offsets.
+    _LineLook look(
+      Color color,
+      double opacity,
+      double w0,
+      double w1,
+      double? g0,
+      double? g1,
+      double o0,
+      double o1,
+    ) {
+      final o = opacity.clamp(0.0, 1.0);
+      return (
+        r: _srgbToLinear(color.r),
+        g: _srgbToLinear(color.g),
+        b: _srgbToLinear(color.b),
+        opacity: o,
+        alpha: pattern == null ? color.a * o : o,
+        w0: g0 == null ? w0 : g0 + 2 * w0,
+        w1: g1 == null ? w1 : g1 + 2 * w1,
+        offset0: o0,
+        offset1: o1,
+      );
     }
-    if (w0 <= 0 && w1 <= 0) return;
-    final r = _srgbToLinear(color.r);
-    final g = _srgbToLinear(color.g);
-    final b = _srgbToLinear(color.b);
+
+    bool hidden(_LineLook look) =>
+        look.opacity <= 0 ||
+        (look.alpha <= 0 && !colorsAlong) ||
+        (look.w0 <= 0 && look.w1 <= 0);
+
+    final perFeature = [
+      colorOf.perFeature,
+      opacityOf.perFeature,
+      width0.perFeature,
+      width1.perFeature,
+      gap0?.perFeature ?? false,
+      gap1?.perFeature ?? false,
+      offsetAt0.perFeature,
+      offsetAt1.perFeature,
+    ].contains(true);
+    final same = look(
+      colorOf.constant,
+      opacityOf.constant,
+      width0.constant,
+      width1.constant,
+      gap0?.constant,
+      gap1?.constant,
+      offsetAt0.constant,
+      offsetAt1.constant,
+    );
+    if (!perFeature && hidden(same)) return;
     final dash = layer.dash;
     final filter = layer.filter;
-    final offset0 = layer.offset.at(zoom);
-    final offset1 = layer.offset.at(zoom + 1);
-    final hasOffset = offset0 != 0 || offset1 != 0;
-    if (hasOffset) _enableBeside();
-    // Lines just outside the tile still reach into it by half their width,
-    // and by their offset (a tile is 512 logical pixels at its own zoom).
-    final margin =
-        source.extent ~/ 32 +
-        (math.max(offset0.abs(), offset1.abs()) * source.extent / 512).ceil();
     Float64List? styleBreaks;
     for (final feature in source.features) {
       final isPolygon = feature.type == GeometryType.polygon;
       if (!isPolygon && feature.type != GeometryType.lineString) continue;
-      if (filter != null && !filter.matches(feature)) continue;
+      if (filter != null && !filter.matches(feature, zoom: zoom)) continue;
+      // Values that depend on the feature, for the features drawn only.
+      final _LineLook it;
+      if (perFeature) {
+        // At the next zoom the same, unless the value reads the zoom.
+        final w0 = width0.of(feature);
+        final g0 = gap0?.of(feature);
+        final o0 = offsetAt0.of(feature);
+        it = look(
+          colorOf.of(feature),
+          opacityOf.of(feature),
+          w0,
+          width1.ofOr(feature, w0),
+          g0,
+          g0 == null ? null : gap1!.ofOr(feature, g0),
+          o0,
+          offsetAt1.ofOr(feature, o0),
+        );
+      } else {
+        it = same;
+      }
+      if (hidden(it)) continue;
+      final hasOffset = it.offset0 != 0 || it.offset1 != 0;
+      if (hasOffset) _enableBeside();
+      // Lines just outside the tile still reach into it by half their
+      // width, and by their offset (a tile is 512 logical pixels at its own
+      // zoom).
+      final margin =
+          source.extent ~/ 32 +
+          (math.max(it.offset0.abs(), it.offset1.abs()) * source.extent / 512)
+              .ceil();
       // Where along the whole line this piece runs, and its colors.
       double? start, end;
       ColorStops? stops;
@@ -633,51 +748,99 @@ class _TileBuilder {
             final split = splitAt(line, progress, breaks!);
             line = split.line;
             progress = split.progress;
-            pointColors = linearColorsAt(stops, progress, opacity);
+            pointColors = linearColorsAt(stops, progress, it.opacity);
           }
         }
         lines.addLine(
           line,
           closed: isPolygon,
-          width0: w0,
-          width1: w1,
-          r: r,
-          g: g,
-          b: b,
-          a: alpha,
+          width0: it.w0,
+          width1: it.w1,
+          r: it.r,
+          g: it.g,
+          b: it.b,
+          a: it.alpha,
           cap: layer.cap,
           join: layer.join,
           dash: dash != null && dash.isNotEmpty ? dash[0] : 0,
           gap: dash != null && dash.length > 1 ? dash[1] : 0,
-          offset0: offset0,
-          offset1: offset1,
+          offset0: it.offset0,
+          offset1: it.offset1,
           pattern: pattern,
           pointColors: pointColors,
           progress: progress,
           trimSlot: trimSlot,
         );
-        _groundStroke(first, offset: hasOffset ? offset0 : null);
+        _groundStroke(first, offset: hasOffset ? it.offset0 : null);
       }
     }
   }
 
   void _buildCircle(CircleStyle layer, MvtLayer source) {
-    final fill = layer.color.at(zoom);
-    final fillAlpha = fill.a * layer.opacity.at(zoom).clamp(0.0, 1.0);
-    final stroke = layer.strokeColor.at(zoom);
-    final strokeAlpha = stroke.a * layer.strokeOpacity.at(zoom).clamp(0.0, 1.0);
-    // Diameters, at this zoom and the next.
-    final d0 = 2 * layer.radius.at(zoom);
-    final d1 = 2 * layer.radius.at(zoom + 1);
-    final s0 = 2 * layer.strokeWidth.at(zoom);
-    final s1 = 2 * layer.strokeWidth.at(zoom + 1);
-    final hasFill = fillAlpha > 0 && (d0 > 0 || d1 > 0);
-    final hasStroke = strokeAlpha > 0 && (s0 > 0 || s1 > 0);
-    if (!hasFill && !hasStroke) return;
+    final values = [
+      FeatureNumber(layer.radius, zoom),
+      FeatureNumber(layer.radius, zoom + 1),
+      FeatureNumber(layer.strokeWidth, zoom),
+      FeatureNumber(layer.strokeWidth, zoom + 1),
+      FeatureNumber(layer.opacity, zoom),
+      FeatureNumber(layer.strokeOpacity, zoom),
+    ];
+    final fillOf = FeatureColor(layer.color, zoom);
+    final strokeOf = FeatureColor(layer.strokeColor, zoom);
+    // Diameters at this zoom and the next, the colors and their alphas.
+    _CircleLook look(List<double> v, Color fill, Color stroke) {
+      final fillAlpha = fill.a * v[4].clamp(0.0, 1.0);
+      final strokeAlpha = stroke.a * v[5].clamp(0.0, 1.0);
+      final d0 = 2 * v[0], d1 = 2 * v[1], s0 = 2 * v[2], s1 = 2 * v[3];
+      return (
+        d0: d0,
+        d1: d1,
+        s0: s0,
+        s1: s1,
+        fill: fill,
+        fillAlpha: fillAlpha,
+        stroke: stroke,
+        strokeAlpha: strokeAlpha,
+        hasFill: fillAlpha > 0 && (d0 > 0 || d1 > 0),
+        hasStroke: strokeAlpha > 0 && (s0 > 0 || s1 > 0),
+      );
+    }
+
+    final perFeature =
+        fillOf.perFeature ||
+        strokeOf.perFeature ||
+        values.any((v) => v.perFeature);
+    final same = look(
+      [for (final v in values) v.constant],
+      fillOf.constant,
+      strokeOf.constant,
+    );
+    if (!perFeature && !same.hasFill && !same.hasStroke) return;
     final filter = layer.filter;
     final extent = source.extent;
     for (final feature in source.features) {
-      if (filter != null && !filter.matches(feature)) continue;
+      if (filter != null && !filter.matches(feature, zoom: zoom)) continue;
+      // Values that depend on the feature, for the features drawn only.
+      final _CircleLook it;
+      if (perFeature) {
+        // At the next zoom the same, unless the value reads the zoom.
+        final r0 = values[0].of(feature), s0 = values[2].of(feature);
+        it = look(
+          [
+            r0,
+            values[1].ofOr(feature, r0),
+            s0,
+            values[3].ofOr(feature, s0),
+            values[4].of(feature),
+            values[5].of(feature),
+          ],
+          fillOf.of(feature),
+          strokeOf.of(feature),
+        );
+      } else {
+        it = same;
+      }
+      if (!it.hasFill && !it.hasStroke) continue;
       for (final path in feature.decodeGeometry()) {
         for (var i = 0; i + 1 < path.length; i += 2) {
           // Every tile draws the circles of its own points; those of the
@@ -686,29 +849,29 @@ class _TileBuilder {
           if (px < 0 || py < 0 || px >= extent || py >= extent) continue;
           final scene = _toScene(Int32List.fromList([px, py]), extent);
           final first = positions.length ~/ 3;
-          if (hasStroke) {
+          if (it.hasStroke) {
             // The outline is a larger circle under the fill.
             lines.addCircle(
               scene[0],
               scene[1],
-              width0: d0 + s0,
-              width1: d1 + s1,
-              r: _srgbToLinear(stroke.r),
-              g: _srgbToLinear(stroke.g),
-              b: _srgbToLinear(stroke.b),
-              a: strokeAlpha,
+              width0: it.d0 + it.s0,
+              width1: it.d1 + it.s1,
+              r: _srgbToLinear(it.stroke.r),
+              g: _srgbToLinear(it.stroke.g),
+              b: _srgbToLinear(it.stroke.b),
+              a: it.strokeAlpha,
             );
           }
-          if (hasFill) {
+          if (it.hasFill) {
             lines.addCircle(
               scene[0],
               scene[1],
-              width0: d0,
-              width1: d1,
-              r: _srgbToLinear(fill.r),
-              g: _srgbToLinear(fill.g),
-              b: _srgbToLinear(fill.b),
-              a: fillAlpha,
+              width0: it.d0,
+              width1: it.d1,
+              r: _srgbToLinear(it.fill.r),
+              g: _srgbToLinear(it.fill.g),
+              b: _srgbToLinear(it.fill.b),
+              a: it.fillAlpha,
             );
           }
           _groundStroke(first);
@@ -724,25 +887,22 @@ class _TileBuilder {
   }
 
   void _buildExtrusion(ExtrusionStyle layer, MvtLayer source) {
-    final base = layer.color.at(zoom);
-    final opacity = layer.opacity.at(zoom).clamp(0.0, 1.0);
-    if (opacity <= 0) return;
+    final colorOf = FeatureColor(layer.color, zoom);
+    final opacityOf = FeatureNumber(layer.opacity, zoom);
+    if (!opacityOf.perFeature && opacityOf.constant <= 0) return;
     final filter = layer.filter;
-    final heightKey = layer.heightProperty;
-    final baseKey = layer.baseProperty;
     final colorKey = layer.colorProperty;
     for (final feature in source.features) {
       if (feature.type != GeometryType.polygon) continue;
-      if (filter != null && !filter.matches(feature)) continue;
-      var height = layer.defaultHeight;
-      if (heightKey != null) height = _number(feature[heightKey]) ?? height;
-      var bottom = 0.0;
-      if (baseKey != null) bottom = _number(feature[baseKey]) ?? 0;
+      if (filter != null && !filter.matches(feature, zoom: zoom)) continue;
+      final opacity = opacityOf.of(feature).clamp(0.0, 1.0);
+      if (opacity <= 0) continue;
+      final (top: height, :bottom) = extrusionHeightsOf(layer, feature, zoom);
       if (height <= bottom) continue;
-      var color = base;
+      var color = colorOf.of(feature);
       if (colorKey != null) {
         final value = feature[colorKey];
-        if (value is String) color = parseCssColor(value) ?? base;
+        if (value is String) color = parseCssColor(value) ?? color;
       }
       final r = _srgbToLinear(color.r);
       final g = _srgbToLinear(color.g);
@@ -889,9 +1049,6 @@ class _TileBuilder {
     }
   }
 
-  String? _labelText(SymbolStyle layer, MvtFeature feature) =>
-      labelTextOf(layer, feature);
-
   void _buildSymbols(
     SymbolStyle layer,
     MvtLayer source,
@@ -904,25 +1061,73 @@ class _TileBuilder {
     final half = extent / 2;
     // Later style layers are more important, as in MapLibre styles.
     final layerRank = (layerCount - styleIndex) * 1e7;
-    final sortKey = layer.sortProperty;
+    final sortProperty = layer.sortProperty;
+    final sortKey = layer.sortKey;
+    final sortOf = sortKey == null ? null : FeatureNumber(sortKey, zoom);
     final size = layer.size.at(zoom);
     final unitsPerPixel = WebMercator.unitsPerPixel(zoom);
+    final iconExpression = layer.icon;
+    final iconOf = iconExpression == null
+        ? null
+        : compiledExpression(iconExpression);
+    // What a label looks like, at the zoom its picture is drawn for: worked
+    // out for each feature where it depends on the feature.
+    final lookZoom = zoom + 0.5;
+    final sizeOf = FeatureNumber(layer.size, lookZoom);
+    final colorOf = FeatureColor(layer.color, lookZoom);
+    final haloColorOf = FeatureColor(layer.haloColor, lookZoom);
+    final haloWidthOf = FeatureNumber(layer.haloWidth, lookZoom);
+    final iconSizeOf = FeatureNumber(layer.iconSize, lookZoom);
+    final iconRotateOf = FeatureNumber(layer.iconRotate, lookZoom);
+    final iconOpacityOf = FeatureNumber(layer.iconOpacity, lookZoom);
+    final looksDiffer = [
+      sizeOf.perFeature,
+      colorOf.perFeature,
+      haloColorOf.perFeature,
+      haloWidthOf.perFeature,
+      iconSizeOf.perFeature,
+      iconRotateOf.perFeature,
+      iconOpacityOf.perFeature,
+    ].contains(true);
 
     for (final feature in source.features) {
-      if (filter != null && !filter.matches(feature)) continue;
-      final text = _labelText(layer, feature);
+      if (filter != null && !filter.matches(feature, zoom: zoom)) continue;
+      final text = labelTextOf(layer, feature, zoom: zoom);
       final iconName = layer.iconImage;
-      final icon = iconName == null
+      final icon = iconOf != null
+          ? iconOf.text(feature, zoom)
+          : iconName == null
           ? null
           : fillTemplate(iconName, (key) => feature[key]);
       if (text == null && icon == null) continue;
       final label = text ?? '';
       var sort = 0.0;
-      if (sortKey != null) {
-        sort = _number(feature[sortKey]) ?? 1e6;
+      if (sortOf != null || sortProperty != null) {
+        sort = sortOf != null
+            ? sortOf.of(feature)
+            : _number(feature[sortProperty!]) ?? 1e6;
         if (layer.sortDescending) sort = -sort;
       }
       final rank = layerRank + sort.clamp(-9e6, 9e6);
+      final look = looksDiffer
+          ? LabelLook(
+              size: sizeOf.perFeature ? sizeOf.of(feature) : null,
+              color: colorOf.perFeature ? colorOf.of(feature).toARGB32() : null,
+              haloColor: haloColorOf.perFeature
+                  ? haloColorOf.of(feature).toARGB32()
+                  : null,
+              haloWidth: haloWidthOf.perFeature
+                  ? haloWidthOf.of(feature)
+                  : null,
+              iconSize: iconSizeOf.perFeature ? iconSizeOf.of(feature) : null,
+              iconRotate: iconRotateOf.perFeature
+                  ? iconRotateOf.of(feature)
+                  : null,
+              iconOpacity: iconOpacityOf.perFeature
+                  ? iconOpacityOf.of(feature)
+                  : null,
+            )
+          : null;
 
       if (layer.placement == SymbolPlacement.point) {
         if (feature.type == GeometryType.point) {
@@ -941,6 +1146,7 @@ class _TileBuilder {
                   z: (half - y) * scale,
                   styleIndex: styleIndex,
                   rank: rank,
+                  look: look,
                 ),
               );
             }
@@ -962,6 +1168,7 @@ class _TileBuilder {
               z: (half - c.$2) * scale,
               styleIndex: styleIndex,
               rank: rank,
+              look: look,
             ),
           );
         }
@@ -971,11 +1178,13 @@ class _TileBuilder {
       if (feature.type != GeometryType.lineString) continue;
       // A rough width, enough to decide whether the label fits; the real
       // glyph metrics are only known on the UI isolate.
+      final iconScale = look?.iconSize ?? layer.iconSize.at(zoom);
       final iconWidth = icon == null
           ? 0.0
-          : (job.sprites?[icon]?.displayWidth ?? 16) * layer.iconSize.at(zoom);
+          : (job.sprites?[icon]?.displayWidth ?? 16) * iconScale;
       final estimatedWidth =
-          math.max(label.length * size * 0.58, iconWidth) * unitsPerPixel;
+          math.max(label.length * (look?.size ?? size) * 0.58, iconWidth) *
+          unitsPerPixel;
       for (final path in feature.decodeGeometry()) {
         if (layer.upright) {
           _placeUpright(
@@ -985,6 +1194,7 @@ class _TileBuilder {
             styleIndex,
             rank,
             unitsPerPixel,
+            look,
           );
         } else {
           _placeAlongLine(
@@ -995,6 +1205,7 @@ class _TileBuilder {
             styleIndex,
             rank,
             unitsPerPixel,
+            look,
           );
         }
       }
@@ -1010,6 +1221,7 @@ class _TileBuilder {
     int styleIndex,
     double rank,
     double unitsPerPixel,
+    LabelLook? look,
   ) {
     final n = line.length ~/ 2;
     if (n < 2) return;
@@ -1043,6 +1255,7 @@ class _TileBuilder {
           z: at.$2,
           styleIndex: styleIndex,
           rank: rank,
+          look: look,
         ),
       );
     }
@@ -1073,6 +1286,7 @@ class _TileBuilder {
     int styleIndex,
     double rank,
     double unitsPerPixel,
+    LabelLook? look,
   ) {
     final n = line.length ~/ 2;
     if (n < 2) return;
@@ -1175,6 +1389,7 @@ class _TileBuilder {
           lineLength: pathTo - pathFrom,
           path: Float64List.fromList(path),
           pathAnchor: at - pathFrom,
+          look: look,
         ),
       );
     }

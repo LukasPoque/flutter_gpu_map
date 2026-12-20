@@ -129,10 +129,31 @@ class LabelAtlas {
 }
 
 class _Laid {
-  _Laid(this.candidate, this.style);
+  _Laid(this.candidate, this.style, double zoom)
+    : size = candidate.look?.size ?? style.size.at(zoom),
+      color = switch (candidate.look?.color) {
+        final int argb => ui.Color(argb),
+        null => style.color.at(zoom),
+      },
+      haloColor = switch (candidate.look?.haloColor) {
+        final int argb => ui.Color(argb),
+        null => style.haloColor.at(zoom),
+      },
+      haloWidth = candidate.look?.haloWidth ?? style.haloWidth.at(zoom),
+      iconScale = candidate.look?.iconSize ?? style.iconSize.at(zoom),
+      iconRotate = candidate.look?.iconRotate ?? style.iconRotate.at(zoom),
+      iconOpacity = (candidate.look?.iconOpacity ?? style.iconOpacity.at(zoom))
+          .clamp(0.0, 1.0);
 
   final LabelCandidate candidate;
   final SymbolStyle style;
+
+  /// The look of the label: those of its style layer, or of its feature.
+  final double size, haloWidth, iconScale, iconRotate, iconOpacity;
+  final ui.Color color, haloColor;
+
+  /// For a turned icon: the size it is drawn at, before it is turned.
+  ui.Size iconSize = ui.Size.zero;
 
   /// The other labels that look just the same and share the cell.
   final more = <LabelCandidate>[];
@@ -183,15 +204,19 @@ Future<LabelAtlas?> buildLabelAtlas(
 
   final laid = <_Laid>[];
   // Labels that look the same (a thousand pins) are drawn once.
-  final shared = <(int, String, String?), _Laid>{};
+  final shared = <(int, String, String?, LabelLook?), _Laid>{};
   var count = 0;
   for (final candidate in sorted) {
     if (count >= maxLabels) break;
     final layer = style.layers[candidate.styleIndex];
     if (layer is! SymbolStyle) continue;
-    final size = layer.size.at(zoom);
     final isLine = candidate.angle != null;
-    final look = (candidate.styleIndex, candidate.text, candidate.icon);
+    final look = (
+      candidate.styleIndex,
+      candidate.text,
+      candidate.icon,
+      candidate.look,
+    );
     if (!isLine) {
       final same = shared[look];
       if (same != null) {
@@ -200,10 +225,11 @@ Future<LabelAtlas?> buildLabelAtlas(
         continue;
       }
     }
-    final entry = _Laid(candidate, layer);
+    final entry = _Laid(candidate, layer, zoom);
+    final size = entry.size;
 
     if (candidate.text.isNotEmpty && size >= 4) {
-      final halo = layer.haloWidth;
+      final halo = entry.haloWidth;
       final builder =
           ui.ParagraphBuilder(
               ui.ParagraphStyle(
@@ -214,7 +240,7 @@ Future<LabelAtlas?> buildLabelAtlas(
             )
             ..pushStyle(
               ui.TextStyle(
-                color: layer.color.at(zoom),
+                color: entry.color,
                 fontSize: size,
                 fontWeight: ui
                     .FontWeight
@@ -231,7 +257,7 @@ Future<LabelAtlas?> buildLabelAtlas(
                         // directions.
                         for (var i = 0; i < 8; i++)
                           ui.Shadow(
-                            color: layer.haloColor,
+                            color: entry.haloColor,
                             offset: ui.Offset(
                               math.cos(i * math.pi / 4) * halo,
                               math.sin(i * math.pi / 4) * halo,
@@ -280,9 +306,15 @@ Future<LabelAtlas?> buildLabelAtlas(
     final icon = iconName == null ? null : sprites?.images[iconName];
     entry.icon = icon;
     if (entry.paragraph == null && icon == null) continue;
-    _arrange(entry, size, layer.iconSize.at(zoom));
+    _arrange(entry, size, entry.iconScale);
     if (icon != null && layer.iconAnchor == SymbolAnchor.bottom) {
-      entry.anchorY = entry.iconRect.bottom;
+      // The middle of the lower edge of the icon: a turned pin turns about
+      // its tip.
+      final turn = layer.iconTextFit ? 0.0 : entry.iconRotate * math.pi / 180;
+      final reach = entry.iconSize.height / 2;
+      entry
+        ..anchorX = entry.iconRect.center.dx - reach * math.sin(turn)
+        ..anchorY = entry.iconRect.center.dy + reach * math.cos(turn);
     }
     laid.add(entry);
     count++;
@@ -328,23 +360,48 @@ Future<LabelAtlas?> buildLabelAtlas(
 
   final recorder = ui.PictureRecorder();
   final canvas = ui.Canvas(recorder)..scale(ratio);
-  final iconPaint = ui.Paint()..filterQuality = ui.FilterQuality.medium;
   final labelSprites = <LabelSprite>[];
   for (final l in laid) {
     final layer = l.style;
     final icon = l.icon;
-    if (icon != null && sprites != null) {
-      canvas.drawImageRect(
-        sprites.image,
-        ui.Rect.fromLTWH(
-          icon.x.toDouble(),
-          icon.y.toDouble(),
-          icon.width.toDouble(),
-          icon.height.toDouble(),
-        ),
-        l.iconRect.shift(ui.Offset(l.cellX, l.cellY)),
-        iconPaint,
+    if (icon != null && sprites != null && l.iconOpacity > 0) {
+      final iconPaint = ui.Paint()
+        ..filterQuality = ui.FilterQuality.medium
+        ..color = ui.Color.from(
+          alpha: l.iconOpacity,
+          red: 0,
+          green: 0,
+          blue: 0,
+        );
+      final source = ui.Rect.fromLTWH(
+        icon.x.toDouble(),
+        icon.y.toDouble(),
+        icon.width.toDouble(),
+        icon.height.toDouble(),
       );
+      final box = l.iconRect.shift(ui.Offset(l.cellX, l.cellY));
+      // A shield stretched around its text is not turned.
+      if (l.iconRotate % 360 == 0 || layer.iconTextFit) {
+        canvas.drawImageRect(sprites.image, source, box, iconPaint);
+      } else {
+        // Turned about the middle of its box, which holds it turned.
+        canvas
+          ..save()
+          ..translate(box.center.dx, box.center.dy)
+          ..rotate(l.iconRotate * math.pi / 180);
+        canvas
+          ..drawImageRect(
+            sprites.image,
+            source,
+            ui.Rect.fromCenter(
+              center: ui.Offset.zero,
+              width: l.iconSize.width,
+              height: l.iconSize.height,
+            ),
+            iconPaint,
+          )
+          ..restore();
+      }
     }
     final paragraph = l.paragraph;
     if (paragraph != null) {
@@ -356,8 +413,7 @@ Future<LabelAtlas?> buildLabelAtlas(
     var anchorY = l.anchorY;
     if (layer.dot && icon == null) {
       // The dot marks the place; the name sits above it.
-      final size = layer.size.at(zoom);
-      final radius = size * 0.2;
+      final radius = l.size * 0.2;
       final center = ui.Offset(
         l.cellX + l.cellWidth / 2,
         l.cellY + l.cellHeight - l.margin - radius,
@@ -365,10 +421,10 @@ Future<LabelAtlas?> buildLabelAtlas(
       canvas
         ..drawCircle(
           center,
-          radius + math.max(layer.haloWidth, 1),
-          ui.Paint()..color = layer.haloColor,
+          radius + math.max(l.haloWidth, 1),
+          ui.Paint()..color = l.haloColor,
         )
-        ..drawCircle(center, radius, ui.Paint()..color = layer.color.at(zoom));
+        ..drawCircle(center, radius, ui.Paint()..color = l.color);
       anchorY = l.cellHeight - l.margin - radius;
     }
     // The strips of bending text, from the left edge of the cell: the first
@@ -439,7 +495,7 @@ void _arrange(_Laid entry, double size, double iconScale) {
   final layer = entry.style;
   final icon = entry.icon;
   final hasText = entry.paragraph != null;
-  final margin = hasText ? layer.haloWidth.ceilToDouble() + 2 : 1.0;
+  final margin = hasText ? entry.haloWidth.ceilToDouble() + 2 : 1.0;
   entry.margin = margin;
   final textWidth = entry.textWidth, textHeight = entry.textHeight;
 
@@ -456,8 +512,20 @@ void _arrange(_Laid entry, double size, double iconScale) {
     return;
   }
 
-  final iconWidth = icon.displayWidth * iconScale;
-  final iconHeight = icon.displayHeight * iconScale;
+  var iconWidth = icon.displayWidth * iconScale;
+  var iconHeight = icon.displayHeight * iconScale;
+  entry.iconSize = ui.Size(iconWidth, iconHeight);
+  final turn = entry.iconRotate * math.pi / 180;
+  if (entry.iconRotate % 360 != 0 && !layer.iconTextFit) {
+    // A turned icon takes the room of the box around it.
+    // Whole quarter turns give whole boxes.
+    double round(double v) => (v * 1e9).roundToDouble() / 1e9;
+    final c = round(math.cos(turn).abs()), s = round(math.sin(turn).abs());
+    (iconWidth, iconHeight) = (
+      iconWidth * c + iconHeight * s,
+      iconWidth * s + iconHeight * c,
+    );
+  }
   if (!hasText) {
     entry
       ..cellWidth = iconWidth + 2
@@ -476,6 +544,7 @@ void _arrange(_Laid entry, double size, double iconScale) {
       ..cellWidth = width + 2
       ..cellHeight = height + 2
       ..iconRect = ui.Rect.fromLTWH(1, 1, width, height)
+      ..iconSize = ui.Size(width, height)
       ..textX = 1 + (width - textWidth) / 2
       ..textY = 1 + (height - textHeight) / 2
       ..anchorX = width / 2 + 1

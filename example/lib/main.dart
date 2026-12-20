@@ -174,6 +174,12 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   bool _circles = false;
   bool _heat = false;
 
+  /// Values worked out from the properties of each feature
+  /// (`&expressions=1`), on the vector map: buildings colored by their
+  /// height, the names of major roads with their numbers, the names of
+  /// places larger the more important they are.
+  bool _expressions = false;
+
   /// Data of the app's own on the map (`&shapes=1`): a route, an area with
   /// a hole, and places from GeoJSON.
   bool _shapes = false;
@@ -383,7 +389,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         size: ZoomDouble(13),
         fontWeight: 700,
         color: ZoomColor(Color(0xFF0D47A1)),
-        haloWidth: 2,
+        haloWidth: ZoomDouble(2),
       ),
     ];
   }
@@ -880,6 +886,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     _font = query['font'];
     _circles = query['circles'] == '1';
     _heat = query['heat'] == '1';
+    _expressions = query['expressions'] == '1';
     _labels = query['labels'] != '0';
     _shapes = query['shapes'] == '1';
     _lines = query['lines'] == '1';
@@ -1283,6 +1290,104 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     ],
   );
 
+  // The last style with computed values, and the style it was made from:
+  // a layer compares styles by identity, so the same one is kept.
+  MapStyle? _computedFrom, _computedStyle;
+
+  /// [style] with values worked out from feature properties, with
+  /// `&expressions=1`: buildings colored by their height, the names of
+  /// major roads with their numbers ("Straße des 17. Juni (B 2)"), and
+  /// names of places sized by their rank.
+  MapStyle _computed(MapStyle style) {
+    if (!_expressions) return style;
+    if (identical(style, _computedFrom)) return _computedStyle!;
+    const names = Expression.coalesce([
+      Expression.get('name:latin'),
+      Expression.get('name'),
+    ]);
+    final computed = style.copyWith(
+      layers: [
+        for (final layer in style.layers)
+          switch (layer) {
+            ExtrusionStyle() => ExtrusionStyle(
+              id: layer.id,
+              sourceLayer: layer.sourceLayer,
+              filter: layer.filter,
+              minZoom: layer.minZoom,
+              maxZoom: layer.maxZoom,
+              heightProperty: layer.heightProperty,
+              baseProperty: layer.baseProperty,
+              defaultHeight: layer.defaultHeight,
+              opacity: layer.opacity,
+              // Low houses pale, towers red.
+              color: ZoomColor.expression(
+                Expression.interpolate(
+                  Expression.coalesce([
+                    const Expression.get('render_height'),
+                    layer.defaultHeight,
+                  ]),
+                  const [
+                    (0, Color(0xFFF3E9D2)),
+                    (15, Color(0xFFF2B36B)),
+                    (40, Color(0xFFE0603A)),
+                    (80, Color(0xFF9B1D20)),
+                  ],
+                ),
+                fallback: const Color(0xFFD9D0C9),
+              ),
+            ),
+            SymbolStyle(id: 'road-label-major') => SymbolStyle(
+              id: layer.id,
+              sourceLayer: layer.sourceLayer,
+              filter: layer.filter,
+              minZoom: layer.minZoom,
+              placement: layer.placement,
+              size: layer.size,
+              color: layer.color,
+              haloColor: layer.haloColor,
+              fontFamily: layer.fontFamily,
+              // The name, and the road's number where it has one.
+              text: Expression.cases([
+                (
+                  const Expression.has('ref'),
+                  Expression.concat([
+                    names,
+                    ' (',
+                    const Expression.get('ref'),
+                    ')',
+                  ]),
+                ),
+              ], names),
+            ),
+            SymbolStyle(id: 'poi') => SymbolStyle(
+              id: layer.id,
+              sourceLayer: layer.sourceLayer,
+              filter: layer.filter,
+              minZoom: layer.minZoom,
+              textProperties: layer.textProperties,
+              color: layer.color,
+              haloColor: layer.haloColor,
+              fontFamily: layer.fontFamily,
+              sortProperty: layer.sortProperty,
+              maxWidthEms: layer.maxWidthEms,
+              // Rank 1 is the most important place: the largest name.
+              size: ZoomDouble.expression(
+                Expression.interpolate(const Expression.get('rank'), const [
+                  (1, 15),
+                  (20, 9),
+                ]),
+                fallback: 11,
+              ),
+              fontWeight: 600,
+            ),
+            _ => layer,
+          },
+      ],
+    );
+    _computedFrom = style;
+    return _computedStyle = computed;
+  }
+
   Future<void> _loadStyle(String url) async {
     try {
       final style = await MapStyleJson.load(
@@ -1606,18 +1711,20 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         style: _underIndoor(
           _jsonStyle ??
               (_circles ? _withCircles : null) ??
-              (_base == BaseMap.cyclingVector
-                  ? MapStyles.cycling(
-                      buildings3d: _demo != Demo.flat && !_showsIndoor,
-                      fontFamily: _font,
-                    )
-                  : MapStyles.openFreeMap(
-                      theme: _dark ? MapTheme.dark : MapTheme.light,
-                      // The floors of a building lie on the ground: no 3D
-                      // building may stand over them.
-                      buildings3d: _demo != Demo.flat && !_showsIndoor,
-                      fontFamily: _font,
-                    )),
+              _computed(
+                _base == BaseMap.cyclingVector
+                    ? MapStyles.cycling(
+                        buildings3d: _demo != Demo.flat && !_showsIndoor,
+                        fontFamily: _font,
+                      )
+                    : MapStyles.openFreeMap(
+                        theme: _dark ? MapTheme.dark : MapTheme.light,
+                        // The floors of a building lie on the ground: no 3D
+                        // building may stand over them.
+                        buildings3d: _demo != Demo.flat && !_showsIndoor,
+                        fontFamily: _font,
+                      ),
+              ),
         ),
       ),
     if (_showsIndoor)
@@ -1716,7 +1823,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
             size: const ZoomDouble(13),
             fontWeight: 700,
             color: const ZoomColor(Color(0xFF0D47A1)),
-            haloWidth: 2,
+            haloWidth: const ZoomDouble(2),
             fontFamily: _font,
           ),
         ],
