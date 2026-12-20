@@ -64,6 +64,11 @@
   view is wide, and when the user dropped it after a drag. `MapPin.id`
   keeps markers apart when the list changes; without one they are matched
   by their place in the list.
+* `MarkerIcon.fromWidget(widget, context: context)` makes the icon of GPU
+  markers from a widget of the app: it draws the widget once, off screen,
+  with the theme, text direction, media query, localizations and asset
+  bundle of `context`, at the screen's pixel ratio, and waits a moment for
+  the images in it. `MarkerIcon.dispose` releases the picture.
 * Style documents: numbers, colors, label texts, icon names and sort keys
   computed from feature properties are read (`["*", ["get", "lanes"], 2]`,
   `["concat", ...]`, `interpolate` over a property, functions of the old

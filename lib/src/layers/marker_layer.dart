@@ -17,6 +17,7 @@ import '../style/sprite_sheet.dart';
 import '../style/style_layer.dart';
 import '../style/zoom_value.dart';
 import '../camera/map_controller.dart';
+import '../widgets/widget_picture.dart';
 import 'map_hit.dart';
 import 'map_layer.dart';
 import 'vector_tile_layer.dart';
@@ -76,6 +77,78 @@ class MarkerIcon {
 
   /// The point of the icon that sits on the place.
   final SymbolAnchor anchor;
+
+  /// Makes an icon of [widget]: draws it once, off screen, and gives an
+  /// icon of that picture ([MarkerIcon.image]) to keep and use in as many
+  /// markers as you like. Make it once, not in every build: icons compare
+  /// by their picture, and a new picture is a new icon. Call it outside of
+  /// a build: after the first frame, or when the data arrives.
+  ///
+  /// ```dart
+  /// final badge = await MarkerIcon.fromWidget(
+  ///   DecoratedBox(
+  ///     decoration: BoxDecoration(
+  ///       color: Colors.teal,
+  ///       borderRadius: BorderRadius.circular(12),
+  ///     ),
+  ///     child: const Padding(
+  ///       padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+  ///       child: Text('12 seats'),
+  ///     ),
+  ///   ),
+  ///   context: context,
+  /// );
+  /// ```
+  ///
+  /// The widget gets the theme, the text direction, the media query, the
+  /// localizations and the asset bundle of [context]. It is [size] large
+  /// (logical pixels), or as large as it makes itself, within [maxSize].
+  /// The picture has [pixelRatio] pixels per logical pixel, by default
+  /// those of the screen of [context], so that it is as sharp as the rest
+  /// of the map. [anchor] is the point of it that sits on the place.
+  ///
+  /// Images in the widget (`Image.asset`, `Image.network`) are waited for,
+  /// frame after frame, for at most [imageTimeout]; the icon then shows
+  /// what has arrived. To be sure, load them first with `precacheImage`.
+  /// Fonts are not waited for: a font the app loads at run time (with a
+  /// `FontLoader`, or a package that downloads fonts) must be loaded before.
+  /// Animations show their first frame.
+  ///
+  /// Throws an [ArgumentError] for a [size] or [pixelRatio] that is not
+  /// positive, a [StateError] when [context] is not mounted or the widget
+  /// takes no room, and a [FlutterError] when the widget fails to build,
+  /// lay out or paint. Call [dispose] when no layer shows the icon any
+  /// more.
+  static Future<MarkerIcon> fromWidget(
+    Widget widget, {
+    required BuildContext context,
+    Size? size,
+    double? pixelRatio,
+    SymbolAnchor anchor = SymbolAnchor.center,
+    Size maxSize = const Size(256, 256),
+    Duration imageTimeout = const Duration(seconds: 3),
+  }) async {
+    final picture = await pictureOfWidget(
+      widget,
+      context: context,
+      size: size,
+      pixelRatio: pixelRatio,
+      maxSize: maxSize,
+      wait: imageTimeout,
+    );
+    // The size of the whole picture, to the last pixel, so that it is
+    // drawn at its own pixels.
+    return MarkerIcon.image(
+      picture.image,
+      size: picture.image.width / picture.pixelRatio,
+      anchor: anchor,
+    );
+  }
+
+  /// Releases the picture of an icon made with [fromWidget] (or of
+  /// [MarkerIcon.image]), once no layer shows the icon any more. Pins and
+  /// dots have none.
+  void dispose() => image?.dispose();
 
   /// Paints the icon at its size in logical pixels, for the pictures the
   /// map makes of its markers.

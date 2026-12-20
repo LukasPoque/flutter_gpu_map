@@ -739,6 +739,55 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     ];
   }
 
+  /// `&badges=1`: markers whose icons are widgets of the app, rounded
+  /// badges with a symbol and a number, each drawn once into a picture
+  /// (`MarkerIcon.fromWidget`).
+  List<MapPin> _badges = const [];
+  List<MarkerIcon> _badgeIcons = const [];
+
+  Future<void> _makeBadges() async {
+    const kinds = [
+      (Icons.local_cafe, Color(0xFF6D4C41)),
+      (Icons.restaurant, Color(0xFFE65100)),
+      (Icons.local_bar, Color(0xFF6A1B9A)),
+      (Icons.bakery_dining, Color(0xFF00897B)),
+    ];
+    final icons = <MarkerIcon>[];
+    for (var i = 0; i < 8; i++) {
+      if (!mounted) break;
+      final (symbol, color) = kinds[i % kinds.length];
+      icons.add(
+        await MarkerIcon.fromWidget(
+          _Badge(symbol: symbol, color: color, count: 3 + i * 7),
+          context: context,
+          // The tip of the badge's tail on the place.
+          anchor: SymbolAnchor.bottom,
+        ),
+      );
+    }
+    if (!mounted) {
+      for (final icon in icons) {
+        icon.dispose();
+      }
+      return;
+    }
+    final random = math.Random(3);
+    setState(() {
+      _badgeIcons = icons;
+      _badges = [
+        for (var i = 0; i < 40; i++)
+          MapPin(
+            position: LatLng(
+              52.505 + random.nextDouble() * 0.03,
+              13.36 + random.nextDouble() * 0.06,
+            ),
+            icon: icons[i % icons.length],
+            data: 'Badge $i',
+          ),
+      ];
+    });
+  }
+
   LatLng _redPin = _brandenburgGate;
   MapFeatureHit? _popup;
   StreamSubscription<MapEvent>? _eventSubscription;
@@ -1114,6 +1163,10 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     if (query['location'] == '1') _startWalk();
     final vehicles = int.tryParse(query['vehicles'] ?? '') ?? 0;
     if (vehicles > 0) _startVehicles(vehicles);
+    if (query['badges'] == '1') {
+      // With the theme and the screen of the app, once they are there.
+      WidgetsBinding.instance.addPostFrameCallback((_) => _makeBadges());
+    }
     _popups = query['popup'] == '1';
     _markers = _randomMarkers(
       int.tryParse(query['markers'] ?? '') ?? 0,
@@ -1606,6 +1659,9 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     _walk?.cancel();
     _vehicleTimer?.cancel();
     _arrow?.dispose();
+    for (final icon in _badgeIcons) {
+      icon.dispose();
+    }
     _eventSubscription?.cancel();
     _travel?.dispose();
     _controller.dispose();
@@ -2136,6 +2192,11 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         },
         onClusterTap: _onClusterTap,
       ),
+    if (_badges.isNotEmpty && !_photorealistic)
+      MarkerLayer(
+        markers: _badges,
+        onMarkerTap: (badge) => setState(() => _cacheStatus = '${badge.data}'),
+      ),
     if (_vehicles.isNotEmpty && !_photorealistic)
       MarkerLayer(
         markers: _vehicles,
@@ -2426,6 +2487,70 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
 
 /// The look of a popup of the example (`&popup=1`): a card with a pointer
 /// at its lower edge.
+/// The icon of a marker of `&badges=1`: a rounded badge with a symbol and
+/// a number, on a short tail.
+class _Badge extends StatelessWidget {
+  const _Badge({
+    required this.symbol,
+    required this.color,
+    required this.count,
+  });
+
+  final IconData symbol;
+  final Color color;
+  final int count;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Container(
+        padding: const EdgeInsets.fromLTRB(6, 3, 8, 3),
+        decoration: BoxDecoration(
+          color: color,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: Colors.white, width: 2),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(symbol, size: 16, color: Colors.white),
+            const SizedBox(width: 4),
+            Text(
+              '$count',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      ),
+      CustomPaint(size: const Size(12, 7), painter: _BadgeTail(color)),
+    ],
+  );
+}
+
+class _BadgeTail extends CustomPainter {
+  _BadgeTail(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) => canvas.drawPath(
+    Path()
+      ..moveTo(0, 0)
+      ..lineTo(size.width, 0)
+      ..lineTo(size.width / 2, size.height)
+      ..close(),
+    Paint()..color = color,
+  );
+
+  @override
+  bool shouldRepaint(_BadgeTail oldDelegate) => oldDelegate.color != color;
+}
+
 class _PopupCard extends StatelessWidget {
   const _PopupCard({required this.text, required this.onClose});
 

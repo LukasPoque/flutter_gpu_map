@@ -52,7 +52,7 @@ What it draws:
 | Sky | A sky above the horizon of a tilted map: built in, or any sky of flutter_scene |
 | Circles, heatmap | Points as circles, and the density of points as a heatmap |
 | Own data | GeoJSON, lines and areas of the app, drawn like a vector map; lines with gradients, colors per point, offsets, patterns, trims and great circles; KML, KMZ, GPX, TopoJSON, FlatGeobuf and shapefiles read in Dart |
-| Markers | Widgets on the map, or markers on the GPU with clusters and totals; both can be dragged; popups |
+| Markers | Widgets on the map, or markers on the GPU with clusters and totals, turned to their heading, lying on the ground, gliding to new places, with widgets as their icons; both can be dragged; popups |
 | Image overlays | One picture on four corners of the map: a scanned map, a floor plan, a drone photo, turned and skewed in perspective |
 | Indoor maps | The floors of buildings from indoor=, one level at a time, with the logic of a floor switcher; levels as a filter for own data too |
 | Taps, hover | What a tap or the mouse hits on a vector map, on own data, on markers and on 3D models, with the feature's properties; everything drawn in an area |
@@ -77,7 +77,7 @@ State: version 0.1.1.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 1034 tests, no GPU and no network needed |
+| Tests | `test/`, 1040 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -112,15 +112,17 @@ Rules that matter most (details in [Developing](#6-developing)):
 lib/flutter_gpu_map.dart      the public API: export list only
 lib/src/
   widgets/                    GpuMap, MapGestures, MapMarker, MapPopup, controls,
-                              MapFloorSwitcher, hover tracking
+                              MapFloorSwitcher, hover tracking, pictures of
+                              widgets for marker icons
   camera/                     MapCamera, MapController, MapViewport, MapGlobe,
                               the scene camera with padding, camera bounds
   geo/                        LatLng, LatLngBounds, TileId, WebMercator,
                               ImageCorners
   layers/                     the layer descriptions (MapLayer subclasses) and
                               the base classes MapLayerRenderer, MapLayerHost
-  render/                     renderers of vector, raster and contour layers,
-                              material loading, isolate worker, globe parameters
+  render/                     renderers of vector, raster, contour and marker
+                              layers, material loading, isolate worker, globe
+                              parameters
   tiles/                      tile sources, fetcher, gunzip, ready-made raster sources,
                               PMTiles reader
   mvt/                        protobuf reader and Mapbox Vector Tile decoder
@@ -169,6 +171,7 @@ Where things are, by task:
 | Own data: features, GeoJSON, tiles in memory | `lib/src/data/`, `lib/src/mvt/vector_tile_writer.dart`, `lib/src/layers/data_layer.dart` |
 | Files of own data: KML, KMZ, GPX, TopoJSON, FlatGeobuf, shapefiles | `lib/src/data/formats/`, entry points in `map_feature.dart` and `map_data.dart` |
 | Markers and clusters | `lib/src/layers/marker_layer.dart`, `lib/src/data/clustering.dart` |
+| Widgets as icons of markers | `MarkerIcon.fromWidget` in `lib/src/layers/marker_layer.dart`, `lib/src/widgets/widget_picture.dart` |
 | Moving markers, turned and lying icons | `lib/src/render/marker_renderer.dart`, `labels/marker_set.dart`, `labels/marker_atlas.dart`; `LabelIcon` and `iconKindOf` in `labels/label_atlas.dart`, `iconCorners` in `label_placer.dart`, `label.fmat` |
 | A picture on four corners | `lib/src/layers/image_overlay_layer.dart`, `render/image_overlay_renderer.dart`, `geometry/image_quad.dart` |
 | Indoor maps, levels, floor switcher | `lib/src/layers/indoor_layer.dart`, `style/indoor_style.dart`, `style/levels.dart`, `layers/map_floor_controller.dart`, `widgets/map_floor_switcher.dart` |
@@ -1591,6 +1594,38 @@ and `rotation`, `flat`, `zIndex` and `opacity` go into the style layers it
 makes (`iconRotate`, `iconRotationAlignment`, `iconPitchAlignment`,
 `iconOpacity`, the sort of the labels); markers do not glide there.
 
+**Widgets as icons.** `MarkerIcon.fromWidget` draws a widget of the app
+once, off screen, and gives a `MarkerIcon.image` of that picture, for as
+many markers as there are:
+
+```dart
+final badge = await MarkerIcon.fromWidget(
+  Badge(symbol: Icons.local_cafe, count: 12),   // any widget
+  context: context,                             // theme, text direction, screen
+  anchor: SymbolAnchor.bottom,                  // the point on the place
+);
+MarkerLayer(markers: [for (final cafe in cafes) MapPin(position: cafe, icon: badge)]);
+badge.dispose();                                // when no layer shows it any more
+```
+
+| Parameter | Default | |
+| --- | --- | --- |
+| `context` | | Where the widget would stand: its themes (`InheritedTheme.captureAll`: `Theme`, `IconTheme`, `DefaultTextStyle`, ...), text direction, media query, localizations and asset bundle are given to it. |
+| `size` | the widget's own | The size in logical pixels. Without it the widget gets loose constraints up to `maxSize`; a widget that fills what it gets fills `maxSize`. |
+| `pixelRatio` | the screen's | Pixels per logical pixel: at the screen's ratio the icon is as sharp as the rest of the map. |
+| `anchor` | `SymbolAnchor.center` | The point of the picture on the place. |
+| `maxSize` | 256 × 256 | The largest picture. |
+| `imageTimeout` | 3 s | How long images in the widget are waited for. |
+
+The icon compares by its picture: make it once and keep it, not in every
+build. Images in the widget (`Image.asset`, `Image.network`) are waited
+for, frame after frame, until none is missing or `imageTimeout` has
+passed; `precacheImage` before makes sure. Fonts are not waited for:
+fonts the app loads at run time must be there first. A widget that fails
+to build, lay out or paint throws a `FlutterError` with its error, one
+without room a `StateError`. The picture is still: a widget that changes
+needs a new icon.
+
 Markers and bubbles keep the labels of the layers under them away, as
 MapLibre's symbols with `icon-allow-overlap` do: a street name of the base
 map does not show under a pin (5.5). `MarkerLayer(ignorePlacement: true)`
@@ -2945,6 +2980,33 @@ that is updated in place:
   `Expando`): the pin the app gives in its place jumps there instead of
   gliding.
 
+**Widgets as icons.** `pictureOfWidget` (`widgets/widget_picture.dart`)
+draws a widget off screen with its own pipeline: a `RenderView` of the
+view of the context (not composited into it) holds a
+`RenderPositionedBox` (top left, loose constraints up to the size) and a
+`RenderRepaintBoundary`; a `BuildOwner` of its own mounts the widget there
+through a `RenderObjectToWidgetAdapter`. The widget is wrapped in what it
+would inherit at the context (`InheritedTheme.captureAll`, `Directionality`,
+`MediaQuery` with the picture's pixel ratio, `Localizations.override`,
+`DefaultAssetBundle`), and in a `SizedBox` of `size` when one is given.
+Each pass builds what is dirty, lays out and paints; while a `RawImage`
+without an image is in the tree (an `Image` whose picture has not arrived:
+its state rebuilds in this `BuildOwner` when it does) it passes again
+every 16 ms, up to the timeout. Errors that the widgets report while that
+runs are kept (`FlutterError.onError` is swapped for the synchronous
+passes only) and thrown, rather than drawn as an error widget. The
+picture is `RenderRepaintBoundary.toImage` at the pixel ratio; then the
+widget tree is unmounted (its states disposed), the render objects, the
+pipeline owner and the focus manager are disposed. `MarkerIcon.fromWidget`
+gives the picture as a `MarkerIcon.image` whose width is that of the whole
+picture (its pixels over the ratio), so that it is drawn at its own
+pixels. The paths that draw an icon (the sprite sheet of a layer with
+clusters at 3 pixels per logical pixel, the picture of markers without
+clusters and the atlas of labels at the screen's ratio, the picture under
+the finger in a drag) draw it into its size in logical pixels on a canvas
+scaled to their ratio, so a picture made at 2 or 3 pixels per logical
+pixel keeps them.
+
 ### 5.16 What a tap hits on a vector layer
 
 `VectorTileRenderer.hitTest` first looks at the labels on screen: for
@@ -3255,7 +3317,12 @@ pixel ratio, and texts that do not fit) and moving markers on the map
 (`moving_markers_test.dart`: `MapPin` by value, which renderer a layer
 gets, a layer with clusters that turns, lays down and orders its markers
 in tiles, taps, areas, gliding, a new picture and less motion through a
-`MarkerRenderer` with a map of its own that needs no GPU, dropped pins).
+`MarkerRenderer` with a map of its own that needs no GPU, dropped pins)
+and widgets as icons (`widget_icon_test.dart`: the size and the pixel
+ratio of the picture, the theme, text direction and localizations of the
+context, waiting for an asset image and giving up on one that never
+comes, errors, the widget unmounted, the picture sharp in the pictures of
+markers).
 `tooling_test.dart` tests the scripts in `tool/`.
 
 The readers of files, the DEFLATE decoder and the PMTiles reader are also
@@ -3303,6 +3370,7 @@ command line at every `&`.
 | `file` | `kml`, `kmz`, `gpx`, `topojson`, `fgb`, `shp`: a small file of that format, made up for the example, read into `MapData` (places, paths and areas in the Tiergarten in Berlin); the camera fits it unless `lat` and `lng` are given |
 | `image` | `1`: a plan painted by the app, on four skewed corners around the place the map starts at |
 | `markers` | A number: that many markers on the GPU over Berlin; `cluster=0` shows them all, drawn without tiles. Every place has seats; a tap on a cluster shows their sum and the most in one place (`ClusterTotal`), then zooms in. The markers keep the names of the base map away (5.5) |
+| `badges` | `1`: 40 markers over Berlin whose icons are widgets: rounded badges with a symbol and a number on a short tail, each drawn once (`MarkerIcon.fromWidget`). A tap shows which |
 | `vehicles` | A number: that many vehicles that drive along streets and around loops in Berlin, a `MarkerLayer` without clusters built again every second; they glide to each new place. Every fifth is a flat arrow on the street, two of five are upright arrows turned to their heading (the larger ones in front), one is a pin in one of three z orders (red over orange over grey; some with a label "Bus n"), one a half transparent green dot. A tap shows the vehicle's id |
 | `ignore` | `1`: the markers of `markers` and the names of `shapes` leave the names of the base map under them alone (`ignorePlacement`) |
 | `indoor` | `1`: the floors of Berlin's main station from indoor=, with a floor switcher; needs `INDOOREQUAL_API_KEY` |
@@ -3718,7 +3786,10 @@ shortest complete example, and the store tests in
   without `MapPin.id`) makes a marker removed from the middle of the list
   let the ones after it glide to their neighbors' places. The picture of a
   dragged marker under the finger is turned as the marker is on the
-  screen, but not laid on the ground.
+  screen, but not laid on the ground. An icon made of a widget
+  (`MarkerIcon.fromWidget`) is a still picture: it does not take taps of
+  its own, animate or change with the theme; fonts loaded at run time are
+  not waited for, and images only up to `imageTimeout`.
   `MapMarker` widgets take no part in the placement: labels show under
   them. The clusters of a `MapData` are computed when its first tile is
   asked for. Totals of clusters are sums, minimums, maximums, counts and

@@ -118,6 +118,7 @@ This code shows a full interactive map. The map data comes from
   a value of its markers.
 - Markers can turn with their heading, lie on the ground, and glide to a
   new position. A layer of moving vehicles updates only what changed.
+- A widget of your app can be the icon of a marker.
 - The user can drag markers. A popup shows your widget above a position.
 - An image overlay puts one picture on the map at four corners, for example
   a scanned map or a floor plan.
@@ -706,6 +707,21 @@ MapPin(
 Without `cluster`, the layer changes only the markers that changed. Build
 the layer again with the new positions, for example every second. Each
 marker glides to its new position in `glideDuration`.
+
+A widget can be the icon of a marker. `MarkerIcon.fromWidget` draws the
+widget one time. Keep the icon and use it for many markers. Call
+`dispose` when you do not use it again.
+
+```dart
+final badge = await MarkerIcon.fromWidget(
+  const Chip(label: Text('12')),
+  context: context,
+  anchor: SymbolAnchor.bottom,
+);
+```
+
+The icon uses the theme and the text direction of `context`. Load fonts
+before you make the icon. The function waits a short time for images.
 
 Markers always show. The labels of the layers below a marker do not show
 at its position. Set `ignorePlacement: true` on the `MarkerLayer` to show
