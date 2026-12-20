@@ -107,13 +107,11 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
   FmatTemplate? _labelTemplate;
   int _generation = 0;
 
-  // The heights on the lines: drawn like the names along streets.
-  final LabelPlacer _placer = LabelPlacer();
+  // The heights on the lines: drawn like the names along streets, and
+  // placed by the map with the labels of the other layers. The lines lie
+  // over the map below them, but their heights give way to its names.
+  final LayerLabels _labels = LayerLabels(givesWay: true);
   bool _buildingLabels = false;
-  double _lastPlacement = -1;
-  Object? _lastPlacementView;
-  int _placedSetsVersion = 0;
-  int _lastPlacedSetsVersion = -1;
   TerrainProvider? _terrain;
   int _surfaceVersion = 0;
 
@@ -133,6 +131,9 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
 
   @override
   String? get attribution => _source?.attribution ?? layer.source.attribution;
+
+  @override
+  LayerLabels get layerLabels => _labels;
 
   @override
   void attach(MapLayerHost host) {
@@ -341,8 +342,6 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
     final right = Vector3(viewport.rightX, 0, viewport.rightZ);
     final up = Vector3(viewport.upX, viewport.upY, viewport.upZ);
     final view = Vector3(viewport.viewX, viewport.viewY, viewport.viewZ);
-    final placed = <PlacedTile>[];
-    var animating = false;
     for (final key in draws) {
       final (wrap, tile, target) = key;
       tile.lastUsedFrame = _frame;
@@ -402,13 +401,10 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
             sampler: labels.texture.sampledSampler,
           );
         }
-        _placedSetsVersion++;
       }
       slot.labelNode.position = slot.node.position;
       if (labels != null) {
-        placed.add(
-          PlacedTile(labels, slot.node.position.x, slot.node.position.z),
-        );
+        _labels.add(labels, slot.node.position.x, slot.node.position.z);
         // The numbers keep their size on screen: laid along their lines
         // again for this zoom.
         labels.layout(viewport.unitsPerPixel, viewport.rightX, viewport.rightZ);
@@ -427,30 +423,10 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
       }
     }
 
-    // Which heights fit beside each other is worked out again when the
-    // view or the set of them changed, but not more often than the eye
-    // can follow.
-    final cameraState = viewport.camera;
-    if (placed.isNotEmpty &&
-        (_lastPlacedSetsVersion != _placedSetsVersion ||
-            (cameraState != _lastPlacementView &&
-                _clock - _lastPlacement > 0.08))) {
-      _placer.place(placed, viewport);
-      _lastPlacement = _clock;
-      _lastPlacementView = cameraState;
-      _lastPlacedSetsVersion = _placedSetsVersion;
-    } else if (placed.isNotEmpty && cameraState != _lastPlacementView) {
-      animating = true;
-    }
-    final seen = <LabelSet>{};
-    for (final tile in placed) {
-      if (seen.add(tile.labels) && tile.labels.advance(frame.deltaSeconds)) {
-        animating = true;
-      }
-    }
-
-    if (waiting || animating) host.requestFrame();
-    _loading = pending || animating;
+    // Which heights show, and their fading, the map works out after the
+    // frames of all layers.
+    if (waiting) host.requestFrame();
+    _loading = pending;
     if (_frame % 30 == 0) _evict();
   }
 
@@ -474,10 +450,7 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
     slot.labelNode
       ..visible = false
       ..mesh = null;
-    if (slot.labels != null) {
-      slot.labels = null;
-      _placedSetsVersion++;
-    }
+    slot.labels = null;
     _freeSlots.add(slot);
   }
 

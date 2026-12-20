@@ -31,6 +31,7 @@ class LabelSprite {
     this.path,
     this.pathAnchor = 0,
     this.overlap = false,
+    this.ignorePlacement = false,
     this.styleIndex = -1,
   });
 
@@ -39,6 +40,10 @@ class LabelSprite {
 
   /// Whether the label shows also where it covers others, or is covered.
   final bool overlap;
+
+  /// Whether the label leaves the space it covers to the labels placed
+  /// after it, which may then cover it.
+  final bool ignorePlacement;
 
   /// The label text, to recognize repeats of the same name.
   final String text;
@@ -189,6 +194,11 @@ class _Laid {
 /// Returns null when there is nothing to draw. [pixelRatio] is the number of
 /// atlas pixels per logical pixel. Runs on the UI isolate; the text is laid
 /// out synchronously and rasterized asynchronously.
+///
+/// At most [maxLabels] labels that have to find room are drawn, and at most
+/// [maxOverlapping] (by default as many) that show wherever they are
+/// (`SymbolStyle.allowOverlap`): markers, of which a tile may hold
+/// thousands, take nothing from the budget of the names beside them.
 Future<LabelAtlas?> buildLabelAtlas(
   List<LabelCandidate> candidates,
   MapStyle style,
@@ -196,20 +206,25 @@ Future<LabelAtlas?> buildLabelAtlas(
   required double pixelRatio,
   SpriteSheet? sprites,
   int maxLabels = 72,
+  int? maxOverlapping,
 }) async {
   if (candidates.isEmpty) return null;
   final sorted = [...candidates]..sort((a, b) => a.rank.compareTo(b.rank));
   final zoom = styleZoom + 0.5;
   final ratio = pixelRatio.clamp(1.0, 3.0);
+  final overlapping = maxOverlapping ?? maxLabels;
 
   final laid = <_Laid>[];
   // Labels that look the same (a thousand pins) are drawn once.
   final shared = <(int, String, String?, LabelLook?), _Laid>{};
-  var count = 0;
+  var count = 0, overlapCount = 0;
   for (final candidate in sorted) {
-    if (count >= maxLabels) break;
+    if (count >= maxLabels && overlapCount >= overlapping) break;
     final layer = style.layers[candidate.styleIndex];
     if (layer is! SymbolStyle) continue;
+    final overlaps = layer.allowOverlap;
+    if (overlaps ? overlapCount >= overlapping : count >= maxLabels) continue;
+    void counted() => overlaps ? overlapCount++ : count++;
     final isLine = candidate.angle != null;
     final look = (
       candidate.styleIndex,
@@ -221,7 +236,7 @@ Future<LabelAtlas?> buildLabelAtlas(
       final same = shared[look];
       if (same != null) {
         same.more.add(candidate);
-        count++;
+        counted();
         continue;
       }
     }
@@ -317,7 +332,7 @@ Future<LabelAtlas?> buildLabelAtlas(
         ..anchorY = entry.iconRect.center.dy + reach * math.cos(turn);
     }
     laid.add(entry);
-    count++;
+    counted();
     if (!isLine) shared[look] = entry;
   }
   if (laid.isEmpty) return null;
@@ -463,6 +478,7 @@ Future<LabelAtlas?> buildLabelAtlas(
           path: strips == null ? null : c.path,
           pathAnchor: c.pathAnchor,
           overlap: layer.allowOverlap,
+          ignorePlacement: layer.ignorePlacement,
           styleIndex: c.styleIndex,
         ),
       );

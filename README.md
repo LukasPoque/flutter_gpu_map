@@ -237,6 +237,12 @@ GpuMap(
 )
 ```
 
+The map places the labels of all layers together. The labels of an upper
+layer have priority. A label of a lower layer does not show where it
+touches a label or a marker of an upper layer. To let the labels of lower
+layers show there, set `ignorePlacement: true` on the `SymbolStyle` of the
+upper layer.
+
 Load a MapLibre style document:
 
 ```dart
@@ -678,6 +684,10 @@ MarkerLayer(
 ```
 
 A tap on a cluster zooms in until the cluster divides.
+
+Markers always show. The labels of the layers below a marker do not show
+at its position. Set `ignorePlacement: true` on the `MarkerLayer` to show
+these labels below the markers.
 
 A cluster can give totals of the values of its markers. Put the values in
 `properties` of each marker. Then name the totals in `MapClustering`:

@@ -5,6 +5,7 @@ import 'package:flutter_scene/gpu.dart' as gpu;
 import 'package:flutter_scene/scene.dart';
 
 import 'label_atlas.dart';
+import 'label_placer.dart';
 
 /// The distance along [path] (interleaved `x, z`) of each of its points.
 Float64List lineLengths(Float64List path) {
@@ -99,7 +100,7 @@ class _Bent {
 /// A label is one quad, except text that bends with its line: that is one
 /// quad per letter, laid along the line again by [layout] whenever the zoom
 /// or the bearing changes.
-class LabelSet {
+class LabelSet implements PlaceableLabels {
   /// Uploads [atlas] and builds its quads. All labels start hidden.
   LabelSet(LabelAtlas atlas)
     : sprites = atlas.sprites,
@@ -225,7 +226,7 @@ class LabelSet {
     );
   }
 
-  /// The labels, most important first.
+  @override
   final List<LabelSprite> sprites;
 
   /// The atlas.
@@ -234,8 +235,7 @@ class LabelSet {
   /// The quads of all labels.
   late final MeshGeometry geometry;
 
-  /// Per label: 1 when placement wants it visible, else 0. Written by the
-  /// label placer.
+  @override
   final Uint8List shown;
 
   final Float32List _alpha;
@@ -332,8 +332,7 @@ class LabelSet {
   /// See [heightsSetAt].
   int? heightsOf;
 
-  /// Moves every label's opacity toward its [shown] state. Returns whether
-  /// any label is still fading.
+  @override
   bool advance(double deltaSeconds) {
     final step = deltaSeconds / 0.2;
     var changed = false;
@@ -355,10 +354,5 @@ class LabelSet {
     }
     if (changed) geometry.updateColors(_colors);
     return fading;
-  }
-
-  /// Hides every label at once.
-  void hideAll() {
-    shown.fillRange(0, shown.length, 0);
   }
 }

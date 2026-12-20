@@ -1136,6 +1136,155 @@ void main() {
         'name',
       ]);
     });
+
+    test('overlap and placement: a label is its icon and its text', () {
+      SymbolStyle symbol(Map<String, Object?> layout) =>
+          MapStyleJson.parse(
+                document([layer('l', 'symbol', layout: layout)]),
+              ).layers.single
+              as SymbolStyle;
+      const text = {'text-field': '{name}'};
+      const icon = {'icon-image': 'dot'};
+      const both = {...text, ...icon};
+
+      final plain = symbol(both);
+      expect(plain.allowOverlap, isFalse);
+      expect(plain.ignorePlacement, isFalse);
+
+      // Text alone, an icon alone.
+      expect(
+        symbol({...text, 'text-allow-overlap': true}).allowOverlap,
+        isTrue,
+      );
+      expect(
+        symbol({...icon, 'icon-allow-overlap': true}).allowOverlap,
+        isTrue,
+      );
+      expect(
+        symbol({...text, 'text-ignore-placement': true}).ignorePlacement,
+        isTrue,
+      );
+      expect(
+        symbol({...icon, 'icon-ignore-placement': true}).ignorePlacement,
+        isTrue,
+      );
+      // The part a layer does not have does not count.
+      expect(
+        symbol({...text, 'icon-allow-overlap': true}).allowOverlap,
+        isFalse,
+      );
+
+      // Both parts: the label shows over others only when both may, as the
+      // place names of OpenFreeMap's styles, whose dots may and names may
+      // not, show only where there is room.
+      expect(
+        symbol({...both, 'icon-allow-overlap': true}).allowOverlap,
+        isFalse,
+      );
+      expect(
+        symbol({
+          ...both,
+          'icon-allow-overlap': true,
+          'text-allow-overlap': true,
+        }).allowOverlap,
+        isTrue,
+      );
+      // It keeps others away unless both parts ignore placement.
+      expect(
+        symbol({...both, 'text-ignore-placement': true}).ignorePlacement,
+        isFalse,
+      );
+      expect(
+        symbol({
+          ...both,
+          'text-ignore-placement': true,
+          'icon-ignore-placement': true,
+        }).ignorePlacement,
+        isTrue,
+      );
+
+      // The newer "*-overlap" comes first; "cooperative" is read as "never".
+      expect(
+        symbol({
+          ...text,
+          'text-overlap': 'always',
+          'text-allow-overlap': false,
+        }).allowOverlap,
+        isTrue,
+      );
+      expect(
+        symbol({
+          ...text,
+          'text-overlap': 'cooperative',
+          'text-allow-overlap': true,
+        }).allowOverlap,
+        isFalse,
+      );
+      // A value for the zooms: the one for the closest zooms.
+      expect(
+        symbol({
+          ...text,
+          'text-allow-overlap': [
+            'step',
+            ['zoom'],
+            false,
+            14,
+            true,
+          ],
+        }).allowOverlap,
+        isTrue,
+      );
+
+      // A text or an icon worked out for each feature is a part too.
+      const computedText = {
+        'text-field': [
+          'concat',
+          ['get', 'name'],
+          ' ',
+          ['get', 'ref'],
+        ],
+      };
+      const computedIcon = {
+        'icon-image': [
+          'match',
+          ['get', 'class'],
+          'rail',
+          'railway',
+          'bus',
+        ],
+      };
+      final iconOnly = symbol(computedIcon);
+      expect(iconOnly.icon, isNotNull);
+      expect(iconOnly.allowOverlap, isFalse);
+      expect(iconOnly.ignorePlacement, isFalse);
+      expect(
+        symbol({...computedIcon, 'icon-allow-overlap': true}).allowOverlap,
+        isTrue,
+      );
+      expect(
+        symbol({
+          ...computedIcon,
+          'icon-ignore-placement': true,
+        }).ignorePlacement,
+        isTrue,
+      );
+      final textOnly = symbol(computedText);
+      expect(textOnly.text, isNotNull);
+      expect(textOnly.allowOverlap, isFalse);
+      expect(
+        symbol({...computedText, 'text-allow-overlap': true}).allowOverlap,
+        isTrue,
+      );
+      // Both parts computed: both must allow it.
+      expect(
+        symbol({
+          ...computedText,
+          ...computedIcon,
+          'icon-allow-overlap': true,
+        }).allowOverlap,
+        isFalse,
+      );
+    });
   });
 
   group('sprites', () {

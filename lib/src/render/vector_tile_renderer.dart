@@ -141,12 +141,10 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   _Templates? _templates;
   bool _loadingMaterials = false;
 
-  final LabelPlacer _placer = LabelPlacer();
+  // The labels of this frame, which the map places with those of the other
+  // layers.
+  final LayerLabels _labels = LayerLabels();
   bool _buildingLabels = false;
-  double _lastPlacement = -1;
-  Object? _lastPlacementView;
-  int _placedSetsVersion = 0;
-  int _lastPlacedSetsVersion = -1;
 
   // Downloaded tiles, least recently used first.
   final _raw = <TileId, _RawTile>{};
@@ -174,10 +172,6 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   bool _hasExtrusions = false;
   bool _hasLabels = false;
 
-  // Whether a layer shows every one of its labels: markers, of which a
-  // tile may hold thousands.
-  bool _hasMarkers = false;
-
   // The floors the layer reports its levels to, the level it was styled
   // for, and the levels of the features of each tile that was built.
   MapFloorController? _floors;
@@ -197,6 +191,9 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   /// The number of tiles drawn in the last frame.
   @visibleForTesting
   int get debugVisibleTiles => _slots.length;
+
+  @override
+  LayerLabels get layerLabels => _labels;
 
   @override
   void attach(MapLayerHost host) {
@@ -370,7 +367,6 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     );
     _hasExtrusions = _style.layers.any((l) => l is ExtrusionStyle);
     _hasLabels = layer.showLabels && _style.layers.any((l) => l is SymbolStyle);
-    _hasMarkers = _style.layers.any((l) => l is SymbolStyle && l.allowOverlap);
   }
 
   Future<void> _loadMaterials() async {
@@ -462,9 +458,13 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         (source == null && (_resolving || _resolveFailures == 0)) ||
         (templates == null && _loadingMaterials) ||
         !_spritesSettled;
-    if (templates == null || source == null) return;
-    // Until the sprite sheet is there, or has failed.
-    if (!_spritesSettled) return;
+    // Until the source and the sprite sheet are there, or have failed. The
+    // tiles of the style before stay on screen meanwhile, and so do their
+    // labels in the placement.
+    if (templates == null || source == null || !_spritesSettled) {
+      _keepLabels();
+      return;
+    }
     // A style that differs only in its trims (a line that is travelled
     // along, every frame) needs nothing new.
     final readyStyle = _readyStyle;
@@ -570,7 +570,6 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     final right = Vector3(viewport.rightX, 0, viewport.rightZ);
     final up = Vector3(viewport.upX, viewport.upY, viewport.upZ);
     final view = Vector3(viewport.viewX, viewport.viewY, viewport.viewZ);
-    final placed = <PlacedTile>[];
     var animating = false;
     var labelsPending = false;
     for (final key in draws) {
@@ -647,7 +646,6 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
             sampler: labels.texture.sampledSampler,
           );
         }
-        _placedSetsVersion++;
       }
       if (labels != null) {
         // On a ground that is another layer's 3D model, the labels of a
@@ -673,9 +671,9 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
             // A label keeps its place over small changes of the model.
             tolerance: viewport.unitsPerPixel,
           );
-          if (moved) _placedSetsVersion++;
+          if (moved) _labels.changed();
         }
-        placed.add(PlacedTile(labels, origin.x, origin.z));
+        _labels.add(labels, origin.x, origin.z);
         // Text along bending roads is laid along them again for this zoom.
         labels.layout(viewport.unitsPerPixel, viewport.rightX, viewport.rightZ);
         setGlobe(slot.labelMaterial, viewport.globe);
@@ -693,27 +691,8 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       }
     }
 
-    // Collision detection is redone when the view or the set of labels
-    // changed, but not more often than the eye can follow.
-    final cameraState = viewport.camera;
-    if (placed.isNotEmpty &&
-        (_lastPlacedSetsVersion != _placedSetsVersion ||
-            (cameraState != _lastPlacementView &&
-                _clock - _lastPlacement > 0.08))) {
-      _placer.place(placed, viewport);
-      _lastPlacement = _clock;
-      _lastPlacementView = cameraState;
-      _lastPlacedSetsVersion = _placedSetsVersion;
-    } else if (placed.isNotEmpty && cameraState != _lastPlacementView) {
-      animating = true;
-    }
-    final seen = <LabelSet>{};
-    for (final tile in placed) {
-      if (seen.add(tile.labels) && tile.labels.advance(frame.deltaSeconds)) {
-        animating = true;
-      }
-    }
-
+    // Which labels show, and their fading, the map works out after the
+    // frames of all layers: the labels of the layers above come first.
     if (animating || wanted.isNotEmpty) host.requestFrame();
     _loading =
         animating ||
@@ -728,6 +707,17 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     // Last: a floor switcher may pick another level, which styles the
     // tiles again.
     _reportLevels(cover.map((covered) => covered.id));
+  }
+
+  /// Hands in the labels that are on screen as they were drawn last, for a
+  /// frame that updates nothing.
+  void _keepLabels() {
+    for (final slot in _slots.values) {
+      final labels = slot.labels;
+      if (labels == null) continue;
+      final at = slot.labelNode.position;
+      _labels.add(labels, at.x, at.z);
+    }
   }
 
   /// A ready mesh of [id] to show while the wanted one is missing: the
@@ -964,12 +954,12 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         sprites: _sprites,
         // A tile shown past its own zoom covers many screens: it needs
         // more labels to fill each of them.
-        maxLabels: _hasMarkers
-            ? 8192
-            : (72 << (2 * (mesh.styleZoom - mesh.id.z).clamp(0, 2))).clamp(
-                72,
-                640,
-              ),
+        maxLabels: (72 << (2 * (mesh.styleZoom - mesh.id.z).clamp(0, 2))).clamp(
+          72,
+          640,
+        ),
+        // Every one of the markers shows, and a tile may hold thousands.
+        maxOverlapping: 8192,
       );
       if (atlas == null || !isAttached) return;
       mesh.labels = LabelSet(atlas);
@@ -1027,10 +1017,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     slot.labelNode
       ..visible = false
       ..mesh = null;
-    if (slot.labels != null) {
-      slot.labels = null;
-      _placedSetsVersion++;
-    }
+    slot.labels = null;
     _freeSlots.add(slot);
   }
 

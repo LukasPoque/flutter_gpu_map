@@ -1,10 +1,26 @@
+import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' show Offset;
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import '../camera/map_viewport.dart';
 import 'label_atlas.dart';
-import 'label_set.dart';
+
+/// Labels that the map's placement shows and hides: the labels of one tile
+/// on the GPU (`LabelSet`), or any other group of labels a layer draws.
+abstract interface class PlaceableLabels {
+  /// The labels, most important first.
+  List<LabelSprite> get sprites;
+
+  /// Per label: 1 when placement shows it, else 0. Written by the placer.
+  Uint8List get shown;
+
+  /// Moves every label's opacity toward its [shown] state. Returns whether
+  /// any label is still fading.
+  bool advance(double deltaSeconds);
+}
 
 /// The labels of one tile and where that tile is in the scene.
 class PlacedTile {
@@ -12,16 +28,155 @@ class PlacedTile {
   PlacedTile(this.labels, this.originX, this.originZ);
 
   /// The tile's labels.
-  final LabelSet labels;
+  final PlaceableLabels labels;
 
-  /// The scene position of the tile's center.
+  /// The scene position of the tile's center: the label positions are
+  /// relative to it.
   final double originX, originZ;
+}
+
+/// The labels one layer of a map shows in a frame, for the placement that
+/// the map does for all its layers together ([LabelPlacement]).
+///
+/// The map empties it before the layer's frame, the layer [add]s the labels
+/// it draws in that frame, and after the frames of all layers the map
+/// decides which labels show and fades them toward that.
+class LayerLabels {
+  /// Creates the labels of a layer. With [givesWay] they are placed after
+  /// those of every other layer.
+  LayerLabels({this.givesWay = false});
+
+  /// Whether these labels give way to those of every other layer, wherever
+  /// the layer is in the map's list: they take only the room that the others
+  /// leave, and keep none of it from them. The heights of contour lines do,
+  /// as on a printed map; their lines must lie over the map below them.
+  final bool givesWay;
+
+  final _tiles = <PlacedTile>[];
+
+  // The groups of labels and the version of the last placement.
+  List<PlaceableLabels> _placedSets = const [];
+  int _version = 0;
+  int _placedVersion = -1;
+
+  /// The labels handed in for this frame, in the order they were added.
+  List<PlacedTile> get tiles => _tiles;
+
+  /// Forgets the labels of the last frame. The map calls it before the
+  /// layer's frame.
+  void begin() => _tiles.clear();
+
+  /// Hands in [labels] for this frame. Their positions are relative to
+  /// ([originX], [originZ]) in the scene, the center of their tile.
+  void add(PlaceableLabels labels, double originX, double originZ) =>
+      _tiles.add(PlacedTile(labels, originX, originZ));
+
+  /// Tells the placement that labels already handed in have changed in
+  /// place: they stand at other heights, or a group that is updated in place
+  /// holds other labels. Groups that come or go are noticed without it.
+  void changed() => _version++;
+
+  /// Whether the labels differ from those of the last placement.
+  bool get hasChanged {
+    if (_version != _placedVersion || _placedSets.length != _tiles.length) {
+      return true;
+    }
+    for (var i = 0; i < _tiles.length; i++) {
+      if (!identical(_placedSets[i], _tiles[i].labels)) return true;
+    }
+    return false;
+  }
+
+  void _wasPlaced() {
+    _placedVersion = _version;
+    _placedSets = [for (final tile in _tiles) tile.labels];
+  }
+
+  /// Moves the opacity of every label toward what the placement decided.
+  /// Returns whether any label is still fading.
+  bool advance(double deltaSeconds) {
+    if (_tiles.isEmpty) return false;
+    var fading = false;
+    // A group drawn in two copies of the world is faded once.
+    final seen = HashSet<PlaceableLabels>.identity();
+    for (final tile in _tiles) {
+      if (seen.add(tile.labels) && tile.labels.advance(deltaSeconds)) {
+        fading = true;
+      }
+    }
+    return fading;
+  }
+}
+
+/// Places the labels of all layers of a map together, frame after frame:
+/// at once when labels or layers came, went or changed, and when the view
+/// changed, but then not more often than the eye can follow.
+class LabelPlacement {
+  final LabelPlacer _placer = LabelPlacer();
+
+  // Seconds between two placements while only the view changes.
+  static const double _interval = 0.08;
+
+  double _clock = 0;
+  double _lastPlacement = double.negativeInfinity;
+  Object? _lastView;
+  List<LayerLabels> _lastLayers = const [];
+
+  /// How often the labels were placed, for tests.
+  @visibleForTesting
+  int get placements => _placements;
+  int _placements = 0;
+
+  /// Places the labels of [layers] (those of the map's layers, the top one
+  /// first) as seen through [viewport] when something changed, and fades
+  /// every label toward its new state.
+  ///
+  /// Returns whether the labels need another frame: some are still fading,
+  /// or the view changed too recently to place them again.
+  bool frame(
+    List<LayerLabels> layers,
+    MapViewport viewport,
+    double deltaSeconds,
+  ) {
+    _clock += deltaSeconds;
+    var any = false;
+    var changed = layers.length != _lastLayers.length;
+    for (var i = 0; i < layers.length; i++) {
+      final layer = layers[i];
+      if (layer.tiles.isNotEmpty) any = true;
+      if (!changed && (!identical(layer, _lastLayers[i]) || layer.hasChanged)) {
+        changed = true;
+      }
+    }
+    var waiting = false;
+    if (any) {
+      final view = (viewport.camera, viewport.size, viewport.padding);
+      if (changed ||
+          (view != _lastView && _clock - _lastPlacement > _interval)) {
+        _placer.place(layers, viewport);
+        _placements++;
+        _lastPlacement = _clock;
+        _lastView = view;
+        _lastLayers = List.of(layers);
+        for (final layer in layers) {
+          layer._wasPlaced();
+        }
+      } else if (view != _lastView) {
+        waiting = true;
+      }
+    }
+    var fading = false;
+    for (final layer in layers) {
+      if (layer.advance(deltaSeconds)) fading = true;
+    }
+    return waiting || fading;
+  }
 }
 
 class _Item {
   _Item(this.labels, this.index, this.sprite, this.boxes, this.center);
 
-  final LabelSet labels;
+  final PlaceableLabels labels;
   final int index;
   final LabelSprite sprite;
 
@@ -30,34 +185,70 @@ class _Item {
   final Offset center;
 }
 
-/// Chooses which labels to show so that none overlap: the most important
-/// labels claim their space on screen first.
+/// Chooses which labels to show so that none overlap: the labels of the
+/// upper layers claim their space on screen first, and within a layer the
+/// most important labels.
 class LabelPlacer {
   static const double _cell = 40;
 
-  /// Sets [LabelSet.shown] for every label of [tiles] as seen through
-  /// [viewport].
-  void place(List<PlacedTile> tiles, MapViewport viewport) {
+  /// Sets `shown` for every label of [layers] (the top layer first) as seen
+  /// through [viewport].
+  ///
+  /// The layers take turns from the top down, so the labels of an upper
+  /// layer win; layers whose labels give way ([LayerLabels.givesWay]) come
+  /// after all the others. Within a layer labels take turns by rank. A
+  /// label that shows wherever it is (a marker, `SymbolStyle.allowOverlap`)
+  /// still keeps the labels after it away, and a label that ignores
+  /// placement (`SymbolStyle.ignorePlacement`) keeps none away. The same
+  /// name close by is left out only within one layer.
+  void place(List<LayerLabels> layers, MapViewport viewport) {
+    final ordered = [
+      for (final layer in layers)
+        if (!layer.givesWay && layer.tiles.isNotEmpty) layer,
+      for (final layer in layers)
+        if (layer.givesWay && layer.tiles.isNotEmpty) layer,
+    ];
+    if (ordered.isEmpty) return;
     final width = viewport.size.width, height = viewport.size.height;
-    final items = <_Item>[];
-    for (final tile in tiles) {
-      final labels = tile.labels;
-      labels.hideAll();
-      for (var i = 0; i < labels.sprites.length; i++) {
-        final item = _measure(tile, i, viewport, width, height);
-        if (item != null) items.add(item);
+
+    // The labels of each layer that are in view, in the order they take
+    // their turns, and whether any of them has to find room.
+    final turns = <List<_Item>>[];
+    final findsRoom = <bool>[];
+    for (final layer in ordered) {
+      final items = <_Item>[];
+      var any = false;
+      for (final tile in layer.tiles) {
+        final labels = tile.labels;
+        labels.shown.fillRange(0, labels.shown.length, 0);
+        final sprites = labels.sprites;
+        for (var i = 0; i < sprites.length; i++) {
+          final s = sprites[i];
+          final measured = measure(s, tile.originX, tile.originZ, viewport);
+          if (measured == null) continue;
+          if (!s.overlap) any = true;
+          items.add(_Item(labels, i, s, measured.boxes, measured.center));
+        }
       }
+      items.sort((a, b) {
+        final byRank = a.sprite.rank.compareTo(b.sprite.rank);
+        return byRank != 0 ? byRank : a.sprite.text.compareTo(b.sprite.text);
+      });
+      turns.add(items);
+      findsRoom.add(any);
     }
-    items.sort((a, b) {
-      final byRank = a.sprite.rank.compareTo(b.sprite.rank);
-      return byRank != 0 ? byRank : a.sprite.text.compareTo(b.sprite.text);
-    });
+    // Labels that show wherever they are claim their space only when labels
+    // after them have to find room: markers over a map without names cost
+    // nothing more.
+    final roomAfter = List<bool>.filled(turns.length, false);
+    for (var i = turns.length - 2; i >= 0; i--) {
+      roomAfter[i] = roomAfter[i + 1] || findsRoom[i + 1];
+    }
 
     final columns = (width / _cell).ceil() + 1;
     final rows = (height / _cell).ceil() + 1;
     final grid = List<Float64List?>.filled(columns * rows, null);
     final counts = Int32List(columns * rows);
-    final sameName = <String, List<Offset>>{};
 
     bool collides(List<double> boxes) {
       for (var b = 0; b < boxes.length; b += 4) {
@@ -119,39 +310,33 @@ class LabelPlacer {
       }
     }
 
-    for (final item in items) {
-      // A marker shows wherever it is.
-      if (item.sprite.overlap) {
+    for (var layer = 0; layer < turns.length; layer++) {
+      final markersClaim = findsRoom[layer] || roomAfter[layer];
+      // Repeats of a name are looked for within the layer: a street name of
+      // the base map must not hide the same name in data of the app.
+      final sameName = <String, List<Offset>>{};
+      for (final item in turns[layer]) {
+        final sprite = item.sprite;
+        // A marker shows wherever it is.
+        if (sprite.overlap) {
+          item.labels.shown[item.index] = 1;
+          if (markersClaim && !sprite.ignorePlacement) insert(item.boxes);
+          continue;
+        }
+        // The same name again close by (a street crossing a tile edge, or
+        // shown by two tiles) is noise.
+        final text = sprite.text;
+        final others = text.isEmpty ? null : sameName[text];
+        if (others != null) {
+          final reach = sprite.angle == null ? 90.0 : 220.0;
+          if (others.any((o) => (o - item.center).distance < reach)) continue;
+        }
+        if (collides(item.boxes)) continue;
+        if (!sprite.ignorePlacement) insert(item.boxes);
+        if (text.isNotEmpty) (sameName[text] ??= []).add(item.center);
         item.labels.shown[item.index] = 1;
-        continue;
       }
-      // The same name again close by (a street crossing a tile edge, or
-      // shown by two tiles) is noise.
-      final text = item.sprite.text;
-      final others = text.isEmpty ? null : sameName[text];
-      if (others != null) {
-        final reach = item.sprite.angle == null ? 90.0 : 220.0;
-        if (others.any((o) => (o - item.center).distance < reach)) continue;
-      }
-      if (collides(item.boxes)) continue;
-      insert(item.boxes);
-      if (text.isNotEmpty) (sameName[text] ??= []).add(item.center);
-      item.labels.shown[item.index] = 1;
     }
-  }
-
-  _Item? _measure(
-    PlacedTile tile,
-    int index,
-    MapViewport viewport,
-    double width,
-    double height,
-  ) {
-    final s = tile.labels.sprites[index];
-    final measured = measure(s, tile.originX, tile.originZ, viewport);
-    return measured == null
-        ? null
-        : _Item(tile.labels, index, s, measured.boxes, measured.center);
   }
 
   /// Where the label [s] of a tile whose center is at ([originX],

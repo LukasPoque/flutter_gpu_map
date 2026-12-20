@@ -20,6 +20,7 @@ import '../camera/map_viewport.dart';
 import '../camera/scene_camera.dart';
 import '../geo/lat_lng.dart';
 import '../geo/web_mercator.dart';
+import '../labels/label_placer.dart';
 import '../layers/map_event.dart';
 import '../layers/map_hit.dart';
 import '../layers/map_layer.dart';
@@ -579,6 +580,9 @@ class _GpuMapState extends State<GpuMap>
   /// Tells when a view is completely drawn, for [MapRendered].
   final _rendered = RenderTracker();
 
+  /// Finds the places of the labels of all layers together.
+  final _labels = LabelPlacement();
+
   @override
   void report(MapEvent event) {
     if (mounted) _controller.emit(event);
@@ -738,10 +742,23 @@ class _GpuMapState extends State<GpuMap>
       haze: haze,
     );
     for (final renderer in _renderers) {
+      renderer.layerLabels?.begin();
       renderer.frame(frame);
     }
+    // The labels of all layers find their places together, those of the
+    // top layer first, as MapLibre places them.
+    final labelsBusy = _labels.frame(
+      [
+        for (var i = _renderers.length - 1; i >= 0; i--)
+          ?_renderers[i].layerLabels,
+      ],
+      viewport,
+      deltaSeconds,
+    );
+    if (labelsBusy) _frameRequested = true;
     _updateHover(viewport);
     final busy =
+        labelsBusy ||
         _controller.isMoving ||
         // A layer moved the camera (following the user's location): this
         // frame shows a camera that is already gone.

@@ -406,6 +406,7 @@ class SymbolStyle extends StyleLayer {
     this.upright = false,
     this.iconAnchor = SymbolAnchor.center,
     this.allowOverlap = false,
+    this.ignorePlacement = false,
   });
 
   /// The feature properties to read the label text from; the first one a
@@ -465,7 +466,22 @@ class SymbolStyle extends StyleLayer {
   /// Shows every label of the layer, also where labels cover each other:
   /// for markers, which must not go missing. Labels of the layer that look
   /// the same are drawn from one picture, so there can be thousands.
+  ///
+  /// Such labels still keep the labels placed after them away (those of
+  /// the layers under them, and the less important ones of their own
+  /// layer), unless [ignorePlacement] is set.
   final bool allowOverlap;
+
+  /// Leaves the room the labels of this layer take to the labels placed
+  /// after them: those of the map layers under this one, and the less
+  /// important ones of the same layer, which may then cover them.
+  ///
+  /// The map places the labels of all its layers together, from the top
+  /// layer down, so an upper layer's labels and markers keep those of the
+  /// layers under them away. Set this on the upper layer's style layers to
+  /// let the names under them show anyway. Labels with it still give way to
+  /// the labels placed before them, unless [allowOverlap] is set too.
+  final bool ignorePlacement;
 
   /// Whether labels sit on points or follow lines.
   final SymbolPlacement placement;
@@ -541,6 +557,7 @@ class SymbolStyle extends StyleLayer {
     upright,
     iconAnchor,
     allowOverlap,
+    ignorePlacement,
     placement,
     size,
     color,

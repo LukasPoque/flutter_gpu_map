@@ -444,6 +444,11 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   List<MapPin> _markers = const [];
   bool _cluster = true;
 
+  /// Whether the markers and the names of the app's places leave the
+  /// labels of the map under them alone (`&ignore=1`): by default they
+  /// keep those labels away (`ignorePlacement`).
+  bool _ignorePlacement = false;
+
   static const _clustering = MapClustering(
     totals: {
       'seats': ClusterTotal.sum('seats'),
@@ -934,6 +939,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
       draggable: _drag,
     );
     _cluster = query['cluster'] != '0';
+    _ignorePlacement = query['ignore'] == '1';
     if (query['document'] case final document?) _loadDocument(document);
     // &probe=1 asks, once the map has loaded, what lies under the middle of
     // the screen, as a tap there would: for trying picking without a
@@ -1825,6 +1831,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
             color: const ZoomColor(Color(0xFF0D47A1)),
             haloWidth: const ZoomDouble(2),
             fontFamily: _font,
+            ignorePlacement: _ignorePlacement,
           ),
         ],
       ),
@@ -1916,6 +1923,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         markers: _markers,
         cluster: _cluster ? _clustering : null,
         fontFamily: _font,
+        ignorePlacement: _ignorePlacement,
         onMarkerTap: (marker) {
           debugPrint('Marker: ${marker.data}');
           final seats = marker.properties['seats'];

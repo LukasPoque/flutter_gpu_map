@@ -71,7 +71,8 @@ More start parameters:
 | `file=gpx` | A small file read into `MapData` and drawn with a `DataLayer`: `kml`, `kmz`, `gpx`, `topojson`, `fgb` (FlatGeobuf) or `shp` (a shapefile). The files are made up for the example and lie in the Tiergarten in Berlin. The KML file draws its lines and areas in its own colors; for the GPX file the bottom line shows the length, time and climb of the track. |
 | `indoor=1` | The floors of Berlin's main station from indoor= (`IndoorLayer`), with a floor switcher on the right (`MapFloorSwitcher`). Needs a key, see below; without one the app says so. |
 | `image=1` | A floor plan the app paints, laid on four skewed corners around the place the map starts at (`ImageOverlayLayer`). With `terrain=1` it lies on the mountains. |
-| `markers=5000` | That many markers on the GPU over Berlin (`MarkerLayer`), in clusters; `cluster=0` shows every one. Every place has a number of seats; a tap on a cluster shows their sum and the most in one place (`ClusterTotal`). |
+| `markers=5000` | That many markers on the GPU over Berlin (`MarkerLayer`), in clusters; `cluster=0` shows every one. Every place has a number of seats; a tap on a cluster shows their sum and the most in one place (`ClusterTotal`). The markers keep the names of the map under them away. |
+| `ignore=1` | The markers of `markers=` and the names of `shapes=1` leave the names of the map under them alone (`ignorePlacement`): those names show under them again. |
 | `bounds=1` | The whole view stays over Berlin (`cameraBounds`): the map shows nothing outside, and it zooms in where the area is smaller than the window. `bounds=center` keeps only the center of the camera over Berlin (`CameraBoundsMode.center`). |
 | `padding=0,0,0,300` | A panel covers the lower 300 pixels; the camera center is in the middle of the rest (`GpuMap.padding`). Left, top, right, bottom. |
 | `gestures=flat` | No turning and tilting (`MapInteractions`). |

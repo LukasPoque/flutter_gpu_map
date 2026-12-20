@@ -15,6 +15,18 @@
   the zoom and the feature. The way back: `haloColor: ZoomColor(color)`,
   `haloWidth: ZoomDouble(width)`. `SymbolStyle.textProperties` is no
   longer required.
+* **Breaking:** The labels of all layers are placed together, once per
+  frame, as MapLibre places them: from the top layer of `GpuMap.layers`
+  down, so the labels of an upper layer win, and within a layer the most
+  important ones, as before. Before, every layer placed its own labels,
+  and the labels of different layers covered each other. Now the labels
+  of lower layers hide under the labels and markers of upper layers: a
+  name of the base map under a name of the app's data, or under a marker
+  of a `MarkerLayer`. Markers (and the labels of a `SymbolStyle` with
+  `allowOverlap`) still always show. The heights of a `ContourLayer` give
+  way to the labels of every other layer. The way back:
+  `ignorePlacement: true` on the `MarkerLayer`, or on the `SymbolStyle`s
+  of the upper layer, leaves the labels under them alone.
 * Fixed: with `padding`, the camera kept half the height of the map
   around the camera center inside the world, so at a low zoom a map with
   a sheet could show past the north or south edge of the world. It now
@@ -43,6 +55,15 @@
   A text field of several tokens (`{name:latin}\n{name:nonlatin}`) now
   shows all of them, as in MapLibre. `icon-rotate`, `icon-opacity` and
   `text-halo-*` that change with the zoom are read.
+* `SymbolStyle.ignorePlacement` and `MarkerLayer.ignorePlacement`: labels
+  and markers that keep no other label away. Style documents read
+  `text-allow-overlap`, `icon-allow-overlap`, `text-overlap`,
+  `icon-overlap`, `text-ignore-placement` and `icon-ignore-placement`; a
+  label of an icon and a text shows over others when both may, and keeps
+  others away unless both ignore placement.
+* A tile keeps up to 8192 labels with `allowOverlap` (markers) and, beside
+  them, as many other labels as the tiles of any layer. Before, one layer
+  of markers in a style let the names of its tiles grow to 8192 too.
 * Fixed: after a long flight over the globe the map could draw nothing
   or flicker. flutter_scene raised the near plane of the camera to the
   nearest bounds it saw and kept it beyond the far plane; the map now

@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 
 import '../camera/map_controller.dart';
 import '../camera/map_viewport.dart';
+import '../labels/label_placer.dart';
 import '../terrain/map_terrain.dart';
 import '../tiles3d/cutout.dart';
 import 'map_event.dart';
@@ -209,6 +210,15 @@ abstract class MapLayerRenderer<T extends MapLayer> {
   /// `Positioned`), below `GpuMap.children`; it keeps itself up to date.
   /// Null by default.
   Widget? get overlay => null;
+
+  /// The labels this layer shows, which the map places together with those
+  /// of its other layers: the map empties it before every [frame], the
+  /// layer adds the labels it draws during [frame], and once the frames of
+  /// all layers are done the map decides which labels show, from the top
+  /// layer down, and fades them toward that. Null (the default) for a layer
+  /// without labels, which then costs the placement nothing.
+  @internal
+  LayerLabels? get layerLabels => null;
 
   /// What this layer draws in [area] of the screen: everything a tap could
   /// hit there, each feature once. For `MapController.renderedFeatures`.

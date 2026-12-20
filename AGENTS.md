@@ -77,7 +77,7 @@ State: version 0.1.1.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 987 tests, no GPU and no network needed |
+| Tests | `test/`, 1008 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -190,6 +190,7 @@ Where things are, by task:
 | MapLibre style JSON | `lib/src/style/style_json.dart` |
 | Values from feature properties: expressions | `lib/src/style/expression.dart` (the class, reading, JSON), `expression_eval.dart` (the one evaluator, `FeatureNumber`, `FeatureColor`), their use in `tile_builder.dart`, `feature_query.dart`, `label_atlas.dart` |
 | Labels | `lib/src/labels/` |
+| Labels of all layers placed together, markers keeping names away | `lib/src/labels/label_placer.dart` (`LabelPlacement`, `LayerLabels`), `_onTick` in `gpu_map.dart` |
 | Terrain | `lib/src/terrain/terrain_provider.dart`, `geometry/terrain_drape.dart` |
 | Contour lines and their labels | `lib/src/terrain/contours.dart`, `render/contour_renderer.dart` |
 | 3D Tiles tree and placement | `lib/src/tiles3d/tileset.dart` |
@@ -608,7 +609,14 @@ GpuMap(layers: [VectorTileLayer(style: style)])
 * `line-offset` and `line-pattern`; `line-gradient` (an `interpolate` or
   `step` over `line-progress`) and `line-trim-offset` only for layers of a
   GeoJSON source with `lineMetrics` (4.15), and reported to `onWarning`
-  elsewhere.
+  elsewhere;
+* `text-allow-overlap`, `icon-allow-overlap`, `text-ignore-placement`,
+  `icon-ignore-placement`, and the newer `text-overlap` and `icon-overlap`
+  (which come first; `cooperative` is read as `never`). A label here is
+  its icon and its text in one: it gets `allowOverlap` when each part the
+  layer has may overlap, and `ignorePlacement` when each part ignores
+  placement. So the place names of OpenFreeMap's styles (dots that may
+  overlap, names that may not) show only where there is room.
 
 `MapStyleJson.load` gives the `MapStyle` of one vector source, with its
 `fill`, `line`, `circle`, `fill-extrusion` and `symbol` layers.
@@ -821,7 +829,9 @@ other. `labels: false` turns them off; `labelSize` (11), `labelColor` and
 major lines (`majorEvery: 0`) every line is labeled. From zoom 16 on
 (`labelAllFromZoom`) every line is labeled anyway, because a close view
 shows few major lines or none; the major ones keep the first claim on the
-room.
+room. The heights give way to the labels of every other layer, wherever
+the contour layer is in the list (5.5): its lines lie over the map below,
+but on a printed map the names win over the heights.
 
 The lines are those of the layer's own elevation data, traced at the zoom
 of the view. They do not lie exactly where the lines printed in an image
@@ -1524,13 +1534,19 @@ each other are shown as one bubble with their count, up to `maxZoom`; a
 tap on a bubble zooms in to where it falls apart, unless `onClusterTap`
 takes it.
 
+Markers and bubbles keep the labels of the layers under them away, as
+MapLibre's symbols with `icon-allow-overlap` do: a street name of the base
+map does not show under a pin (5.5). `MarkerLayer(ignorePlacement: true)`
+leaves those labels alone; they then show under the markers.
+
 Clusters are a feature of `MapData` (`MapData(features, cluster: ...)`),
 so a `DataLayer` can have them with a style of its own: a cluster is a
 point with the properties `cluster` (true), `point_count`,
 `point_count_abbreviated` and `cluster_id`. `data.clusterExpansionZoom(id)`
 and `data.clusterFeaturesOf(id)` tell more about one. A `SymbolStyle`
-shows all its labels with `allowOverlap`, and stands an icon on its lower
-edge with `iconAnchor: SymbolAnchor.bottom`.
+shows all its labels with `allowOverlap`, keeps no other label away with
+`ignorePlacement`, and stands an icon on its lower edge with
+`iconAnchor: SymbolAnchor.bottom`.
 
 **Dragging.** `MapMarker(draggable: true)` follows the finger (its whole
 box takes the drag) and reports `onDragStart`, `onDrag` and `onDragEnd`;
@@ -2212,10 +2228,16 @@ labels), and the engine kept a near plane fitted while flying over the
 globe even when it ended up beyond the far plane. A debug build of the
 engine says once that the near plane could be fitted; that is expected.
 
-After the renderers it asks whether anything still loads: each renderer's
+After the renderers come the labels of all layers together (5.5): the map
+empties each renderer's `layerLabels` before its `frame`, the renderer adds
+the labels it draws, and `LabelPlacement.frame` then decides which of them
+show and fades them.
+
+Then it asks whether anything still loads: each renderer's
 `isLoading` (tiles of the view not there yet, a source or sprite sheet on
 its way, content fading in; failed downloads do not count), the terrain's
-`isLoading`, `controller.isMoving`, and whether a layer moved the camera
+`isLoading`, labels that fade or wait to be placed again,
+`controller.isMoving`, and whether a layer moved the camera
 during the frame (following the location of the user). `RenderTracker`
 (`layers/map_event.dart`) turns that into one `MapRendered` per change of
 the view, sent after the frame that shows it. A change is a camera move,
@@ -2331,6 +2353,51 @@ a line) and each label's fade state; `LabelPlacer` chooses which labels show
 so that none overlap, the most important first. `label.fmat` draws them as
 screen-aligned or line-aligned quads. Contour labels reuse the same three
 classes.
+
+**One placement for all layers.** The map places the labels of all its
+layers together, once per frame, as MapLibre does
+(`labels/label_placer.dart`):
+
+* A renderer with labels returns a `LayerLabels` from
+  `MapLayerRenderer.layerLabels` (`@internal`; null by default, so layers
+  without labels cost nothing). The map empties it before the renderer's
+  `frame`; the renderer `add`s each group of labels it draws (a
+  `PlaceableLabels`: a `LabelSet`, with the scene position of its tile)
+  and calls `changed()` when labels it handed in moved in place (heights
+  on a 3D model). A frame that updates nothing (a vector layer waiting for
+  its new source or sprite sheet) still hands in the labels it leaves on
+  screen. A renderer that keeps one group of labels and updates it
+  in place (markers drawn without tiles) hands it in the same way, every
+  frame, and calls `changed()` after each update.
+* After the frames of all layers, `LabelPlacement.frame` in `_onTick`
+  places again when a group came or went (it compares the groups by
+  identity with those of the last placement), a layer called `changed()`,
+  the layers came, went or changed places, or the view changed, then at
+  most every 0.08 s. It returns whether labels still fade or wait for that,
+  which keeps the map drawing and holds `MapRendered` back.
+* `LabelPlacer.place` takes the layers from the top of the list down, so
+  the labels of an upper layer claim their room first, on one grid of
+  40-pixel cells for the whole screen. Layers whose labels give way
+  (`LayerLabels.givesWay`, the heights of a `ContourLayer`) come after all
+  others: their lines must lie over the map under them, but on a printed
+  map its names win over the heights. Within a layer the order is the one
+  of before: rank (later style layers first, then `sortProperty` or
+  `sortKey`), then text.
+* A label with `allowOverlap` (a marker) shows wherever it is, and still
+  puts its rectangles into the grid, so that the labels after it (of its
+  own layer and of the layers under it) keep away. It does so only when
+  labels after it have to find room at all: markers over an image map cost
+  nothing more than before. A label with `ignorePlacement` puts nothing
+  into the grid; one without `allowOverlap` still has to find room.
+* The same name close by (a street crossing a tile edge) is left out
+  within one layer only: a street name of the base map does not hide the
+  same name in the app's data.
+* `LabelPlacer.measure` is unchanged and shared with hit testing and
+  `renderedFeatures`, which read the `shown` flags the placement set.
+  Labels of a tile that stands in for others, labels hidden by terrain or
+  by a 3D model, and fading work as before; the fade (`advance`) runs
+  after the placement, once per group, also for a group drawn in two
+  copies of the world.
 
 ### 5.6 Image tiles, hillshade, contours
 
@@ -2700,9 +2767,12 @@ synchronously) and makes symbol layers with `allowOverlap`. The label
 pipeline (5.5) does the rest, with three changes that markers needed:
 labels of one tile that look the same share one cell of the atlas (a tile
 may hold thousands of pins and one picture of a pin); a layer with
-`allowOverlap` is shown without asking the placer, and its tiles may have
-up to 8192 labels; `iconAnchor` puts the anchor on the lower edge of the
-icon.
+`allowOverlap` is shown without asking whether there is room, and a tile
+may have up to 8192 such labels (`buildLabelAtlas(maxOverlapping:)`),
+beside the usual limit for the labels that must find room; `iconAnchor`
+puts the anchor on the lower edge of the icon. Markers keep the labels of
+the layers under them away through the shared placement (5.5), unless
+`MarkerLayer.ignorePlacement` puts `ignorePlacement` on its symbol layers.
 
 ### 5.16 What a tap hits on a vector layer
 
@@ -2998,12 +3068,15 @@ picture lies on, its precision in 32-bit floats), the readers of files
 FlatGeobuf files and shapefiles are written by small writers in the tests,
 the DEFLATE data by `dart:io`) and indoor maps (levels, the level filter,
 the floor controller and switcher, the indoor style, with tiles built in
-the test) and expressions (every operator with its conversions, missing
+the test), expressions (every operator with its conversions, missing
 values and errors, `fromJson` and the constructors equal, `toJson` read
 back; `expression_test.dart`; and what tiles, the label atlas, taps and
 feature states make of them, with tiles built in the test;
-`expression_tiles_test.dart`). `tooling_test.dart` tests the scripts in
-`tool/`.
+`expression_tiles_test.dart`), and the placement of the labels of all
+layers together (`label_placement_test.dart`: upper layers first, markers
+and `ignorePlacement`, contour heights giving way, when it places again,
+with groups of labels that need no GPU). `tooling_test.dart` tests the
+scripts in `tool/`.
 
 The readers of files, the DEFLATE decoder and the PMTiles reader are also
 fed bytes changed at random (seeded `Random`), and may throw only their
@@ -3049,7 +3122,8 @@ command line at every `&`.
 | `lines` | `1`: lines of every kind over Berlin: a gradient, colors per point, two routes side by side (offsets), arrows (a pattern), a trim that moves, and flights along great circles (zoom out) |
 | `file` | `kml`, `kmz`, `gpx`, `topojson`, `fgb`, `shp`: a small file of that format, made up for the example, read into `MapData` (places, paths and areas in the Tiergarten in Berlin); the camera fits it unless `lat` and `lng` are given |
 | `image` | `1`: a plan painted by the app, on four skewed corners around the place the map starts at |
-| `markers` | A number: that many markers on the GPU over Berlin; `cluster=0` shows them all. Every place has seats; a tap on a cluster shows their sum and the most in one place (`ClusterTotal`), then zooms in |
+| `markers` | A number: that many markers on the GPU over Berlin; `cluster=0` shows them all. Every place has seats; a tap on a cluster shows their sum and the most in one place (`ClusterTotal`), then zooms in. The markers keep the names of the base map away (5.5) |
+| `ignore` | `1`: the markers of `markers` and the names of `shapes` leave the names of the base map under them alone (`ignorePlacement`) |
 | `indoor` | `1`: the floors of Berlin's main station from indoor=, with a floor switcher; needs `INDOOREQUAL_API_KEY` |
 | `bounds` | `1`: keeps the whole view over Berlin; `center`: only the center of the camera (`CameraBoundsMode.center`) |
 | `padding` | `left,top,right,bottom` in pixels, e.g. `0,0,0,300`: a panel covers that part, the camera center moves to the middle of the rest |
@@ -3313,13 +3387,25 @@ shortest complete example, and the store tests in
   a bright band under the limb of the half-formed globe.
 * **Labels:** laid out by Flutter's text engine with fonts of the app or
   the platform; a style's glyph files are not used. Labels along streets
-  lie level rather than on the slope of terrain.
+  lie level rather than on the slope of terrain. The labels of all layers
+  are placed together, but by layer first: every label of an upper map
+  layer comes before every label of a lower one, whatever their ranks,
+  and the same name close by is left out within one layer only. An icon
+  and its text are one label with one rectangle: MapLibre tests the two
+  apart and can show the icon without its text (`text-optional`), which
+  is not read. A label that ignores placement keeps none of its room,
+  icon and text alike. The heights of contour lines always give way, even
+  where the contour layer is the upper one. Custom layers cannot take part
+  (`MapLayerRenderer.layerLabels` is internal): what they draw as labels
+  is neither kept away nor keeps others away.
 * **Style JSON:** a value that cannot differ within one layer here
   (caps, joins, dashes, patterns, fonts, placement, alignments, anchors)
   and depends on the feature is drawn as one layer per case, up to 48
   cases; beyond them some of its values take their default. A source whose
-  layers a style draws in several goes becomes several map layers, whose
-  labels do not make room for each other.
+  layers a style draws in several goes becomes several map layers; their
+  labels make room for each other by the order of the map layers, which
+  is the order of the style. `text-overlap: cooperative` is read as
+  `never`.
 * **Expressions:** `collator`, `within`, `distance`, `accumulated`,
   `heatmap-density`, `line-progress` (outside `line-gradient`),
   `resolved-locale`, `is-supported-script`, `global-state` and `config`
@@ -3432,11 +3518,13 @@ shortest complete example, and the store tests in
   read; code pages other than UTF-8, ISO-8859-1 and Windows-1252 are
   refused, and the code page mark inside the `.dbf` is not used. Feature
   ids come only from KML and TopoJSON.
-* **Markers:** upright pictures without rotation; they do not make room
-  for the labels of other layers (each layer places its own labels). The
-  clusters of a `MapData` are computed when its first tile is asked for.
-  Totals of clusters are sums, minimums, maximums, counts and means of
-  one property; MapLibre's `clusterProperties` can compute with
+* **Markers:** upright pictures without rotation. They always show and
+  keep the labels of the layers under them away, but do not give way to
+  the labels of the layers over them: those are drawn over the markers.
+  `MapMarker` widgets take no part in the placement: labels show under
+  them. The clusters of a `MapData` are computed when its first tile is
+  asked for. Totals of clusters are sums, minimums, maximums, counts and
+  means of one property; MapLibre's `clusterProperties` can compute with
   expressions. A label shows a total as it is, a mean with all its digits.
   `MapStyleJson` reads GeoJSON sources without their `cluster` and
   `clusterProperties`.

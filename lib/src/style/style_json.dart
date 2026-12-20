@@ -1512,6 +1512,18 @@ class _StyleReader {
           ZoomColor(fallback);
     }
 
+    // A label here is the icon and the text together: it shows over others
+    // only when each part it has may, and keeps others away unless each
+    // part ignores placement. "*-overlap" replaces "*-allow-overlap";
+    // "cooperative" is read as "never".
+    final hasIcon = icon != null || iconExpression != null;
+    bool overlaps(String part) => switch (_choice(layout['$part-overlap'])) {
+      'always' => true,
+      'never' || 'cooperative' => false,
+      _ => _choice(layout['$part-allow-overlap']) == true,
+    };
+    bool ignores(String part) =>
+        _choice(layout['$part-ignore-placement']) == true;
     return SymbolStyle(
       id: id,
       sourceLayer: sourceLayer,
@@ -1551,6 +1563,10 @@ class _StyleReader {
         _ => false,
       },
       upright: alongLine && facesScreen,
+      allowOverlap:
+          (!hasText || overlaps('text')) && (!hasIcon || overlaps('icon')),
+      ignorePlacement:
+          (!hasText || ignores('text')) && (!hasIcon || ignores('icon')),
     );
   }
 

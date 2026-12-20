@@ -205,7 +205,8 @@ class MapPin {
 /// )
 /// ```
 ///
-/// Every marker shows, also where markers cover each other. For a few
+/// Every marker shows, also where markers cover each other, and keeps the
+/// labels of the layers under it away (see [ignorePlacement]). For a few
 /// markers that are widgets of their own (with animations, with gestures)
 /// use `MapMarker` in `GpuMap.children` instead.
 class MarkerLayer extends VectorTileLayer {
@@ -219,6 +220,7 @@ class MarkerLayer extends VectorTileLayer {
     this.labelHaloColor = const ui.Color(0xFFFFFFFF),
     this.labelSize = 12,
     this.fontFamily,
+    this.ignorePlacement = false,
     this.onMarkerTap,
     this.onClusterTap,
     this.onMarkerDragStart,
@@ -254,6 +256,12 @@ class MarkerLayer extends VectorTileLayer {
 
   /// The font family of the texts; null uses the font of the platform.
   final String? fontFamily;
+
+  /// Lets the labels of the layers under this one show where the markers
+  /// and clusters are, under them. By default a marker keeps those labels
+  /// away, as markers do in MapLibre: the map places the labels of all its
+  /// layers together, from the top layer down.
+  final bool ignorePlacement;
 
   /// Called when the user taps a marker.
   final void Function(MapPin marker)? onMarkerTap;
@@ -378,6 +386,7 @@ class _MarkerCache {
       layer.labelHaloColor,
       layer.labelSize,
       layer.fontFamily,
+      layer.ignorePlacement,
     ];
     for (var i = _known.length - 1; i >= 0; i--) {
       final (markers, itsLook, data, style) = _known[i];
@@ -452,6 +461,7 @@ class _MarkerCache {
       iconImage: id,
       textOverIcon: true,
       allowOverlap: true,
+      ignorePlacement: layer.ignorePlacement,
       size: const ZoomDouble(13),
       fontWeight: 700,
       color: ZoomColor(layer.clusterTextColor),
@@ -465,6 +475,7 @@ class _MarkerCache {
       iconImage: '{icon}',
       iconAnchor: anchor,
       allowOverlap: true,
+      ignorePlacement: layer.ignorePlacement,
       sortProperty: 'sort',
       size: ZoomDouble(layer.labelSize),
       fontWeight: 600,
