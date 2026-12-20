@@ -67,7 +67,7 @@ What it draws:
 | Cache, offline | A cache for everything the map downloads, and region downloads for offline use |
 | Custom layers | Your own flutter_scene nodes on the map |
 
-State: version 0.1.1.
+State: version 0.2.0.
 
 ## 2. Quick reference
 
