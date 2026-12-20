@@ -54,6 +54,7 @@ What it draws:
 | Own data | GeoJSON, lines and areas of the app, drawn like a vector map; lines with gradients, colors per point, offsets, patterns, trims and great circles; KML, KMZ, GPX, TopoJSON, FlatGeobuf and shapefiles read in Dart |
 | Markers | Widgets on the map, or markers on the GPU with clusters and totals, turned to their heading, lying on the ground, gliding to new places, with widgets as their icons; both can be dragged; popups |
 | Image overlays | One picture on four corners of the map: a scanned map, a floor plan, a drone photo, turned and skewed in perspective |
+| 3D models | glTF models (vehicles, drones, statues) at their real size, turned and lifted, on the ground or above the sea; many copies of a file drawn together; taps, hover and dragging |
 | Indoor maps | The floors of buildings from indoor=, one level at a time, with the logic of a floor switcher; levels as a filter for own data too |
 | Taps, hover | What a tap or the mouse hits on a vector map, on own data, on markers and on 3D models, with the feature's properties; everything drawn in an area |
 | Feature state | Values the app sets per feature (`hover`, `selected`) that the style draws differently, without downloading again |
@@ -77,7 +78,7 @@ State: version 0.1.1.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 1040 tests, no GPU and no network needed |
+| Tests | `test/`, 1073 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -121,8 +122,8 @@ lib/src/
   layers/                     the layer descriptions (MapLayer subclasses) and
                               the base classes MapLayerRenderer, MapLayerHost
   render/                     renderers of vector, raster, contour and marker
-                              layers, material loading, isolate worker, globe
-                              parameters
+                              layers and of 3D models, material loading,
+                              isolate worker, globe parameters
   tiles/                      tile sources, fetcher, gunzip, ready-made raster sources,
                               PMTiles reader
   mvt/                        protobuf reader and Mapbox Vector Tile decoder
@@ -130,7 +131,8 @@ lib/src/
                               expressions and their evaluator, themes,
                               ready-made styles, MapLibre style JSON, sprites
   geometry/                   tile mesh builder, line mesher, earcut, terrain draping,
-                              the perspective map of image overlays
+                              the perspective map of image overlays, placement
+                              and ray tests of 3D models
   labels/                     label atlas, placement, GPU label sets,
                               the markers drawn without tiles and their atlas
   terrain/                    elevation tiles, terrain provider and mesh,
@@ -182,6 +184,8 @@ Where things are, by task:
 | Events: ready, rendered, load errors | `lib/src/layers/map_event.dart`, `isLoading` of the renderers |
 | Location of the user | `lib/src/layers/user_location_layer.dart`, `render/user_location_renderer.dart`, `geometry/puck_mesh.dart` |
 | Dragging markers, popups | `MapLayerDrag` in `map_layer.dart`, `marker_layer.dart`, `widgets/map_marker.dart` |
+| 3D models: loading, instancing, hits, dragging | `lib/src/layers/model_layer.dart`, `render/model_renderer.dart` |
+| 3D models: placement, globe, size on screen, ray tests | `lib/src/geometry/model_placement.dart`, `geometry/model_shape.dart` |
 | Keyboard, semantics, snapshots | `map_gestures.dart`, `gpu_map.dart` |
 | Gesture switches, camera bounds, idle event | `map_gestures.dart`, `map_controller.dart` (`_clamp`), `camera/camera_bounds.dart`, `_checkIdle` in `gpu_map.dart` |
 | Vector tile → triangles | `lib/src/geometry/tile_builder.dart`, `line_mesher.dart` |
@@ -1015,7 +1019,9 @@ Tiles are counted in the zoom levels of the camera and fetched in the levels
 each source has. For vector layers the sprites come along; `sources` and
 `urls` add tile sets and single files. A download stops adding requests at
 `limit` (100 000 by default). The picture of an `ImageOverlayLayer.url`
-that lies on the region comes along too. An area across the antimeridian
+that lies on the region comes along too, and the files of a `ModelLayer`
+that come from an address (wherever its models stand, since they can
+move; a `.gltf` file with the files it names). An area across the antimeridian
 has its west edge east of its east edge (170 to -170) or an east edge past
 180 (170 to 190); -180 to 180 is all around the world.
 
@@ -1056,24 +1062,27 @@ const GpuMap(
 )
 ```
 
+glTF models have a layer of their own, `ModelLayer` (4.25). For anything
+else there are custom layers.
+
 A custom layer is a `MapLayer` that creates a `MapLayerRenderer`. The
 renderer owns a flutter_scene `Node` and gets a callback before every frame.
-This one puts a glTF model on the map (the app adds `flutter_scene` to its
-own dependencies for `Node`):
+This one puts a node of the app's own on the map (the app adds
+`flutter_scene` to its own dependencies for `Node`):
 
 ```dart
-class ModelLayer extends MapLayer {
-  const ModelLayer(this.position, this.model);
+class NodeLayer extends MapLayer {
+  const NodeLayer(this.position, this.model);
 
   final LatLng position;
-  final Node model; // for example from Node.fromGlbBytes
+  final Node model; // for example a mesh built with flutter_scene
 
   @override
-  MapLayerRenderer createRenderer() => _ModelRenderer(this);
+  MapLayerRenderer createRenderer() => _NodeRenderer(this);
 }
 
-class _ModelRenderer extends MapLayerRenderer<ModelLayer> {
-  _ModelRenderer(super.layer) {
+class _NodeRenderer extends MapLayerRenderer<NodeLayer> {
+  _NodeRenderer(super.layer) {
     node.add(layer.model);
   }
 
@@ -2295,6 +2304,98 @@ share one picture. Icons along lines follow their line and keep their
 turn and opacity in the picture; so does an icon stretched around its
 text (`iconTextFit`).
 
+### 4.25 3D models
+
+`ModelLayer` puts glTF models on the map: vehicles, drones, statues,
+furniture, anything made in meters. A model is a `MapModel`: one copy of
+the model of a `ModelSource`, at a place.
+
+```dart
+const truck = ModelSource.url('https://example.com/truck.glb');
+const drone = ModelSource.asset('assets/drone.glb');
+
+ModelLayer(
+  models: [
+    for (final car in fleet)
+      MapModel(
+        source: truck,
+        position: car.position,
+        heading: car.heading,       // degrees clockwise from north
+        minPixelSize: 24,           // never smaller on the screen
+        data: car,
+      ),
+    MapModel(
+      source: drone,
+      position: const LatLng(52.517, 13.38),
+      altitude: 120,
+      altitudeMode: AltitudeMode.sea,
+      pitch: -5,                    // nose down
+      roll: 15,                     // leaning into a right turn
+    ),
+  ],
+  onModelTap: (model) => print(model.data),
+  attribution: 'Truck: © Someone, CC BY 4.0',
+)
+```
+
+| `MapModel` | Default | |
+| --- | --- | --- |
+| `source` | | The file: `ModelSource.url(url, headers:)`, `.asset(name, bundle:)` or `.bytes(bytes)` (compared by identity). A `.glb` file, or a `.gltf` file and the files it names (next to it: on the server, among the assets). |
+| `position` | | Where the origin of the model stands. |
+| `altitude`, `altitudeMode` | 0, `ground` | Meters above the ground (terrain, a 3D Tiles ground such as Google's, or the flat map), or with `AltitudeMode.sea` above sea level (on a 3D Tiles ground: above the ellipsoid, which its heights are). Exaggerated with `MapTerrain.exaggeration`, as the terrain is. |
+| `heading` | 0 | The direction its front faces, degrees clockwise from north. The front is glTF's `+z`; a model made facing another way needs that turn added. |
+| `pitch`, `roll` | 0 | Degrees its front is raised; degrees it leans to its right. Turned in the model's own axes: roll, then pitch, then heading. |
+| `scale` | 1 | Times its real size: a glTF unit is a meter. |
+| `minPixelSize` | null | The longest side of its box is at least this many logical pixels on the screen: zoomed out it is drawn larger, as maps show vehicles. |
+| `draggable` | false | The user can drag it (see below). |
+| `data` | null | Anything of the app's; a tap gives the model back. |
+
+`MapModel` compares by value and has `copyWith`; equal lists of models
+are nothing new to the layer.
+
+| `ModelLayer` | |
+| --- | --- |
+| `onModelTap`, `onTap` | A tap on a model: the model, or the `ModelHit` (the model, its `index` in `models`, the `position` and `altitude` of the point hit, its `distance` from the camera). The nearest thing under the finger gets the tap, whichever layer it is in. |
+| `onHover`, `cursor` | The mouse over a model, and null when it leaves; the cursor (a hand for a layer with taps). |
+| `onModelDragStart`, `onModelDrag`, `onModelDragEnd` | Dragging a `draggable` model. |
+| `attribution` | The credit line; left out, the `asset.copyright` of the files. |
+| `httpClient` | A client for the files; left out, the map's cache. |
+
+**Loading.** Each source is loaded once, however many models show it, and
+all its copies are drawn with one instanced draw per mesh. Files come
+through the map's cache (`GpuMap.cache`), so they are there offline, and
+region downloads take them along (4.9). While a file loads the layer is
+loading (the map's `MapRendered` waits); `MapLayerReady` comes when every
+file in use is there, again after the sources changed; a file that fails
+is a `MapLoadError` once, and a download that failed is tried again with a
+growing delay. A file no model uses any more is kept for a while, four of
+them, for models that come back.
+
+**Where they show.** Models stand on the terrain and on a 3D Tiles layer
+that is the ground of the map. They are lit by the map's light (an even
+light and a sun), are hidden behind buildings, hills and 3D models by
+depth, and are drawn on the globe too: moved to where their place is
+drawn and turned to its up. Models on the far side of the globe, and
+further away than the map is drawn (toward the horizon), are left out.
+
+**Hits.** A tap, `MapController.hitTest` and hover cast the line of sight
+through the triangles of the models as they are drawn (also on the globe).
+`renderedFeatures` lists the models whose origin is in the area, with the
+place and height of the origin.
+
+**Dragging.** Like a draggable `MapPin`: a drag that starts on a
+`draggable` model of a layer with drag callbacks moves the model, not the
+map. The finger holds the model where it took it, and the model itself
+follows: over the ground, or at its height when it is above the ground.
+`onModelDragEnd` gives the new place; the app gives the layer the model
+there, or the model goes back.
+
+```dart
+onModelDragEnd: (model, position) => setState(() {
+  models[models.indexOf(model)] = model.copyWith(position: position);
+}),
+```
+
 ## 5. How it works
 
 ### 5.1 Coordinates
@@ -3226,6 +3327,61 @@ read into the filters of the package where it can be, and as a
 `Filter.expression` when it is written as an expression (MapLibre's
 `isExpressionFilter`) and they cannot say it.
 
+### 5.22 3D models
+
+`ModelRenderer` (`render/model_renderer.dart`) keeps one entry per
+`ModelSource` in use: the file is read (`readModelFile`: the asset, the
+bytes, or a download with the layer's client, else the map's), a `.glb`
+goes through `prepareGlb` of the 3D Tiles code (old materials, the
+copyright) and `Node.fromGlbBytes`, a `.gltf` through `Node.fromGltfBytes`
+with its files resolved next to it (`readModelResource`).
+`LoadedModel.of` walks the node tree the importer made, from its root
+(which mirrors `z` into the engine's left-handed space), and takes for
+every mesh primitive its geometry, its material and its transform in the
+model, and the corners and triangles of its geometry for hits
+(`ModelShape`, `geometry/model_shape.dart`). A metal material (a
+`metallicFactor` above 0, as glTF has by default) gets flutter_scene's
+studio environment to reflect, because the map's even light has nothing
+to mirror and would leave metal black.
+
+All copies of a file are one `_Group`: an `InstancedMesh` per primitive
+under a node with an `InstancedMeshComponent`, each with one instance per
+copy. A model with a skinned or morphing mesh cannot be drawn instanced;
+its group holds a clone of the imported node per copy. Every frame (the
+scene's origin follows the camera) each copy is placed again and its
+instance transforms are written in place
+(`updateInstanceTransforms`): the placement times the primitive's
+transform, multiplied in 64 bits and stored in 32. A copy that is not
+drawn gets a matrix of zeros. Model nodes have the default render order
+(0), like buildings and 3D Tiles: ordinary opaque geometry sorted by
+depth, under the labels.
+
+`placeModel` (`geometry/model_placement.dart`, pure and tested without a
+GPU) does the placing: the place in the scene (`latLngToScene`), the
+height of the ground there (`sceneHeightAt`, terrain or a 3D Tiles
+ground; 0 for `AltitudeMode.sea`) plus the altitude times the
+exaggeration, in scene units (`1 / metersPerUnit`), and the turn
+(`modelOrientation`): half a turn about `y` first, which puts the
+importer's front (`-z`) to the north, then roll about the front, pitch
+about the right side and heading about the vertical. The scale is the
+Mercator stretch times `scale`; with `minPixelSize` it grows until the
+model's longest side covers that many pixels at the depth of its origin
+(units per pixel grow with depth: `depth × unitsPerPixel / distance`). On
+the globe the origin is bent with `MapGlobe.bend`, and the derivative of
+the bend there (central differences) turns and sizes the model with the
+ground around it, so it stands on the sphere at its true size.
+`ModelPlacement.flatOf` takes a point of the drawn model back to the flat
+map, for the place and height of a hit.
+
+`hitTest` places every copy for the viewport it is given, casts the ray
+of `rayThrough` into each copy's own coordinates (the inverse of its
+placement), tests the box of the model, then the box and the triangles of
+each part (Möller-Trumbore, both faces), and keeps the nearest. The
+renderer that made a hit is kept in an `Expando`, so that
+`ModelLayer.dragFor` reaches it: the drag holds the dragged copy at the
+finger's place (`_Held`) until the app gives the layer new models after
+the finger lifted, or for a few frames.
+
 ## 6. Developing
 
 ### 6.1 Setup
@@ -3305,7 +3461,7 @@ the test), expressions (every operator with its conversions, missing
 values and errors, `fromJson` and the constructors equal, `toJson` read
 back; `expression_test.dart`; and what tiles, the label atlas, taps and
 feature states make of them, with tiles built in the test;
-`expression_tiles_test.dart`), and the placement of the labels of all
+`expression_tiles_test.dart`), the placement of the labels of all
 layers together (`label_placement_test.dart`: upper layers first, markers
 and `ignorePlacement`, contour heights giving way, when it places again,
 with groups of labels that need no GPU), the markers that are updated in
@@ -3317,12 +3473,14 @@ pixel ratio, and texts that do not fit) and moving markers on the map
 (`moving_markers_test.dart`: `MapPin` by value, which renderer a layer
 gets, a layer with clusters that turns, lays down and orders its markers
 in tiles, taps, areas, gliding, a new picture and less motion through a
-`MarkerRenderer` with a map of its own that needs no GPU, dropped pins)
-and widgets as icons (`widget_icon_test.dart`: the size and the pixel
+`MarkerRenderer` with a map of its own that needs no GPU, dropped pins),
+widgets as icons (`widget_icon_test.dart`: the size and the pixel
 ratio of the picture, the theme, text direction and localizations of the
 context, waiting for an asset image and giving up on one that never
 comes, errors, the widget unmounted, the picture sharp in the pictures of
-markers).
+markers), and 3D models (placement, the turn, sizes on the screen, the
+globe, ray tests on shapes built in the test, loading once with a fake
+loader, events, dragging, region downloads; `model_layer_test.dart`).
 `tooling_test.dart` tests the scripts in `tool/`.
 
 The readers of files, the DEFLATE decoder and the PMTiles reader are also
@@ -3383,6 +3541,7 @@ command line at every `&`.
 | `state` | `1`: the named places of `shapes` light up under the mouse and stay marked once tapped (feature state) |
 | `drag` | `1`: the red widget marker and, with `markers`, the violet GPU marker on the Brandenburg Gate can be dragged |
 | `popup` | `1`: a tap on the vector map opens a popup with what was tapped (`MapPopup`) |
+| `models` | `1`: the Cesium Milk Truck (glTF sample model, © Cesium, CC BY 4.0) six times on Pariser Platz: facing different ways, one 25 m up leaning into a turn, one twice as large 60 m above sea level; the one in front of the Brandenburg Gate can be dragged; a tap prints the hit. The camera goes there without `lat` and `lng` |
 | `location` | `1`: a made-up walk around the Tiergarten as the location of the user, with a locate button |
 | `snapshot` | `1`: prints the size of a picture of the first view that is completely drawn |
 | `features` | `1`: prints how many features of each style layer are drawn, whenever a view is drawn (`renderedFeatures`) |
@@ -3803,6 +3962,20 @@ shortest complete example, and the store tests in
   terrain with steep slopes a tap near a building's foot can miss it. No
   buildings are hit while the map is a globe. Circles are tested where
   they lie on the ground.
+* **3D models:** no animations: a model is drawn at rest, skinned meshes
+  in their bind pose. A model with a skinned or morphing mesh is drawn as
+  a copy of its nodes per model instead of instanced. Every copy is placed
+  again in every frame the map draws, on the UI thread: fine for some
+  thousands of copies. A model stands on the ground at its origin only;
+  it does not tilt with a slope. Models do not fade into the haze toward
+  the horizon; they end where the map ends. Lights, cameras and the
+  image-based light of a glTF file are left out; of
+  `KHR_materials_variants` the default materials are shown. Metal reflects
+  flutter_scene's studio environment, not the sky of the map. A tap tests
+  the triangles at rest, also of a skinned mesh. Sea level on terrain is
+  the zero of the elevation data; on a 3D Tiles ground it is the
+  ellipsoid. A region download takes every file of a layer that comes
+  from an address, whether or not a model stands in the region.
 * **Image overlays:** one picture per layer, held whole in GPU memory up
   to `maxSize`, not cut into a pyramid of tiles: a scan larger than that is
   scaled down. Its edges are not smoothed. The corners must make a convex

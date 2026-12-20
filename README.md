@@ -122,6 +122,9 @@ This code shows a full interactive map. The map data comes from
 - The user can drag markers. A popup shows your widget above a position.
 - An image overlay puts one picture on the map at four corners, for example
   a scanned map or a floor plan.
+- A model layer shows 3D models from glTF files, for example vehicles or
+  drones. It loads each file one time and draws all copies of a model
+  together. The user can tap and drag the models.
 
 ### Interaction
 
@@ -570,6 +573,55 @@ Tiles3DLayer(
 ```
 
 `MapController.hitTest` gives the same data for each point of the screen.
+
+### 3D models
+
+Use `ModelLayer` to show glTF models (`.glb` or `.gltf` files), for example
+vehicles, drones, or statues. A model has its real size in meters. When
+`heading` is 0, the front of the model (`+z` in glTF) points to the north.
+
+```dart
+const truck = ModelSource.url('https://example.com/truck.glb');
+
+ModelLayer(
+  models: const [
+    MapModel(source: truck, position: LatLng(52.5163, 13.3787), heading: 90),
+    MapModel(
+      source: truck,
+      position: LatLng(52.5165, 13.3790),
+      minPixelSize: 30, // The model stays 30 pixels long when you zoom out.
+    ),
+    MapModel(
+      source: truck,
+      position: LatLng(52.5170, 13.3800),
+      altitude: 120,
+      altitudeMode: AltitudeMode.sea, // Height above sea level
+      pitch: 10,
+      roll: -15,
+    ),
+  ],
+  onModelTap: (model) => print(model.data),
+)
+```
+
+- The layer loads each file one time. The GPU draws all copies of a model
+  together.
+- An altitude of 0 puts the model on the ground: on the terrain, on Google
+  3D Tiles, or on the flat map.
+- The layer downloads the files through the cache of the map. A region
+  download also gets the files.
+
+To let the user move a model, set `draggable`. Store the new position in
+`onModelDragEnd`:
+
+```dart
+ModelLayer(
+  models: models,
+  onModelDragEnd: (model, position) => setState(() {
+    models[models.indexOf(model)] = model.copyWith(position: position);
+  }),
+)
+```
 
 ### Lines, areas, and GeoJSON
 

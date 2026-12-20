@@ -90,6 +90,18 @@
 * A tile keeps up to 8192 labels with `allowOverlap` (markers) and, beside
   them, as many other labels as the tiles of any layer. Before, one layer
   of markers in a style let the names of its tiles grow to 8192 too.
+* 3D models: `ModelLayer` shows glTF models (`.glb`, or `.gltf` with the
+  files it names) from `ModelSource.url`, `.asset` or `.bytes`. A
+  `MapModel` has its real size in meters times `scale`, a `heading`,
+  `pitch` and `roll`, and an `altitude` above the ground or above sea
+  level (`AltitudeMode`); `minPixelSize` keeps it visible when zoomed out.
+  Each file is loaded once, through the map's cache, and all copies of it
+  are drawn together, one instanced draw per mesh. Models stand on
+  terrain and on a 3D Tiles ground, bend with the globe, and take part in
+  taps, hover, `MapController.hitTest` and `renderedFeatures`
+  (`ModelHit`); a `draggable` model follows the finger
+  (`onModelDragEnd`). Region downloads take the files along. The layer
+  reports `MapLayerReady` and `MapLoadError`.
 * Fixed: after a long flight over the globe the map could draw nothing
   or flicker. flutter_scene raised the near plane of the camera to the
   nearest bounds it saw and kept it beyond the far plane; the map now

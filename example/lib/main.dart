@@ -78,6 +78,14 @@ const _brandenburgGate = LatLng(52.5163, 13.3777);
 /// Berlin's main station, whose floors are mapped in OpenStreetMap.
 const _hauptbahnhof = LatLng(52.5251, 13.3694);
 
+/// The Cesium Milk Truck of the glTF sample models: © Cesium, CC BY 4.0
+/// (https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CesiumMilkTruck).
+/// The Cesium logo on it is a trademark of Cesium.
+const _truck = ModelSource.url(
+  'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/'
+  'Models/CesiumMilkTruck/glTF-Binary/CesiumMilkTruck.glb',
+);
+
 /// Keys for the services that need one. Keep them out of the source: put
 /// `GOOGLE_MAPS_API_KEY=...`, `CESIUM_ION_TOKEN=...` and
 /// `INDOOREQUAL_API_KEY=...` in a file and run with
@@ -523,6 +531,63 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   /// with what was tapped.
   bool _drag = false;
   bool _popups = false;
+
+  /// `&models=1`: milk trucks on Pariser Platz, 3D models of a glTF file
+  /// that is loaded once. They face different ways, one stands in the air
+  /// leaning into a turn, one flies at 60 m above sea level, and the one
+  /// in front of the Brandenburg Gate can be dragged.
+  List<MapModel> _trucks = const [];
+
+  static const _fleet = [
+    MapModel(
+      source: _truck,
+      position: LatLng(52.51628, 13.37862),
+      heading: 90,
+      minPixelSize: 24,
+      draggable: true,
+      data: 'truck at the gate (drag it)',
+    ),
+    MapModel(
+      source: _truck,
+      position: LatLng(52.51645, 13.37905),
+      heading: 270,
+      minPixelSize: 24,
+      data: 'truck heading west',
+    ),
+    MapModel(
+      source: _truck,
+      position: LatLng(52.51608, 13.37925),
+      minPixelSize: 24,
+      data: 'truck heading north',
+    ),
+    MapModel(
+      source: _truck,
+      position: LatLng(52.51660, 13.37960),
+      heading: 135,
+      minPixelSize: 24,
+      data: 'truck heading southeast',
+    ),
+    MapModel(
+      source: _truck,
+      position: LatLng(52.51625, 13.37990),
+      altitude: 25,
+      heading: 60,
+      pitch: 15,
+      roll: 20,
+      minPixelSize: 24,
+      data: 'truck 25 m above the ground, nose up, leaning right',
+    ),
+    MapModel(
+      source: _truck,
+      position: LatLng(52.51600, 13.37860),
+      altitude: 60,
+      altitudeMode: AltitudeMode.sea,
+      heading: 200,
+      scale: 2,
+      minPixelSize: 24,
+      data: 'truck twice as large, 60 m above sea level',
+    ),
+  ];
 
   /// `&location=1`: a made-up walk around the Tiergarten as the location of
   /// the user, one place a second, with an accuracy and a heading.
@@ -1174,6 +1239,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     );
     _cluster = query['cluster'] != '0';
     _ignorePlacement = query['ignore'] == '1';
+    if (query['models'] == '1') _trucks = _fleet;
     if (query['document'] case final document?) _loadDocument(document);
     // &probe=1 asks, once the map has loaded, what lies under the middle of
     // the screen, as a tap there would: for trying picking without a
@@ -1189,6 +1255,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         final hit = _controller.hitTest(point);
         debugPrint('Probe: $hit');
         if (hit is Tiles3DHit) _onModelTap(hit);
+        if (hit is ModelHit) hit.layer.handleTap(hit, _controller);
         if (hit is MapFeatureHit) hit.layer.handleTap(hit, _controller);
       });
     }
@@ -1197,6 +1264,14 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     if (query['style'] case final url?) _loadStyle(url);
     final start = _indoor
         ? const MapCamera(center: _hauptbahnhof, zoom: 18)
+        : _trucks.isNotEmpty
+        // Looking west over the trucks, at the Brandenburg Gate.
+        ? const MapCamera(
+            center: LatLng(52.51630, 13.37905),
+            zoom: 18.3,
+            pitch: 60,
+            bearing: -70,
+          )
         : _cameraFor(_demo);
     final lat = number('lat'), lng = number('lng');
     _ui = query['ui'] != '0';
@@ -2203,6 +2278,29 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         fontFamily: _font,
         onMarkerTap: (vehicle) =>
             setState(() => _cacheStatus = 'Vehicle ${vehicle.id}'),
+      ),
+    if (_trucks.isNotEmpty)
+      ModelLayer(
+        models: _trucks,
+        attribution: 'Cesium Milk Truck: © Cesium, CC BY 4.0',
+        onTap: (hit) {
+          debugPrint('Model: $hit');
+          setState(
+            () => _cacheStatus =
+                'Model: ${hit.model.data}, hit '
+                '${hit.altitude.toStringAsFixed(1)} m high, '
+                '${hit.distance.round()} m away',
+          );
+        },
+        onModelDragEnd: (model, position) {
+          debugPrint('Dropped: ${model.data} at $position');
+          setState(() {
+            _trucks = [
+              for (final m in _trucks)
+                m == model ? m.copyWith(position: position) : m,
+            ];
+          });
+        },
       ),
     if (_hillshade && !_photorealistic) const HillshadeLayer(),
     if (_here case final here?) UserLocationLayer(location: here),

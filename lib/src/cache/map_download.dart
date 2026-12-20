@@ -16,6 +16,8 @@ import '../layers/hillshade_layer.dart';
 import '../layers/image_overlay_layer.dart';
 import '../layers/map_event.dart' show withoutSecrets;
 import '../layers/map_layer.dart';
+import '../layers/model_layer.dart';
+import '../render/model_renderer.dart' show gltfResources;
 import '../layers/raster_tile_layer.dart';
 import '../layers/tiles3d_layer.dart';
 import '../layers/vector_tile_layer.dart';
@@ -215,9 +217,11 @@ extension MapCacheDownloads on MapCache {
   /// ```
   ///
   /// Of the [layers], `VectorTileLayer` (tiles and sprites),
-  /// `RasterTileLayer`, `HillshadeLayer`, `ContourLayer`, `Tiles3DLayer` and
+  /// `RasterTileLayer`, `HillshadeLayer`, `ContourLayer`, `Tiles3DLayer`,
   /// `ImageOverlayLayer` (its picture, when it comes from an address and
-  /// lies on the region) are read; others are left out. [sources] and [urls]
+  /// lies on the region) and `ModelLayer` (the files of its models that
+  /// come from an address, wherever the models stand) are read; others are
+  /// left out. [sources] and [urls]
   /// add tile sets and single files of your own (a style document, a font).
   ///
   /// A 3D tileset has no zoom levels: [detail] says how fine its tiles
@@ -278,6 +282,8 @@ extension MapCacheDownloads on MapCache {
           downloader.addTileset(layer);
         case ImageOverlayLayer():
           downloader.addImage(layer);
+        case ModelLayer():
+          downloader.addModels(layer);
       }
     }
     if (terrain != null) downloader.addSource(terrain.source, elevation: true);
@@ -541,6 +547,27 @@ class _Downloader implements MapDownload {
         optional: false,
       ),
     );
+  }
+
+  /// The files of the models of [layer] that come from an address, each
+  /// once, and the files a `.gltf` file among them names. A model can be
+  /// moved into the region later, so where they stand does not matter.
+  void addModels(ModelLayer layer) {
+    final sources = {
+      for (final model in layer.models)
+        if (model.source.url != null) model.source,
+    };
+    for (final source in sources) {
+      final uri = Uri.parse(source.url!);
+      final headers = TileFetcher.withUserAgent(source.headers);
+      _add(() async {
+        final bytes = await _get(uri, headers: headers, optional: false);
+        for (final name in gltfResources(bytes)) {
+          final address = uri.resolveUri(Uri(path: name));
+          _add(() => _get(address, headers: headers, optional: false));
+        }
+      });
+    }
   }
 
   /// Whether [tile] may lie over the region: whether the circle around

@@ -84,6 +84,7 @@ More start parameters:
 | `state=1` | The named places of `shapes=1` light up under the mouse and stay marked once tapped (`setFeatureState`, `Filter.state`). |
 | `drag=1` | The red marker (a widget) and, with `markers=`, the violet marker on the Brandenburg Gate (on the GPU) can be dragged. |
 | `popup=1` | A tap on the vector map opens a popup with what was tapped (`MapPopup`). |
+| `models=1` | Six 3D models of a truck on Pariser Platz (`ModelLayer`), from one glTF file: the Cesium Milk Truck of the glTF sample models, © Cesium, CC BY 4.0. They face different ways; one stands 25 m up and leans into a turn; one is twice as large, 60 m above sea level. Drag the truck in front of the Brandenburg Gate. A tap shows what was hit. |
 | `snapshot=1` | Prints the size of a picture of the first view that is completely drawn (`MapController.snapshot`). |
 | `location=1` | A made-up walk around the Tiergarten as the location of the user (`UserLocationLayer`), with a button that makes the camera follow it. |
 | `features=1` | Prints how many features of each style layer are drawn, whenever a view is drawn (`renderedFeatures`). |

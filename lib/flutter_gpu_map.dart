@@ -42,6 +42,7 @@ export 'src/layers/user_location_layer.dart';
 export 'src/geometry/puck_mesh.dart' show UserLocationStyle;
 export 'src/layers/map_layer.dart';
 export 'src/layers/marker_layer.dart';
+export 'src/layers/model_layer.dart';
 export 'src/layers/raster_tile_layer.dart';
 export 'src/layers/tiles3d_layer.dart';
 export 'src/layers/vector_tile_layer.dart';

@@ -1,0 +1,820 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+import 'dart:ui' show Offset, Rect;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter_scene/scene.dart';
+import 'package:http/http.dart' as http;
+import 'package:vector_math/vector_math.dart' show Matrix4;
+import 'package:vector_math/vector_math_64.dart' as v64;
+
+import '../camera/map_controller.dart';
+import '../camera/map_viewport.dart';
+import '../geo/lat_lng.dart';
+import '../geo/web_mercator.dart';
+import '../geometry/model_placement.dart';
+import '../geometry/model_shape.dart';
+import '../layers/map_event.dart';
+import '../layers/map_hit.dart';
+import '../layers/map_layer.dart';
+import '../layers/model_layer.dart';
+import '../terrain/terrain_provider.dart';
+import '../tiles/tile_fetcher.dart';
+import '../tiles3d/tile_content.dart' show prepareGlb;
+import '../tiles3d/tiles3d_renderer.dart' show TileRequestException;
+
+/// [uri] without its query, which may hold a key: for messages.
+Uri _shown(Uri uri) => uri.hasQuery ? uri.replace(query: '') : uri;
+
+/// What to print for [error]: never an address with a key in it.
+String _describe(Object error) => switch (error) {
+  http.ClientException(:final message, uri: final uri?) =>
+    '$message (${_shown(uri)})',
+  http.ClientException(:final message) => message,
+  _ => withoutSecrets('$error'),
+};
+
+/// Reads the file of [source]: from the app's assets, from memory, or
+/// from its address with [client]. Throws an [http.ClientException] for
+/// any answer but the file, without the query of the address (which may
+/// hold a key).
+Future<Uint8List> readModelFile(ModelSource source, http.Client client) async {
+  if (source.bytes case final bytes?) return bytes;
+  if (source.asset case final asset?) {
+    final data = await (source.bundle ?? rootBundle).load(asset);
+    return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+  }
+  return _download(Uri.parse(source.url!), source.headers, client);
+}
+
+/// Reads a file that the `.gltf` file of [source] names, at [relative] to
+/// it: a buffer or a picture.
+Future<Uint8List> readModelResource(
+  ModelSource source,
+  String relative,
+  http.Client client,
+) async {
+  final reference = Uri(path: relative);
+  if (source.asset case final asset?) {
+    // Asset names are looked up as written, not encoded.
+    final name = Uri.decodeFull(Uri(path: asset).resolveUri(reference).path);
+    final data = await (source.bundle ?? rootBundle).load(name);
+    return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+  }
+  if (source.url case final url?) {
+    // The query of the model's address (a signature, a key) is its own:
+    // a reference of a path has none.
+    return _download(
+      Uri.parse(url).resolveUri(reference),
+      source.headers,
+      client,
+    );
+  }
+  throw FormatException('A model in memory cannot name a file: $relative');
+}
+
+Future<Uint8List> _download(
+  Uri uri,
+  Map<String, String> headers,
+  http.Client client,
+) async {
+  final response = await client.get(
+    uri,
+    headers: TileFetcher.withUserAgent(headers),
+  );
+  if (response.statusCode != 200) {
+    throw TileRequestException(response.statusCode, _shown(uri));
+  }
+  if (response.bodyBytes.isEmpty) {
+    throw http.ClientException('empty answer', _shown(uri));
+  }
+  return response.bodyBytes;
+}
+
+/// Whether [bytes] are a binary glTF file (`.glb`).
+bool isGlb(Uint8List bytes) =>
+    bytes.length >= 12 &&
+    bytes[0] == 0x67 && // g
+    bytes[1] == 0x6C && // l
+    bytes[2] == 0x54 && // T
+    bytes[3] == 0x46; // F
+
+/// The files a `.gltf` file names, relative to it: its buffers and
+/// pictures, without those inside it (`data:`). Empty for a `.glb` file,
+/// which holds everything, and for anything that is not a glTF file.
+List<String> gltfResources(Uint8List bytes) {
+  if (isGlb(bytes)) return const [];
+  try {
+    final json = jsonDecode(utf8.decode(bytes));
+    if (json is! Map) return const [];
+    return {
+      for (final key in const ['buffers', 'images'])
+        if (json[key] case final List<Object?> list)
+          for (final item in list)
+            if (item case {
+              'uri': final String uri,
+            } when uri.isNotEmpty && !uri.startsWith('data:'))
+              Uri.decodeFull(uri),
+    }.toList();
+  } on Object {
+    return const [];
+  }
+}
+
+/// The `asset.copyright` of a `.gltf` file, if it states one.
+String? _gltfCopyright(Uint8List bytes) {
+  try {
+    final json = jsonDecode(utf8.decode(bytes));
+    final asset = json is Map ? json['asset'] : null;
+    final copyright = asset is Map ? asset['copyright'] : null;
+    return copyright is String && copyright.isNotEmpty ? copyright : null;
+  } on Object {
+    return null;
+  }
+}
+
+/// One mesh of a model as it is drawn: what to draw, and where it sits
+/// in the model.
+class ModelPart {
+  /// Creates a part.
+  ModelPart(this.geometry, this.material, this.transform);
+
+  /// The triangles.
+  final Geometry geometry;
+
+  /// What they look like.
+  final Material material;
+
+  /// From the part's coordinates to the model's, column by column.
+  final Float64List transform;
+}
+
+/// A model file as a [ModelLayer] draws it: its meshes, and its shape for
+/// finding what a tap hits.
+class LoadedModel {
+  /// Creates a loaded model.
+  LoadedModel({
+    required this.shape,
+    this.parts = const [],
+    this.root,
+    this.copyright,
+  });
+
+  /// The meshes of [root] at rest, for hits.
+  final ModelShape shape;
+
+  /// The meshes, drawn with one instanced draw each for all copies of the
+  /// model. Empty when [root] is drawn instead.
+  final List<ModelPart> parts;
+
+  /// The model as the importer made it, for a model that cannot be drawn
+  /// instanced (a skinned or morphing mesh): one copy of it per model.
+  final Node? root;
+
+  /// The copyright the model file states.
+  final String? copyright;
+
+  /// The parts and the shape of the model [root], as the glTF importer
+  /// made it.
+  factory LoadedModel.of(Node root, {String? copyright}) {
+    final parts = <ModelPart>[];
+    final shapes = <ModelShapePart>[];
+    var instanced = true;
+    void visit(Node node, v64.Matrix4 toModel) {
+      if (!node.visible) return;
+      // Lights, cameras and environments of the file would light or look
+      // at the whole map: only the meshes are kept.
+      for (final component in node.getComponents<Component>().toList()) {
+        if (component is! MeshComponent) node.removeComponent(component);
+      }
+      final transform = toModel.multiplied(
+        v64.Matrix4.fromList(node.localTransform.storage),
+      );
+      final mesh = node.mesh;
+      if (mesh != null) {
+        if (node.skin != null || mesh.morphTargets != null) instanced = false;
+        for (final primitive in mesh.primitives) {
+          if (!primitive.visible) continue;
+          final geometry = primitive.geometry;
+          if (geometry is SkinnedGeometry) instanced = false;
+          parts.add(
+            ModelPart(
+              geometry,
+              primitive.material,
+              Float64List.fromList(transform.storage),
+            ),
+          );
+          _lightMetal(primitive.material);
+          // The importer keeps triangles only, and their corners.
+          if (!geometry.isReadable) continue;
+          final data = geometry.extractMeshData();
+          final indices = data.indices;
+          shapes.add(
+            ModelShapePart(
+              transform: transform,
+              positions: data.positions,
+              indices: indices == null ? null : Uint32List.fromList(indices),
+            ),
+          );
+        }
+      }
+      for (final child in node.children) {
+        visit(child, transform);
+      }
+    }
+
+    visit(root, v64.Matrix4.identity());
+    return LoadedModel(
+      shape: ModelShape(shapes),
+      parts: instanced ? parts : const [],
+      root: instanced ? null : root,
+      copyright: copyright,
+    );
+  }
+
+  static EnvironmentMap? _reflections;
+
+  /// Gives a metal surface something to reflect. The map lights its
+  /// scene with an even light from all sides and a sun, which has nothing
+  /// to mirror: metal would be black but for the sun's highlight.
+  static void _lightMetal(Material material) {
+    if (material is! PhysicallyBasedMaterial ||
+        material.metallicFactor <= 0 ||
+        material.environment != null) {
+      return;
+    }
+    try {
+      material.environment = _reflections ??= EnvironmentMap.studio();
+    } on Object {
+      // Without reflections it is drawn all the same.
+    }
+  }
+}
+
+/// Loads the model of [source] with [client], ready to draw.
+typedef ModelLoader =
+    Future<LoadedModel> Function(ModelSource source, http.Client client);
+
+/// Downloads and imports the model of [source]: a `.glb` file, or a
+/// `.gltf` file and the files it names.
+Future<LoadedModel> importModel(ModelSource source, http.Client client) async {
+  final bytes = await readModelFile(source, client);
+  void warn(GltfImportWarning warning) =>
+      debugPrint('flutter_gpu_map: $source: ${withoutSecrets('$warning')}');
+  if (isGlb(bytes)) {
+    final prepared = prepareGlb(bytes);
+    final root = await Node.fromGlbBytes(prepared.glb, onWarning: warn);
+    return LoadedModel.of(root, copyright: prepared.copyright);
+  }
+  final root = await Node.fromGltfBytes(
+    bytes,
+    resolveUri: (relative) => readModelResource(source, relative, client),
+    onWarning: warn,
+  );
+  return LoadedModel.of(root, copyright: _gltfCopyright(bytes));
+}
+
+/// What is known of the file of one [ModelSource].
+class _Entry {
+  LoadedModel? model;
+  bool loading = false;
+  int failures = 0;
+
+  /// Whether a failure is worth trying again: the network's.
+  bool retry = false;
+  double retryAt = 0;
+  Timer? timer;
+
+  /// The frame in which a model last used it.
+  int lastUsed = 0;
+
+  void dispose() => timer?.cancel();
+}
+
+/// The copies of one model file on the map, drawn together.
+class _Group {
+  _Group(this.model) {
+    for (final part in model.parts) {
+      final mesh = InstancedMesh(
+        geometry: part.geometry,
+        material: part.material,
+        cullInstances: true,
+      );
+      _meshes.add(mesh);
+      node.add(
+        Node(name: 'model part')..addComponent(InstancedMeshComponent(mesh)),
+      );
+    }
+  }
+
+  final LoadedModel model;
+  final Node node = Node(name: 'model');
+  final _meshes = <InstancedMesh>[];
+  final _copies = <Node>[];
+
+  /// The places of the copies in `ModelLayer.models`.
+  List<int> indices = const [];
+
+  static final _zero = Matrix4.zero();
+
+  void setIndices(List<int> indices) {
+    if (listEquals(indices, this.indices)) return;
+    this.indices = indices;
+    final root = model.root;
+    if (root == null) {
+      for (final mesh in _meshes) {
+        mesh.clearInstances();
+        for (var i = 0; i < indices.length; i++) {
+          mesh.addInstance(_zero);
+        }
+      }
+      return;
+    }
+    while (_copies.length > indices.length) {
+      node.remove(_copies.removeLast());
+    }
+    while (_copies.length < indices.length) {
+      final copy = Node(name: 'model copy')..add(root.clone());
+      _copies.add(copy);
+      node.add(copy);
+    }
+  }
+
+  /// Puts the copies where [placements] say, one for each of [indices];
+  /// null hides a copy.
+  void place(List<ModelPlacement?> placements) {
+    if (model.root == null) {
+      for (var p = 0; p < _meshes.length; p++) {
+        final part = model.parts[p].transform;
+        _meshes[p].updateInstanceTransforms((transforms) {
+          for (var i = 0; i < transforms.length; i++) {
+            final placement = i < placements.length ? placements[i] : null;
+            final out = transforms[i].storage;
+            if (placement == null) {
+              out.fillRange(0, 16, 0);
+            } else {
+              _multiply(out, placement.matrix.storage, part);
+            }
+          }
+        });
+      }
+      return;
+    }
+    for (var i = 0; i < _copies.length; i++) {
+      final placement = i < placements.length ? placements[i] : null;
+      final copy = _copies[i];
+      copy.visible = placement != null;
+      if (placement != null) {
+        copy.localTransform = Matrix4.fromFloat32List(
+          Float32List.fromList(placement.matrix.storage),
+        );
+      }
+    }
+  }
+
+  /// [out] = [a] × [b], all column by column.
+  static void _multiply(Float32List out, Float64List a, Float64List b) {
+    for (var column = 0; column < 4; column++) {
+      final b0 = b[column * 4], b1 = b[column * 4 + 1];
+      final b2 = b[column * 4 + 2], b3 = b[column * 4 + 3];
+      for (var row = 0; row < 4; row++) {
+        out[column * 4 + row] =
+            a[row] * b0 + a[4 + row] * b1 + a[8 + row] * b2 + a[12 + row] * b3;
+      }
+    }
+  }
+}
+
+/// The place a dragged model is held at.
+class _Held {
+  _Held(this.index, this.position);
+
+  final int index;
+  LatLng position;
+
+  /// Whether the finger has lifted: the place is held until the app gives
+  /// the layer the model at its new place, or for a few frames.
+  bool ended = false;
+  int framesSinceEnd = 0;
+}
+
+double _stopwatchSeconds() => _stopwatch.elapsedMicroseconds / 1e6;
+final _stopwatch = Stopwatch()..start();
+
+/// Draws a [ModelLayer]: loads every model file once, draws all copies of
+/// it with one instanced draw per mesh, places them again every frame
+/// (the scene's origin follows the camera), and finds what a line of sight
+/// hits.
+class ModelRenderer extends MapLayerRenderer<ModelLayer> {
+  /// Creates the renderer of [layer]. [loader] and [clock] are for tests:
+  /// what makes a model of a file, and the time in seconds.
+  ModelRenderer(super.layer, {ModelLoader? loader, double Function()? clock})
+    : _loader = loader ?? importModel,
+      _now = clock ?? _stopwatchSeconds {
+    node.name = 'models';
+    _sourcesChanged();
+  }
+
+  final ModelLoader _loader;
+  final double Function() _now;
+  http.Client? _ownClient;
+
+  /// The sources the models use, in the order they first appear.
+  Set<ModelSource> _used = const {};
+  final _entries = <ModelSource, _Entry>{};
+  final _groups = <ModelSource, _Group>{};
+  bool _groupsDirty = true;
+  bool _readyPending = true;
+  int _frame = 0;
+  _Held? _held;
+
+  /// How many model files that no model uses any more are kept, for a
+  /// model that comes back.
+  static const int _spare = 4;
+
+  // The renderer that made a hit, for dragging what was hit.
+  static final _rendererOf = Expando<ModelRenderer>('model hit');
+
+  http.Client get _client =>
+      layer.httpClient ?? host.httpClient ?? (_ownClient ??= http.Client());
+
+  /// How many times taller than life the terrain is drawn.
+  double get _exaggeration => switch (host.terrain) {
+    final TerrainProvider terrain => terrain.config.exaggeration,
+    _ => 1.0,
+  };
+
+  /// The loaded file of [source], if it is loaded.
+  @visibleForTesting
+  LoadedModel? modelOf(ModelSource source) => _entries[source]?.model;
+
+  @override
+  String? get attribution {
+    final stated = layer.attribution;
+    if (stated != null) return stated;
+    final copyrights = {
+      for (final source in _used) ?_entries[source]?.model?.copyright,
+    };
+    return copyrights.isEmpty ? null : copyrights.join(' · ');
+  }
+
+  @override
+  bool get isLoading {
+    for (final source in _used) {
+      final entry = _entries[source];
+      if (entry == null) return true;
+      if (entry.model == null && (entry.loading || entry.failures == 0)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @override
+  void attach(MapLayerHost host) {
+    super.attach(host);
+    _load();
+  }
+
+  @override
+  void didUpdateLayer(ModelLayer oldLayer) {
+    if (!identical(oldLayer.models, layer.models) &&
+        !listEquals(oldLayer.models, layer.models)) {
+      final before = _used;
+      _sourcesChanged();
+      if (!setEquals(before, _used)) _readyPending = true;
+      _groupsDirty = true;
+    }
+    // A model that was dropped stays at its new place until the app has
+    // had its say; now it has.
+    if (_held case final held?
+        when held.ended || held.index >= layer.models.length) {
+      _held = null;
+    }
+    if (oldLayer.attribution != layer.attribution) host.layerMetadataChanged();
+    _load();
+    host.requestFrame();
+  }
+
+  void _sourcesChanged() {
+    _used = {for (final model in layer.models) model.source};
+  }
+
+  /// Starts the loads that are due: files not asked for yet, and failed
+  /// downloads whose time to try again has come.
+  void _load() {
+    if (!isAttached) return;
+    final now = _now();
+    for (final source in _used) {
+      final entry = _entries[source] ??= _Entry();
+      entry.lastUsed = _frame;
+      if (entry.model != null || entry.loading) continue;
+      if (entry.failures > 0 && (!entry.retry || now < entry.retryAt)) {
+        continue;
+      }
+      _start(source, entry);
+    }
+  }
+
+  Future<void> _start(ModelSource source, _Entry entry) async {
+    entry.loading = true;
+    bool current() => isAttached && identical(_entries[source], entry);
+    try {
+      final model = await _loader(source, _client);
+      if (!current()) return;
+      entry
+        ..model = model
+        ..loading = false
+        ..failures = 0;
+      _groupsDirty = true;
+      if (model.copyright != null && layer.attribution == null) {
+        host.layerMetadataChanged();
+      }
+      host.requestFrame();
+    } catch (error) {
+      if (!current()) return;
+      entry
+        ..loading = false
+        ..failures += 1
+        ..retry = error is http.ClientException;
+      if (entry.retry) {
+        final delay = 1 << (entry.failures - 1).clamp(0, 5);
+        entry
+          ..retryAt = _now() + delay
+          ..timer?.cancel()
+          ..timer = Timer(Duration(seconds: delay), () {
+            if (current()) host.requestFrame();
+          });
+      }
+      if (entry.failures == 1) {
+        debugPrint(
+          'flutter_gpu_map: could not load the model $source: '
+          '${_describe(error)}',
+        );
+        host.report(MapLoadError.of(error, layer: layer));
+      }
+      host.requestFrame();
+    }
+  }
+
+  /// Makes the groups of copies fit the models: one group per loaded file
+  /// in use. Files no model uses are let go, but for a few.
+  void _syncGroups() {
+    _groupsDirty = false;
+    final models = layer.models;
+    final indices = <ModelSource, List<int>>{};
+    for (var i = 0; i < models.length; i++) {
+      (indices[models[i].source] ??= []).add(i);
+    }
+    for (final source in _groups.keys.toList()) {
+      final group = _groups[source]!;
+      final model = _entries[source]?.model;
+      if (!indices.containsKey(source) || !identical(model, group.model)) {
+        node.remove(group.node);
+        _groups.remove(source);
+      }
+    }
+    for (final MapEntry(key: source, value: copies) in indices.entries) {
+      final model = _entries[source]?.model;
+      if (model == null) continue;
+      final group = _groups.putIfAbsent(source, () {
+        final group = _Group(model);
+        node.add(group.node);
+        return group;
+      });
+      group.setIndices(copies);
+    }
+    final unused = [
+      for (final MapEntry(key: source, value: entry) in _entries.entries)
+        if (!_used.contains(source)) (source, entry),
+    ]..sort((a, b) => b.$2.lastUsed.compareTo(a.$2.lastUsed));
+    for (final (source, entry) in unused.skip(_spare)) {
+      entry.dispose();
+      _entries.remove(source);
+    }
+    // A file still loading for nothing is not kept waiting for either.
+    for (final (source, entry) in unused.take(_spare)) {
+      if (entry.model == null && !entry.loading) {
+        entry.dispose();
+        _entries.remove(source);
+      }
+    }
+  }
+
+  /// Where the model at [index] of the layer is drawn in [viewport].
+  ModelPlacement? _place(
+    MapViewport viewport,
+    int index,
+    double size,
+    double exaggeration,
+  ) {
+    final model = layer.models[index];
+    final held = _held;
+    return placeModel(
+      viewport,
+      position: held != null && held.index == index
+          ? held.position
+          : model.position,
+      altitude: model.altitude,
+      aboveSea: model.altitudeMode == AltitudeMode.sea,
+      heading: model.heading,
+      pitch: model.pitch,
+      roll: model.roll,
+      scale: model.scale,
+      minPixelSize: model.minPixelSize,
+      size: size,
+      exaggeration: exaggeration,
+    );
+  }
+
+  @override
+  void frame(MapFrame frame) {
+    _frame++;
+    _load();
+    if (_groupsDirty) _syncGroups();
+
+    final viewport = frame.viewport;
+    final exaggeration = _exaggeration;
+    for (final group in _groups.values) {
+      final size = group.model.shape.size;
+      group.place([
+        for (final index in group.indices)
+          _place(viewport, index, size, exaggeration),
+      ]);
+    }
+
+    if (_held case final held? when held.ended) {
+      // The app did not take the new place: back to the old one.
+      if (++held.framesSinceEnd > 3) _held = null;
+      host.requestFrame();
+    }
+    if (_readyPending && _used.every((s) => _entries[s]?.model != null)) {
+      _readyPending = false;
+      host.report(MapLayerReady(layer));
+    }
+  }
+
+  @override
+  MapHit? hitTest(MapViewport viewport, Offset point) {
+    if (!isAttached) return null;
+    final ray = viewport.rayThrough(point);
+    final exaggeration = _exaggeration;
+    final models = layer.models;
+    ModelHit? nearest;
+    var nearestT = double.infinity;
+    for (var i = 0; i < models.length; i++) {
+      final shape = _entries[models[i].source]?.model?.shape;
+      if (shape == null || shape.isEmpty) continue;
+      final placement = _place(viewport, i, shape.size, exaggeration);
+      if (placement == null) continue;
+      final t = shape.hit(
+        placement.matrix,
+        ray.x,
+        ray.y,
+        ray.z,
+        ray.dx,
+        ray.dy,
+        ray.dz,
+      );
+      if (t == null || t >= nearestT) continue;
+      nearestT = t;
+      final length = v64.Vector3(ray.dx, ray.dy, ray.dz).length;
+      final (x, y, z) = placement.flatOf(
+        ray.x + ray.dx / length * t,
+        ray.y + ray.dy / length * t,
+        ray.z + ray.dz / length * t,
+      );
+      final position = viewport.sceneToLatLng(x, z);
+      final metersPerUnit = WebMercator.metersPerUnit(position.latitude);
+      nearest = ModelHit(
+        layer: layer,
+        position: position,
+        altitude: y * metersPerUnit / (exaggeration > 0 ? exaggeration : 1),
+        distance: t * metersPerUnit,
+        model: models[i],
+        index: i,
+      );
+    }
+    if (nearest != null) _rendererOf[nearest] = this;
+    return nearest;
+  }
+
+  @override
+  List<MapHit> featuresIn(MapViewport viewport, Rect area) {
+    if (!isAttached) return const [];
+    final exaggeration = _exaggeration;
+    final models = layer.models;
+    final found = <MapHit>[];
+    for (var i = 0; i < models.length; i++) {
+      final shape = _entries[models[i].source]?.model?.shape;
+      if (shape == null) continue;
+      final placement = _place(viewport, i, shape.size, exaggeration);
+      if (placement == null) continue;
+      final screen = viewport.sceneToScreen(
+        placement.x,
+        placement.y,
+        placement.z,
+      );
+      if (screen == null || !area.contains(screen)) continue;
+      final position = viewport.sceneToLatLng(placement.x, placement.z);
+      final metersPerUnit = WebMercator.metersPerUnit(position.latitude);
+      final (bx, by, bz) = placement.drawnOrigin;
+      final hit = ModelHit(
+        layer: layer,
+        position: position,
+        altitude:
+            placement.y * metersPerUnit / (exaggeration > 0 ? exaggeration : 1),
+        distance: viewport.distanceTo(bx, by, bz) * metersPerUnit,
+        model: models[i],
+        index: i,
+      );
+      _rendererOf[hit] = this;
+      found.add(hit);
+    }
+    return found;
+  }
+
+  /// Starts a drag of the model [hit] found, for `ModelLayer.dragFor`.
+  static MapLayerDrag? dragFor(
+    ModelHit hit,
+    MapController controller,
+    Offset point,
+  ) {
+    final renderer = _rendererOf[hit];
+    if (renderer == null || !renderer.isAttached) return null;
+    return renderer._drag(hit, controller, point);
+  }
+
+  MapLayerDrag? _drag(ModelHit hit, MapController controller, Offset point) {
+    final index = hit.index;
+    final model = hit.model;
+    final models = layer.models;
+    if (index >= models.length || models[index] != model) return null;
+    final viewport = controller.viewport;
+    if (viewport == null) return null;
+    final size = _entries[model.source]?.model?.shape.size ?? 0;
+    final placement = _place(viewport, index, size, _exaggeration);
+    if (placement == null) return null;
+    final anchor = viewport.sceneToScreen(
+      placement.x,
+      placement.y,
+      placement.z,
+    );
+    if (anchor == null) return null;
+    // The finger holds the model where it took it, and moves its origin
+    // over the ground, or at its height when it is above the ground.
+    final grip = anchor - point;
+    final onGround =
+        model.altitudeMode == AltitudeMode.ground && model.altitude == 0;
+    final height = placement.y;
+    LatLng? at(Offset finger) {
+      final view = controller.viewport;
+      if (view == null) return null;
+      final s = view.screenToScene(
+        finger + grip,
+        planeY: onGround ? null : height,
+      );
+      return s == null ? null : view.sceneToLatLng(s.x, s.z);
+    }
+
+    final held = _Held(
+      index,
+      _held?.index == index ? _held!.position : model.position,
+    );
+    _held = held;
+    layer.onModelDragStart?.call(model);
+    host.requestFrame();
+    return MapLayerDrag(
+      update: (finger) {
+        if (!isAttached || !identical(_held, held)) return;
+        final position = at(finger);
+        if (position == null) return;
+        held.position = position;
+        host.requestFrame();
+        layer.onModelDrag?.call(model, position);
+      },
+      end: (finger) {
+        if (!isAttached || !identical(_held, held)) return;
+        final position = at(finger) ?? held.position;
+        held
+          ..position = position
+          ..ended = true;
+        host.requestFrame();
+        layer.onModelDragEnd?.call(model, position);
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    for (final entry in _entries.values) {
+      entry.dispose();
+    }
+    _entries.clear();
+    _groups.clear();
+    _ownClient?.close();
+    super.dispose();
+  }
+}
