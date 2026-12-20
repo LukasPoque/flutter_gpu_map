@@ -1,5 +1,19 @@
 ## Unreleased
 
+* **Breaking:** `GpuMap.cameraBounds` keeps the whole view in the area,
+  not only the camera center: no place outside the area shows, the part
+  under `padding` included, and the map zooms in where the area is
+  smaller than the view, as MapLibre's `maxBounds` does. The view counts
+  as it is when it looks straight down, turned with the bearing, so a
+  tilted view still reaches past the area in the distance. An area across
+  the antimeridian is now kept in longitude too. A drag stops at the edge
+  and a fling ends there. `GpuMap.cameraBoundsMode` (`CameraBoundsMode`)
+  chooses, and `MapController.boundsMode` tells; to keep only the center
+  in the area as before, set `cameraBoundsMode: CameraBoundsMode.center`.
+* Fixed: with `padding`, the camera kept half the height of the map
+  around the camera center inside the world, so at a low zoom a map with
+  a sheet could show past the north or south edge of the world. It now
+  keeps the whole map inside, and a new padding moves the camera back in.
 * Fixed: after a long flight over the globe the map could draw nothing
   or flicker. flutter_scene raised the near plane of the camera to the
   nearest bounds it saw and kept it beyond the far plane; the map now

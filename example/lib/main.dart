@@ -489,9 +489,10 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     ];
   }
 
-  /// `&bounds=1` keeps the camera over Berlin, `&gestures=flat` leaves out
-  /// turning and tilting, `&events=1` prints when the camera comes to rest.
-  bool _bounded = false;
+  /// `&bounds=1` keeps the whole view over Berlin, `&bounds=center` only
+  /// the center of the camera; `&gestures=flat` leaves out turning and
+  /// tilting, `&events=1` prints when the camera comes to rest.
+  CameraBoundsMode? _bounds;
   bool _flatGestures = false;
   bool _events = false;
 
@@ -895,7 +896,11 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
           'Indoor maps need a free key from indoorequal.com: '
           'INDOOREQUAL_API_KEY in the file of --dart-define-from-file';
     }
-    _bounded = query['bounds'] == '1';
+    _bounds = switch (query['bounds']) {
+      '1' => CameraBoundsMode.view,
+      'center' => CameraBoundsMode.center,
+      _ => null,
+    };
     final padding = (query['padding'] ?? '')
         .split(',')
         .map(double.tryParse)
@@ -1876,13 +1881,16 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
             ? const MapInteractions(rotate: false, tilt: false)
             : MapInteractions.all,
         padding: _padding,
-        cameraBounds: _bounded
-            ? const LatLngBounds(
+        cameraBounds: _bounds == null
+            ? null
+            : const LatLngBounds(
                 southwest: LatLng(52.34, 13.09),
                 northeast: LatLng(52.68, 13.76),
-              )
-            : null,
-        minZoom: _bounded ? 9 : 0,
+              ),
+        cameraBoundsMode: _bounds ?? CameraBoundsMode.view,
+        // The whole view in the area needs no lowest zoom: the area keeps
+        // the camera from zooming out of it.
+        minZoom: _bounds == CameraBoundsMode.center ? 9 : 0,
         onCameraIdle: _events
             ? (camera) => debugPrint(
                 'Idle: ${camera.center.latitude.toStringAsFixed(6)}, '

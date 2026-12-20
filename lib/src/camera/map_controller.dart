@@ -13,6 +13,7 @@ import '../layers/map_hit.dart';
 import '../layers/map_layer.dart';
 import '../layers/vector_tile_layer.dart';
 import '../tiles/tile_source.dart';
+import 'camera_bounds.dart';
 import 'map_camera.dart';
 import 'map_globe.dart';
 import 'map_viewport.dart';
@@ -108,11 +109,16 @@ class MapController extends ChangeNotifier {
   /// Setting it moves the picture at once; [animateTo] and [flyTo] take a
   /// `padding` to move it along with the camera, for a sheet that slides
   /// open.
+  ///
+  /// The limits of the camera ([bounds], the edges of the world) count
+  /// the whole map, the covered part too.
   EdgeInsets get padding => _padding;
 
   set padding(EdgeInsets value) {
     if (value == _padding) return;
     _padding = value;
+    // The view lies elsewhere around the camera center now: keep it in.
+    _camera = _clamp(_camera);
     notifyListeners();
   }
 
@@ -342,8 +348,10 @@ class MapController extends ChangeNotifier {
   }) {
     _leaveFollowing(center, bearing);
     final from = _camera;
+    // Kept in with the padding it arrives with.
     final to = _clamp(
       from.copyWith(center: center, zoom: zoom, bearing: bearing, pitch: pitch),
+      padding,
     );
     final a = WebMercator.project(from.center);
     final b = WebMercator.project(to.center);
@@ -386,6 +394,7 @@ class MapController extends ChangeNotifier {
     final from = _camera;
     final to = _clamp(
       from.copyWith(center: center, zoom: zoom, bearing: bearing, pitch: pitch),
+      padding,
     );
     final size = _size ?? const Size(800, 600);
     final a = WebMercator.project(from.center);
@@ -661,11 +670,29 @@ class MapController extends ChangeNotifier {
   }
 
   /// The lowest zoom of this view: [minZoom], or higher where a lower zoom
-  /// would show more than the height of the world.
+  /// would show more than the height of the world, or, with
+  /// [CameraBoundsMode.view], more than the area of [bounds] at the
+  /// current bearing.
   @internal
   double get effectiveMinZoom => _effectiveMinZoom;
 
   double get _effectiveMinZoom {
+    final world = _worldMinZoom;
+    final bounds = _bounds, size = _size;
+    if (bounds == null ||
+        size == null ||
+        _boundsMode != CameraBoundsMode.view) {
+      return world;
+    }
+    final fit = CameraArea(
+      bounds,
+    ).fitZoom(ViewReach(size, _padding, _camera.bearing));
+    return math.min(math.max(world, fit), _maxZoom);
+  }
+
+  // [minZoom], or higher where a lower zoom would show more than the
+  // height of the world.
+  double get _worldMinZoom {
     final size = _size;
     if (size == null) return _minZoom;
     // Never show more than one world's height.
@@ -673,13 +700,40 @@ class MapController extends ChangeNotifier {
     return math.max(_minZoom, fit);
   }
 
-  MapCamera _clamp(MapCamera camera) {
-    final zoom = camera.zoom.clamp(_effectiveMinZoom, _maxZoom);
+  // [camera] within the limits: zoom, tilt, the area of [bounds] and the
+  // world, for the view with [padding] (the controller's when null).
+  MapCamera _clamp(MapCamera camera, [EdgeInsets? padding]) {
+    padding ??= _padding;
+    var zoom = camera.zoom.clamp(_worldMinZoom, _maxZoom);
     var bearing = camera.bearing % 360;
     if (bearing > 180) bearing -= 360;
     final pitch = camera.pitch.clamp(0.0, _maxPitch);
     var wrapped = camera.center.wrapped;
     final bounds = _bounds;
+    final size = _size;
+    if (bounds != null &&
+        size != null &&
+        _boundsMode == CameraBoundsMode.view) {
+      // The whole view in the area, as it is when it looks straight down,
+      // zoomed in as far as it takes to fit. The area lies in the world,
+      // so this keeps the view in the world too.
+      final area = CameraArea(bounds);
+      final reach = ViewReach(size, padding, bearing);
+      zoom = math.min(math.max(zoom, area.fitZoom(reach)), _maxZoom);
+      final p = WebMercator.project(wrapped);
+      final kept = area.keep(p.x, p.y, zoom, reach);
+      // A center that needs no move is kept exactly as given, also when
+      // the area lies in the copy of the world beside it.
+      final stays =
+          kept.y == p.y &&
+          (kept.x == p.x || kept.x == p.x + 1 || kept.x == p.x - 1);
+      return MapCamera(
+        center: stays ? wrapped : WebMercator.unproject(kept.x, kept.y).wrapped,
+        zoom: zoom,
+        bearing: bearing,
+        pitch: pitch,
+      );
+    }
     if (bounds != null) {
       final south = bounds.southwest.latitude;
       final north = bounds.northeast.latitude;
@@ -696,15 +750,28 @@ class MapController extends ChangeNotifier {
     }
     final p = WebMercator.project(wrapped);
     var y = p.y;
-    final size = _size;
     if (size != null) {
-      // Keep the view inside the square world.
-      final half =
-          size.height /
-          2 *
-          WebMercator.unitsPerPixel(zoom) /
-          WebMercator.worldSize;
-      y = half >= 0.5 ? 0.5 : y.clamp(half, 1 - half);
+      // Keep the view inside the square world: half the height of the
+      // widget north and south of its middle. With padding the middle of
+      // the widget is not the camera center; [shift] is how far south of
+      // it the middle lies, with the bearing.
+      final perPixel = WebMercator.unitsPerPixel(zoom) / WebMercator.worldSize;
+      final half = size.height / 2 * perPixel;
+      final center = middleOf(size, padding);
+      final b = bearing * math.pi / 180;
+      final shift =
+          ((size.width / 2 - center.dx) * math.sin(b) +
+              (size.height / 2 - center.dy) * math.cos(b)) *
+          perPixel;
+      final middle = y + shift;
+      if (half >= 0.5) {
+        y = 0.5 - shift;
+      } else if (middle < half) {
+        y = half - shift;
+      } else if (middle > 1 - half) {
+        y = 1 - half - shift;
+      }
+      y = y.clamp(0.0, 1.0);
     } else {
       y = y.clamp(0.0, 1.0);
     }
@@ -758,6 +825,7 @@ class MapController extends ChangeNotifier {
     required double maxZoom,
     required double maxPitch,
     LatLngBounds? bounds,
+    CameraBoundsMode boundsMode = CameraBoundsMode.view,
     double hazeStart = 5,
     double hazeEnd = 9,
   }) {
@@ -769,14 +837,32 @@ class MapController extends ChangeNotifier {
         minZoom != _minZoom ||
         maxZoom != _maxZoom ||
         maxPitch != _maxPitch ||
-        bounds != _bounds;
+        bounds != _bounds ||
+        boundsMode != _boundsMode;
     if (!changed) return;
     _bounds = bounds;
+    _boundsMode = boundsMode;
     _size = size;
     _minZoom = minZoom;
     _maxZoom = math.max(maxZoom, minZoom);
     _maxPitch = maxPitch.clamp(0.0, 85.0);
+    final before = _camera;
     _camera = _clamp(_camera);
+    // New limits moved the camera. The map is building now, which its
+    // listeners must not interrupt: they hear of it right after.
+    if (_camera != before) _notifyAfterBuild();
+  }
+
+  bool _notifyScheduled = false;
+  bool _disposed = false;
+
+  void _notifyAfterBuild() {
+    if (_notifyScheduled) return;
+    _notifyScheduled = true;
+    scheduleMicrotask(() {
+      _notifyScheduled = false;
+      if (!_disposed) notifyListeners();
+    });
   }
 
   /// Called by the map when its terrain appears, changes or goes away.
@@ -856,10 +942,17 @@ class MapController extends ChangeNotifier {
   /// running, or a gesture is under way.
   bool get isMoving => isAnimating || gestureActive;
 
-  /// The area the center of the camera is kept in, or null for the whole
-  /// world; set by `GpuMap.cameraBounds`.
+  /// The area the camera is kept in, or null for the whole world; set by
+  /// `GpuMap.cameraBounds`. [boundsMode] says what of the camera stays in
+  /// it.
   LatLngBounds? get bounds => _bounds;
   LatLngBounds? _bounds;
+
+  /// What of the camera [bounds] keeps inside its area: the whole view
+  /// ([CameraBoundsMode.view]) or only its center; set by
+  /// `GpuMap.cameraBoundsMode`.
+  CameraBoundsMode get boundsMode => _boundsMode;
+  CameraBoundsMode _boundsMode = CameraBoundsMode.view;
 
   /// Set by the map: asks its layers what lies under a point of the screen.
   @internal
@@ -957,10 +1050,14 @@ class MapController extends ChangeNotifier {
       if (size == null) {
         _fling = Offset.zero;
       } else {
+        final before = _camera;
         final center = _view(_camera, size).centerOnScreen;
         drag(center, center + _fling * dt);
         _fling *= math.exp(-dt * 5.5);
-        if (_fling.distance < 12) {
+        // Slowed down, or stopped at the edge of the area or the world.
+        // (No time has passed in the first frame after a rest: that is no
+        // edge.)
+        if (_fling.distance < 12 || (dt > 0 && _camera == before)) {
           _fling = Offset.zero;
           notifyListeners();
         }
@@ -988,6 +1085,7 @@ class MapController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     final animation = _animation;
     _animation = null;
     if (animation != null && !animation.completer.isCompleted) {

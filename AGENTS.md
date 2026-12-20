@@ -76,7 +76,7 @@ State: version 0.1.1.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 892 tests, no GPU and no network needed |
+| Tests | `test/`, 931 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -113,7 +113,7 @@ lib/src/
   widgets/                    GpuMap, MapGestures, MapMarker, MapPopup, controls,
                               MapFloorSwitcher, hover tracking
   camera/                     MapCamera, MapController, MapViewport, MapGlobe,
-                              the scene camera with padding
+                              the scene camera with padding, camera bounds
   geo/                        LatLng, LatLngBounds, TileId, WebMercator,
                               ImageCorners
   layers/                     the layer descriptions (MapLayer subclasses) and
@@ -176,7 +176,7 @@ Where things are, by task:
 | Location of the user | `lib/src/layers/user_location_layer.dart`, `render/user_location_renderer.dart`, `geometry/puck_mesh.dart` |
 | Dragging markers, popups | `MapLayerDrag` in `map_layer.dart`, `marker_layer.dart`, `widgets/map_marker.dart` |
 | Keyboard, semantics, snapshots | `map_gestures.dart`, `gpu_map.dart` |
-| Gesture switches, camera bounds, idle event | `map_gestures.dart`, `map_controller.dart`, `_checkIdle` in `gpu_map.dart` |
+| Gesture switches, camera bounds, idle event | `map_gestures.dart`, `map_controller.dart` (`_clamp`), `camera/camera_bounds.dart`, `_checkIdle` in `gpu_map.dart` |
 | Vector tile → triangles | `lib/src/geometry/tile_builder.dart`, `line_mesher.dart` |
 | Lines: offsets, patterns, gradients, trims | `line_mesher.dart`, `geometry/line_progress.dart`, `style/line_trims.dart`, `_buildLine` in `tile_builder.dart` |
 | Great circles, progress along own lines | `lib/src/data/geodesy.dart`, `data/data_tiles.dart` |
@@ -256,7 +256,8 @@ tilted, gestures, the attribution line, and a globe when zoomed out.
 | `interactive` | true | Gestures on or off. |
 | `interactions` | `MapInteractions.all` | Which gestures move the camera: `drag`, `pinchZoom`, `scrollZoom`, `doubleTapZoom`, `rotate`, `tilt`, `keyboard`. |
 | `semanticsLabel` | "Map" | What a screen reader calls the map. |
-| `cameraBounds` | null | A `LatLngBounds` the center of the camera is kept in, by gestures and from code. |
+| `cameraBounds` | null | A `LatLngBounds` the camera is kept in, by gestures and from code. |
+| `cameraBoundsMode` | `view` | What of the camera stays in `cameraBounds`: `CameraBoundsMode.view` the whole view (the part under `padding` too), zooming in where the area is smaller; `center` only the camera center. |
 | `padding` | null | The part of the map the app covers (a sheet, a panel); the camera center is drawn in the middle of the rest. Sets `MapController.padding`. |
 | `minZoom`, `maxZoom` | 0, 22 | Limits of the camera zoom. |
 | `maxPitch` | 80, or 60 without a sky | Steepest tilt in degrees. From about 72° the horizon is in view. |
@@ -314,8 +315,41 @@ controller.flyTo(center: place, zoom: 15, padding: sheetOpen);
 `fitBounds` fits into what the padding leaves free (its own `padding` is a
 margin inside that), zooming without a focal point (buttons, keyboard)
 zooms around the padded center, and a fling coasts from there. Tiles,
-labels and hit testing still cover the whole widget. `GpuMap.padding` sets
-a fixed value from the widget.
+labels and hit testing still cover the whole widget, and so do the limits
+of the camera: `cameraBounds` and the edges of the world keep the whole
+widget in, the covered part too. `GpuMap.padding` sets a fixed value from
+the widget.
+
+**Camera bounds.** `GpuMap.cameraBounds` keeps the camera in an area:
+
+```dart
+GpuMap(
+  cameraBounds: const LatLngBounds(
+    southwest: LatLng(52.34, 13.09),
+    northeast: LatLng(52.68, 13.76),
+  ),
+)
+```
+
+With `cameraBoundsMode: CameraBoundsMode.view` (the default) the whole
+view stays in it: the widget as it shows the map looking straight down,
+turned with the bearing, also the part under the padding. No place outside
+the area shows; where the area is smaller than the view at the zoom asked
+for, the zoom rises until the view fits (as MapLibre's `maxBounds` does),
+and the view lies in the middle of an area that is too small even at
+`maxZoom`. Tilting does not zoom in: a tilted view reaches past the area in
+the distance, where it fades into the haze. Turning a view that just fits
+zooms in a little, because the turned widget needs more room; turning back
+does not zoom out again. A drag stops at the edge, a fling ends there,
+pinch and wheel stop zooming out at the limit (`MapZoomButtons` then says
+`canZoomOut: false`), and `animateTo`, `flyTo`, `fitBounds`, `jumpTo` and
+the keyboard end inside. A new area, mode, size or padding moves the camera
+back in. An area across the antimeridian (`170` to `-170`, or `170` to
+`190`) is kept in longitude too; one of 360° keeps the latitude only.
+`CameraBoundsMode.center` keeps only the camera center in the area, as
+the map did before: the edges of the view show the map around it, and
+`minZoom` keeps the user from zooming out of it. `controller.bounds` and
+`controller.boundsMode` tell both.
 
 Gestures:
 
@@ -2063,6 +2097,29 @@ would be inside a slope (`MapViewport.eyeClearance`), the tilt is lowered
 until it is clear by 7 % of the distance to the center, and it eases back
 to the tilt that was asked for when the ground allows it.
 
+Every camera the controller takes goes through `_clamp`: the zoom, tilt and
+bearing limits, then the area of `cameraBounds`, then the world.
+`camera/camera_bounds.dart` holds the geometry of the bounds, pure and
+tested without a GPU: `ViewReach` is how far the widget reaches west, east,
+north and south of the camera center at pitch 0, turned with the bearing,
+from `middleOf(size, padding)`, the same point `MapViewport.centerOnScreen`
+is; `CameraArea` is the area in normalized Mercator, its east edge
+unwrapped past 1 across the antimeridian, with `fitZoom` (the lowest zoom
+at which the reach fits) and `keep` (the center moved as little as it
+takes, in the copy of the world nearest to the area). A turned rectangle
+lies in an axis-aligned one when its box does, so the box of the four
+corners is all that is compared. The area lies in the world, so in `view`
+mode the world needs no rule of its own. Otherwise the world keeps half
+the height of the widget north and south of the middle of the widget,
+which with padding is not the camera center. `effectiveMinZoom` adds the
+area's `fitZoom` at the current bearing, which the scroll wheel and the
+zoom buttons stop at. A center that needs no move is kept exactly as
+given, so clamping twice changes nothing. On the globe (below zoom 6.5)
+the rule is that of the flat map: the bent map shows a little more around
+the edges, and the space around the globe at the lowest zooms. An area
+narrower than a view at zoom 6.5 (about 6° of longitude for a widget 800
+pixels wide) keeps the map flat anyway.
+
 ### 5.3 Draw order
 
 flutter_scene sorts opaque draws by `Node.renderOrder` first. Ground content
@@ -2707,8 +2764,12 @@ gradients, colors per point, trims, great circles, GeoJSON sources of style
 documents; `lines_test.dart`), clusters, their totals and markers, the
 feature query, taps, hover and features in an area, feature states,
 dragging markers and popups, gesture switches, the keyboard and semantics,
-camera bounds, the idle event and the map's events, controls, the location
-of the user, snapshots, PMTiles archives (with an archive writer in
+camera bounds (the whole view kept in at every bearing, with padding,
+across the antimeridian and on the globe, against drags, flings, pinches,
+the wheel, the keyboard and animations; `camera_bounds_test.dart`), the
+world kept in view with padding, the idle event and the map's events,
+controls, the location of the user, snapshots, PMTiles archives (with an
+archive writer in
 `pmtiles_test.dart`, written from the specification, and a server of
 ranges), image overlays (the perspective map, its corners, the tiles a
 picture lies on, its precision in 32-bit floats), the readers of files
@@ -2762,7 +2823,7 @@ command line at every `&`.
 | `image` | `1`: a plan painted by the app, on four skewed corners around the place the map starts at |
 | `markers` | A number: that many markers on the GPU over Berlin; `cluster=0` shows them all. Every place has seats; a tap on a cluster shows their sum and the most in one place (`ClusterTotal`), then zooms in |
 | `indoor` | `1`: the floors of Berlin's main station from indoor=, with a floor switcher; needs `INDOOREQUAL_API_KEY` |
-| `bounds` | `1`: keeps the camera over Berlin |
+| `bounds` | `1`: keeps the whole view over Berlin; `center`: only the center of the camera (`CameraBoundsMode.center`) |
 | `padding` | `left,top,right,bottom` in pixels, e.g. `0,0,0,300`: a panel covers that part, the camera center moves to the middle of the rest |
 | `gestures` | `flat`: no turning and tilting |
 | `events` | `1`: prints when the camera comes to rest, and every map event (`controller.events`) |
@@ -3151,12 +3212,19 @@ shortest complete example, and the store tests in
   controller changes the level. `Filter.onLevel` reads one property: for
   `repeat_on` in data of your own add a second filter (`Filter.any`).
   Levels that are not numbers (`level=G`) are not read.
-* **Camera bounds** keep the center inside, not the edges of the view; use
-  `minZoom` against zooming out of the area.
-* **Padding:** the limits of the camera (the world kept in view, the
-  lowest zoom) still take the camera center for the middle of the view:
-  with a large padding at a low zoom the view can show past the edge of
-  the world. With top padding the horizon comes into view at a lower
+* **Camera bounds** keep the view in the area as it is looking straight
+  down: a tilted view reaches past the area in the distance. Turning a
+  view at the limit zooms in a little, and turning it back does not zoom
+  out again. On the globe (below zoom 6.5) the view of the flat map is
+  kept in: the bent map shows a little more around the edges, and space
+  around the globe. `CameraBoundsMode.center` keeps the center inside
+  only, and the edges of the view show the map around the area; use
+  `minZoom` there against zooming out of it. Without bounds in `view`
+  mode the edges of the world are kept out of view by the height of the
+  widget along the screen, also when the map is turned: turned by 90°, a
+  map wider than tall shows a little past the north or south edge of the
+  flat world.
+* **Padding:** with top padding the horizon comes into view at a lower
   tilt than about 72°, so `maxPitch` 60 without a sky no longer keeps it
   out. Dragging a `MapMarker` with an `altitude` in a tilted view, or on
   a map that is scaled by a transform, moves it a little away from the

@@ -36,6 +36,7 @@ void main() {
     MapInteractions interactions = MapInteractions.all,
     bool interactive = true,
     LatLngBounds? bounds,
+    CameraBoundsMode boundsMode = CameraBoundsMode.view,
     ValueChanged<MapCamera>? onIdle,
     ValueChanged<LatLng?>? onTap,
     MapController? controller,
@@ -56,6 +57,7 @@ void main() {
               interactive: interactive,
               interactions: interactions,
               cameraBounds: bounds,
+              cameraBoundsMode: boundsMode,
               onCameraIdle: onIdle,
               onTap: onTap,
               layers: [VectorTileLayer(httpClient: offline)],
@@ -160,7 +162,8 @@ void main() {
     });
   });
 
-  group('camera bounds', () {
+  // The behavior before the whole view was kept in: only the center.
+  group('camera bounds, center mode', () {
     const city = LatLngBounds(
       southwest: LatLng(52.4, 13.2),
       northeast: LatLng(52.6, 13.6),
@@ -169,8 +172,13 @@ void main() {
     testWidgets('the center stays inside, from code and by gestures', (
       tester,
     ) async {
-      final controller = await pump(tester, bounds: city);
+      final controller = await pump(
+        tester,
+        bounds: city,
+        boundsMode: CameraBoundsMode.center,
+      );
       expect(controller.bounds, city);
+      expect(controller.boundsMode, CameraBoundsMode.center);
       controller.moveTo(center: const LatLng(48.1, 11.5));
       expect(controller.camera.center, const LatLng(52.4, 13.2));
       controller.moveTo(center: const LatLng(60, 13.4));
@@ -204,7 +212,12 @@ void main() {
         camera: const MapCamera(center: LatLng(48.1, 11.5), zoom: 12),
       );
       addTearDown(controller.dispose);
-      await pump(tester, bounds: city, controller: controller);
+      await pump(
+        tester,
+        bounds: city,
+        boundsMode: CameraBoundsMode.center,
+        controller: controller,
+      );
       expect(controller.camera.center, const LatLng(52.4, 13.2));
       await pump(tester, controller: controller);
       expect(controller.bounds, isNull);

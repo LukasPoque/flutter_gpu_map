@@ -12,6 +12,7 @@ import 'package:http/http.dart' as http;
 import 'package:vector_math/vector_math.dart' show Vector2, Vector3, Vector4;
 
 import '../cache/map_cache.dart';
+import '../camera/camera_bounds.dart';
 import '../camera/map_camera.dart';
 import '../camera/map_controller.dart';
 import '../camera/map_globe.dart';
@@ -70,6 +71,7 @@ class GpuMap extends StatefulWidget {
     this.interactive = true,
     this.interactions = MapInteractions.all,
     this.cameraBounds,
+    this.cameraBoundsMode = CameraBoundsMode.view,
     this.padding,
     this.semanticsLabel,
     this.minZoom = 0,
@@ -121,10 +123,23 @@ class GpuMap extends StatefulWidget {
   /// off rotating and tilting for a map that stays north up and flat, say.
   final MapInteractions interactions;
 
-  /// The area the center of the camera is kept in, by gestures and from
-  /// code alike. Null (the default) is the whole world. Use [minZoom] to
-  /// keep the user from zooming out of it.
+  /// The area the camera is kept in, by gestures and from code alike. Null
+  /// (the default) is the whole world.
+  ///
+  /// By default the whole view stays inside, the part under [padding]
+  /// too: no place outside the area shows, and the camera zooms in where
+  /// the area is smaller than the view. See [cameraBoundsMode].
   final LatLngBounds? cameraBounds;
+
+  /// What [cameraBounds] keeps inside its area.
+  ///
+  /// [CameraBoundsMode.view] (the default) keeps the whole view in it, as
+  /// the view is when it looks straight down, turned with the bearing; a
+  /// tilted view can reach past the area in the distance.
+  /// [CameraBoundsMode.center] keeps only the center of the camera in it:
+  /// the edges of the view then show the map around the area, and
+  /// [minZoom] keeps the user from zooming out of it.
+  final CameraBoundsMode cameraBoundsMode;
 
   /// The part of the map that the app covers, such as a bottom sheet or a
   /// side panel: the camera center is drawn in the middle of what is left
@@ -1053,6 +1068,7 @@ class _GpuMapState extends State<GpuMap>
             maxZoom: widget.maxZoom,
             maxPitch: widget.maxPitch ?? (widget.sky == null ? 60 : 80),
             bounds: widget.cameraBounds,
+            boundsMode: widget.cameraBoundsMode,
             hazeStart: widget.sky?.hazeStart ?? MapSky.defaultHazeStart,
             hazeEnd: widget.sky?.hazeEnd ?? MapSky.defaultHazeEnd,
           );

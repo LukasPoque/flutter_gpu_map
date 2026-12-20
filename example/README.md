@@ -71,7 +71,7 @@ More start parameters:
 | `indoor=1` | The floors of Berlin's main station from indoor= (`IndoorLayer`), with a floor switcher on the right (`MapFloorSwitcher`). Needs a key, see below; without one the app says so. |
 | `image=1` | A floor plan the app paints, laid on four skewed corners around the place the map starts at (`ImageOverlayLayer`). With `terrain=1` it lies on the mountains. |
 | `markers=5000` | That many markers on the GPU over Berlin (`MarkerLayer`), in clusters; `cluster=0` shows every one. Every place has a number of seats; a tap on a cluster shows their sum and the most in one place (`ClusterTotal`). |
-| `bounds=1` | The camera stays over Berlin (`cameraBounds`). |
+| `bounds=1` | The whole view stays over Berlin (`cameraBounds`): the map shows nothing outside, and it zooms in where the area is smaller than the window. `bounds=center` keeps only the center of the camera over Berlin (`CameraBoundsMode.center`). |
 | `padding=0,0,0,300` | A panel covers the lower 300 pixels; the camera center is in the middle of the rest (`GpuMap.padding`). Left, top, right, bottom. |
 | `gestures=flat` | No turning and tilting (`MapInteractions`). |
 | `events=1` | Prints when the camera comes to rest (`onCameraIdle`), and what the map loads: layers that are ready, views that are drawn, failed downloads (`controller.events`). |

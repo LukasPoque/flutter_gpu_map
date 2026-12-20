@@ -7,6 +7,7 @@ import 'package:vector_math/vector_math.dart' show Matrix4;
 import '../geo/lat_lng.dart';
 import '../geo/tile_id.dart';
 import '../geo/web_mercator.dart';
+import 'camera_bounds.dart' show middleOf;
 import 'map_camera.dart';
 import 'map_globe.dart';
 
@@ -97,7 +98,7 @@ class MapViewport {
     this.padding = EdgeInsets.zero,
   }) : centerElevation = terrain?.centerElevation ?? 0,
        globe = MapGlobe.of(camera, projection),
-       centerOnScreen = _middleOf(size, padding) {
+       centerOnScreen = middleOf(size, padding) {
     final c = WebMercator.project(camera.center.wrapped);
     centerX = c.x;
     centerY = c.y;
@@ -138,19 +139,6 @@ class MapViewport {
 
   /// The vertical field of view in radians (about 36.9°, as in MapLibre).
   static const double fieldOfView = 0.6435011087932844;
-
-  // The middle of what [padding] leaves free, kept on the widget when the
-  // padding is wider than it.
-  static Offset _middleOf(Size size, EdgeInsets padding) => Offset(
-    (padding.left + (size.width - padding.horizontal) / 2).clamp(
-      0.0,
-      size.width,
-    ),
-    (padding.top + (size.height - padding.vertical) / 2).clamp(
-      0.0,
-      size.height,
-    ),
-  );
 
   /// The part of the widget that the app covers, in logical pixels.
   final EdgeInsets padding;

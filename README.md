@@ -910,11 +910,16 @@ GpuMap(
     southwest: LatLng(52.34, 13.09),
     northeast: LatLng(52.68, 13.76),
   ),
-  minZoom: 9,
   interactions: const MapInteractions(rotate: false, tilt: false),
   onCameraIdle: (camera) => loadDataFor(controller.visibleBounds),
 )
 ```
+
+`cameraBounds` keeps all of the view in the area, also the part that
+`padding` covers. If the area is smaller than the view, the map zooms in.
+To keep only the center of the camera in the area, set
+`cameraBoundsMode: CameraBoundsMode.center`. Then use `minZoom` to stop
+the zoom out.
 
 `onCameraIdle` operates when the camera stops after a gesture or an
 animation.
