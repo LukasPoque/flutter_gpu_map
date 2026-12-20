@@ -653,7 +653,12 @@ class MapController extends ChangeNotifier {
     }
     final before = _view(_camera, size);
     final anchor = before.screenToScene(focal);
-    var next = _clamp(change(_camera));
+    // The zoom, bearing and tilt within their limits (an area can raise
+    // the zoom), the center where it was: the anchor moves it from there,
+    // and only then is it kept in the area and the world. A center kept in
+    // first and moved by the anchor after would move twice.
+    final changed = change(_camera);
+    var next = _clamp(changed).copyWith(center: changed.center);
     if (anchor != null) {
       final after = _view(next, size);
       final moved = after.screenToScene(focal, planeY: anchor.y);
@@ -735,17 +740,10 @@ class MapController extends ChangeNotifier {
       );
     }
     if (bounds != null) {
-      final south = bounds.southwest.latitude;
-      final north = bounds.northeast.latitude;
-      final west = bounds.southwest.longitude;
-      final east = bounds.northeast.longitude;
-      final latitude = wrapped.latitude.clamp(south, north);
-      // Bounds that span the antimeridian are kept in latitude only.
-      final longitude = west <= east
-          ? wrapped.longitude.clamp(west, east)
-          : wrapped.longitude;
+      final latitude = wrapped.latitude.clamp(bounds.south, bounds.north);
+      final longitude = _keepLongitude(wrapped.longitude, bounds);
       if (latitude != wrapped.latitude || longitude != wrapped.longitude) {
-        wrapped = LatLng(latitude, longitude);
+        wrapped = LatLng(latitude, longitude).wrapped;
       }
     }
     final p = WebMercator.project(wrapped);
@@ -783,6 +781,32 @@ class MapController extends ChangeNotifier {
       bearing: bearing,
       pitch: pitch,
     );
+  }
+
+  // [longitude] (in -180 to 180) kept in the longitudes of [bounds]: as
+  // given when it lies in them, else at the nearest edge. An area across
+  // the antimeridian has its west edge east of its east edge (170 to -170)
+  // or its east edge past 180 (170 to 190); one of 360 degrees or more
+  // keeps no longitude out. The result may lie past 180.
+  static double _keepLongitude(double longitude, LatLngBounds bounds) {
+    final west = bounds.west;
+    var east = bounds.east;
+    if (east - west >= 360) return longitude;
+    while (east < west) {
+      east += 360;
+    }
+    double away(double value) => value < west
+        ? west - value
+        : value > east
+        ? value - east
+        : 0;
+    // The copy of the longitude, a turn east or west, nearest to the area.
+    var nearest = longitude;
+    for (final other in [longitude + 360, longitude - 360]) {
+      if (away(other) < away(nearest)) nearest = other;
+    }
+    if (away(nearest) == 0) return longitude;
+    return nearest.clamp(west, east);
   }
 
   void _set(MapCamera camera) {

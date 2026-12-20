@@ -43,7 +43,8 @@ String? labelTextOf(SymbolStyle layer, MvtFeature feature, {double zoom = 0}) {
   for (final key in layer.textProperties) {
     final value = feature[key];
     if (value == null) continue;
-    final text = value.toString().trim();
+    // Numbers as MapLibre writes them, `3` rather than `3.0`.
+    final text = stringOf(value).trim();
     if (text.isEmpty) continue;
     return layer.uppercase ? text.toUpperCase() : text;
   }

@@ -1,5 +1,8 @@
 import 'dart:ui' show Color;
 
+/// What separates the arguments of `rgb()` and `hsl()`.
+final _separators = RegExp(r'[\s,/]+');
+
 /// Parses a CSS color: `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`,
 /// `rgba()`, `hsl()`, `hsla()`, `transparent` or a color name. Returns null
 /// for anything else.
@@ -12,7 +15,7 @@ Color? parseCssColor(String value) {
     final name = text.substring(0, open).trim();
     final arguments = text
         .substring(open + 1, text.length - 1)
-        .split(RegExp(r'[\s,/]+'))
+        .split(_separators)
         .where((part) => part.isNotEmpty)
         .toList();
     return switch (name) {

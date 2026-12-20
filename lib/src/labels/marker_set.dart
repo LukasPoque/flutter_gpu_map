@@ -302,14 +302,16 @@ class MarkerSet implements PlaceableLabels {
     );
   }
 
-  /// Writes both quads and the sprite of the marker at [index].
+  /// Writes both quads and the sprite of the marker at [index]. A marker
+  /// whose icon is not in the pictures is left out: its quads are empty,
+  /// and its sprite has nothing to place or to hit.
   void _write(int index) {
     final e = _entries[index];
     final pin = e.pin;
     final cells = _cells!;
     final icon = cells.iconCell(pin.icon);
     final label = pin.label;
-    final text = label == null ? null : cells.textCell(label);
+    final text = label == null || icon == null ? null : cells.textCell(label);
     final kind = pin.flat
         ? LabelQuadKind.ground
         : pin.rotation != null
@@ -450,7 +452,11 @@ class MarkerSet implements PlaceableLabels {
       }
       moved = true;
     }
-    if (moved) positionsDirty = true;
+    if (moved) {
+      positionsDirty = true;
+      // Where it shows changed: the labels under it, whether it is in view.
+      placementChanged = true;
+    }
     return moved;
   }
 

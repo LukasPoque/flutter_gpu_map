@@ -160,6 +160,9 @@ class MapModel {
   final Object? data;
 
   /// A copy of this model with the given fields replaced.
+  ///
+  /// A field cannot be set back to null here ([minPixelSize], [data]):
+  /// make a new [MapModel] for that.
   MapModel copyWith({
     ModelSource? source,
     LatLng? position,
@@ -259,6 +262,10 @@ class ModelLayer extends MapLayer {
   });
 
   /// The models.
+  ///
+  /// Give the layer a new list when the models change. A list changed in
+  /// place is noticed as well: the layer keeps a copy and compares the two
+  /// in every frame.
   final List<MapModel> models;
 
   /// Called when the user taps a model.
@@ -282,6 +289,9 @@ class ModelLayer extends MapLayer {
   final void Function(MapModel model)? onModelDragStart;
 
   /// Called as a dragged model moves, with the place under its origin.
+  ///
+  /// The model is the one in [models]: when the app moves it along while
+  /// the finger moves, the moved one.
   final void Function(MapModel model, LatLng position)? onModelDrag;
 
   /// Called when the user drops a dragged model, with its new place.
@@ -292,9 +302,16 @@ class ModelLayer extends MapLayer {
   ///
   /// ```dart
   /// onModelDragEnd: (model, position) => setState(() {
-  ///   models[models.indexOf(model)] = model.copyWith(position: position);
+  ///   models = [
+  ///     for (final each in models)
+  ///       each == model ? each.copyWith(position: position) : each,
+  ///   ];
   /// }),
   /// ```
+  ///
+  /// The dragged model is held by its value, not by its place in
+  /// [models]: models before it can come and go while the finger moves. A
+  /// dragged model that leaves [models] is let go.
   final void Function(MapModel model, LatLng position)? onModelDragEnd;
 
   /// The credit line to show for the models. Left out, the copyright the
@@ -342,6 +359,13 @@ class ModelLayer extends MapLayer {
 }
 
 /// A hit on a model of a [ModelLayer].
+///
+/// Its [altitude] is that of the point hit, in meters: the height of the
+/// model's origin (its ground and [MapModel.altitude]) and the height of the
+/// point above the origin as the model is drawn ([MapModel.scale],
+/// [MapModel.minPixelSize]). On a terrain drawn with an exaggeration, the
+/// map draws the first one exaggerated and the second one not; the
+/// altitude is without the exaggeration.
 class ModelHit extends MapHit {
   /// Creates a hit.
   const ModelHit({

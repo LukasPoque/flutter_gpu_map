@@ -3,7 +3,9 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart';
+// MaterialApp, Scaffold and Chip, for the contexts apps have.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 import 'package:flutter_gpu_map/src/labels/marker_atlas.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -63,6 +65,42 @@ class _ProbeState extends State<_Probe> {
   @override
   Widget build(BuildContext context) =>
       const SizedBox(width: 4, height: 4, child: ColoredBox(color: _red));
+}
+
+/// Strings of an app that are loaded asynchronously.
+class _Late {
+  final name = 'late';
+}
+
+class _LateDelegate extends LocalizationsDelegate<_Late> {
+  const _LateDelegate();
+
+  @override
+  bool isSupported(Locale locale) => true;
+
+  @override
+  Future<_Late> load(Locale locale) async => _Late();
+
+  @override
+  bool shouldReload(_LateDelegate old) => false;
+}
+
+var _slowLoads = 0;
+
+/// Strings that load at once for the app, and never again.
+class _SlowDelegate extends LocalizationsDelegate<_Late> {
+  const _SlowDelegate();
+
+  @override
+  bool isSupported(Locale locale) => true;
+
+  @override
+  Future<_Late> load(Locale locale) => _slowLoads++ == 0
+      ? SynchronousFuture(_Late())
+      : Completer<_Late>().future;
+
+  @override
+  bool shouldReload(_SlowDelegate old) => false;
 }
 
 class _Broken extends StatelessWidget {
@@ -366,6 +404,163 @@ void main() {
           throwsStateError,
         ),
       );
+    });
+
+    testWidgets('waits for localizations that load asynchronously', (
+      tester,
+    ) async {
+      late BuildContext context;
+      await tester.pumpWidget(
+        _plain(
+          Localizations(
+            locale: const Locale('de'),
+            delegates: const [
+              DefaultWidgetsLocalizations.delegate,
+              _LateDelegate(),
+            ],
+            child: Builder(
+              builder: (inner) {
+                context = inner;
+                return const SizedBox();
+              },
+            ),
+          ),
+        ),
+      );
+      // The app's own strings arrive a moment later, as they do in apps
+      // whose delegate's `load` is `async`.
+      await tester.pump();
+      expect(Localizations.of<_Late>(context, _Late), isNotNull);
+      await tester.runAsync(() async {
+        String? seen;
+        final icon = await MarkerIcon.fromWidget(
+          Builder(
+            builder: (context) {
+              seen = Localizations.of<_Late>(context, _Late)?.name;
+              return const SizedBox(
+                width: 10,
+                height: 10,
+                child: ColoredBox(color: _red),
+              );
+            },
+          ),
+          context: context,
+          pixelRatio: 1,
+        );
+        expect((icon.image!.width, icon.image!.height), (10, 10));
+        expect(seen, 'late');
+        icon.dispose();
+      });
+    });
+
+    testWidgets('says so when localizations do not load in time', (
+      tester,
+    ) async {
+      final context = await _contextUnder(
+        tester,
+        (child) => _plain(
+          Localizations(
+            locale: const Locale('de'),
+            delegates: const [
+              DefaultWidgetsLocalizations.delegate,
+              _SlowDelegate(),
+            ],
+            child: child,
+          ),
+        ),
+      );
+      await tester.runAsync(() async {
+        final waited = Stopwatch()..start();
+        await expectLater(
+          MarkerIcon.fromWidget(
+            const SizedBox(width: 10, height: 10),
+            context: context,
+            imageTimeout: const Duration(milliseconds: 100),
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('localizations'),
+            ),
+          ),
+        );
+        expect(waited.elapsedMilliseconds, lessThan(2000));
+      });
+    });
+
+    testWidgets('draws a Material widget in a transparent Material, as the '
+        'README shows', (tester) async {
+      final context = await _contextUnder(
+        tester,
+        (child) => MaterialApp(home: Scaffold(body: child)),
+      );
+      await tester.runAsync(() async {
+        final badge = await MarkerIcon.fromWidget(
+          const Material(
+            type: MaterialType.transparency,
+            child: Badge(
+              label: Text('12'),
+              child: Icon(Icons.local_cafe, size: 32),
+            ),
+          ),
+          context: context,
+          anchor: SymbolAnchor.bottom,
+        );
+        expect(badge.image, isNotNull);
+        badge.dispose();
+        // Widgets that find their parts by a GlobalKey (Material's Ink, in
+        // chips and list tiles) cannot be drawn off screen, as the docs say.
+        await expectLater(
+          MarkerIcon.fromWidget(
+            const Material(
+              type: MaterialType.transparency,
+              child: Chip(label: Text('12')),
+            ),
+            context: context,
+          ),
+          throwsA(isA<FlutterError>()),
+        );
+      });
+    });
+
+    testWidgets('a text in a transparent Material has the text style of the '
+        'app, also from the context of a page', (tester) async {
+      // The context a page's State has: under the MaterialApp, above the
+      // Scaffold its build returns.
+      late BuildContext page;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) {
+              page = context;
+              return const Scaffold(body: SizedBox());
+            },
+          ),
+        ),
+      );
+      TextStyle? seen;
+      await tester.runAsync(() async {
+        final icon = await MarkerIcon.fromWidget(
+          Material(
+            type: MaterialType.transparency,
+            child: Builder(
+              builder: (context) {
+                seen = DefaultTextStyle.of(context).style;
+                return const Text('12 seats');
+              },
+            ),
+          ),
+          context: page,
+          pixelRatio: 1,
+        );
+        icon.dispose();
+      });
+      // Without the Material: Flutter's fallback style, 48 pixels, red,
+      // with a yellow double underline.
+      expect(seen!.debugLabel, isNot(contains('fallback style')));
+      expect(seen!.fontSize, 14);
+      expect(seen!.decoration, isNot(TextDecoration.underline));
     });
 
     testWidgets('stays sharp in the pictures of the markers', (tester) async {

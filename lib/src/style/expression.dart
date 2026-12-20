@@ -15,7 +15,7 @@ import 'expression_eval.dart';
 /// Expressions are those of MapLibre's style specification, with its rules
 /// for types, conversions and missing values: `["get", "lanes"]` of a
 /// feature without lanes is null, and `["*", null, 2]` is an error, which
-/// makes the value of a style layer its fallback (see
+/// makes the value of a style layer its fallback for that feature (see
 /// [ZoomDouble.expression]).
 ///
 /// ```dart
@@ -188,10 +188,19 @@ sealed class Expression {
 
   /// Works the value out for a feature: [feature] of a vector tile, or one
   /// described by [properties], [id], [geometryType] and [state], drawn at
-  /// [zoom].
+  /// [zoom]. [availableImages] are the names of the images there are: a
+  /// `coalesce` passes over an `image` that is not among them, as MapLibre
+  /// does for the images of its sprite sheet; without it every image counts
+  /// as there.
   ///
-  /// Throws an [ExpressionException] where MapLibre reports an error: a
-  /// text where a number is needed, a list index out of range.
+  /// Numbers are JavaScript's: `["%", 5, 0]` is NaN, and whole numbers do
+  /// not wrap around.
+  ///
+  /// Throws an [ExpressionException], and nothing else, where the value
+  /// cannot be worked out: where MapLibre reports an error (a text where a
+  /// number is needed, a list index out of range). Where a style layer
+  /// works a value out for a feature, such a failure gives that feature the
+  /// value's fallback.
   Object? evaluate({
     MvtFeature? feature,
     Map<String, Object?> properties = const {},
@@ -199,6 +208,7 @@ sealed class Expression {
     GeometryType geometryType = GeometryType.unknown,
     Map<String, Object?> state = const {},
     double zoom = 0,
+    Set<String>? availableImages,
   }) => compiledExpression(this).evaluate(
     feature: feature,
     properties: properties,
@@ -206,6 +216,7 @@ sealed class Expression {
     geometryType: geometryType,
     state: state,
     zoom: zoom,
+    availableImages: availableImages,
   );
 
   /// The JSON form of MapLibre styles, which [Expression.fromJson] reads

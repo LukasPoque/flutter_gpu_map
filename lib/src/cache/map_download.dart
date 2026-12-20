@@ -17,7 +17,8 @@ import '../layers/image_overlay_layer.dart';
 import '../layers/map_event.dart' show withoutSecrets;
 import '../layers/map_layer.dart';
 import '../layers/model_layer.dart';
-import '../render/model_renderer.dart' show gltfResources;
+import '../render/model_renderer.dart'
+    show gltfResources, modelResourceHeaders, resolveModelResource;
 import '../layers/raster_tile_layer.dart';
 import '../layers/tiles3d_layer.dart';
 import '../layers/vector_tile_layer.dart';
@@ -562,9 +563,19 @@ class _Downloader implements MapDownload {
       final headers = TileFetcher.withUserAgent(source.headers);
       _add(() async {
         final bytes = await _get(uri, headers: headers, optional: false);
+        // Next to the file or at an address of their own, with the
+        // headers of the model on its server only, as the layer reads them.
         for (final name in gltfResources(bytes)) {
-          final address = uri.resolveUri(Uri(path: name));
-          _add(() => _get(address, headers: headers, optional: false));
+          final address = resolveModelResource(uri, name);
+          _add(
+            () => _get(
+              address,
+              headers: TileFetcher.withUserAgent(
+                modelResourceHeaders(source, address),
+              ),
+              optional: false,
+            ),
+          );
         }
       });
     }

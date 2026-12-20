@@ -86,14 +86,18 @@ class MarkerIcon {
   ///
   /// ```dart
   /// final badge = await MarkerIcon.fromWidget(
-  ///   DecoratedBox(
-  ///     decoration: BoxDecoration(
-  ///       color: Colors.teal,
-  ///       borderRadius: BorderRadius.circular(12),
-  ///     ),
-  ///     child: const Padding(
-  ///       padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-  ///       child: Text('12 seats'),
+  ///   Material(
+  ///     // The text style of the app's theme: see below.
+  ///     type: MaterialType.transparency,
+  ///     child: DecoratedBox(
+  ///       decoration: BoxDecoration(
+  ///         color: Colors.teal,
+  ///         borderRadius: BorderRadius.circular(12),
+  ///       ),
+  ///       child: const Padding(
+  ///         padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+  ///         child: Text('12 seats'),
+  ///       ),
   ///     ),
   ///   ),
   ///   context: context,
@@ -107,18 +111,28 @@ class MarkerIcon {
   /// those of the screen of [context], so that it is as sharp as the rest
   /// of the map. [anchor] is the point of it that sits on the place.
   ///
-  /// Images in the widget (`Image.asset`, `Image.network`) are waited for,
-  /// frame after frame, for at most [imageTimeout]; the icon then shows
-  /// what has arrived. To be sure, load them first with `precacheImage`.
-  /// Fonts are not waited for: a font the app loads at run time (with a
-  /// `FontLoader`, or a package that downloads fonts) must be loaded before.
-  /// Animations show their first frame.
+  /// The widget is drawn in a tree of its own, outside the app's
+  /// `Material`: under a `MaterialApp` a `Text` there has Flutter's
+  /// fallback style (large, red, with a yellow double underline), and
+  /// Material widgets miss their `Material`. Put such a widget in
+  /// `Material(type: MaterialType.transparency)`, which gives it the text
+  /// style of the theme, or give its text a style of its own. Widgets that
+  /// find their parts by a `GlobalKey` (Material's `Ink`, in chips and list
+  /// tiles) or need an `Overlay` (`Tooltip`) cannot be drawn: they throw.
+  ///
+  /// Images in the widget (`Image.asset`, `Image.network`), and
+  /// localizations that load asynchronously, are waited for, frame after
+  /// frame, for at most [imageTimeout]; the icon then shows what has
+  /// arrived. To be sure, load images first with `precacheImage`. Fonts are
+  /// not waited for: a font the app loads at run time (with a `FontLoader`,
+  /// or a package that downloads fonts) must be loaded before. Animations
+  /// show their first frame.
   ///
   /// Throws an [ArgumentError] for a [size] or [pixelRatio] that is not
-  /// positive, a [StateError] when [context] is not mounted or the widget
-  /// takes no room, and a [FlutterError] when the widget fails to build,
-  /// lay out or paint. Call [dispose] when no layer shows the icon any
-  /// more.
+  /// positive, a [StateError] when [context] is not mounted, its
+  /// localizations did not load within [imageTimeout], or the widget takes
+  /// no room, and a [FlutterError] when the widget fails to build, lay out
+  /// or paint. Call [dispose] when no layer shows the icon any more.
   static Future<MarkerIcon> fromWidget(
     Widget widget, {
     required BuildContext context,
@@ -261,10 +275,14 @@ class MapPin {
 
   /// The draw order: markers with a higher value are drawn over those with
   /// a lower one. Among markers of one value those further south are in
-  /// front.
+  /// front. In a layer with clusters it orders the markers of one kind
+  /// only: each kind (upright, turned with the map or lying flat; a pin or
+  /// a dot) is a symbol layer of its own, and the layers keep their order.
   final int zIndex;
 
-  /// How opaque the marker and its label are, from 0 (not drawn) to 1.
+  /// How opaque the marker and its label are, from 0 to 1. A marker of
+  /// opacity 0 is left out: it is not drawn or hit, keeps no label away
+  /// and, with clusters, is not counted in them.
   final double opacity;
 
   /// What the marker stays when the list of markers is built again: a
@@ -534,11 +552,20 @@ class MarkerLayer extends VectorTileLayer {
   @override
   MapStyle get effectiveStyle => _built.$2;
 
-  /// The marker a feature of [data] stands for, or null for a cluster.
+  /// The marker a feature of [data] (or of a hit on the layer) stands for,
+  /// or null for a cluster.
   MapPin? markerOf(MapFeature feature) {
+    // Without clusters: the marker drawn where the hit is, also while the
+    // layer waits to draw a new list.
+    final drawn = drawnPins[feature];
+    if (drawn != null) return drawn;
     final id = feature.id;
     return id is int && id >= 0 && id < markers.length ? markers[id] : null;
   }
+
+  /// The pins of the features of hits on markers drawn without clusters.
+  @internal
+  static final drawnPins = Expando<MapPin>('drawn markers');
 }
 
 /// What was made of the markers of the last few [MarkerLayer]s.
@@ -597,6 +624,9 @@ class _MarkerCache {
     var translucent = false;
     for (var i = 0; i < layer.markers.length; i++) {
       final marker = layer.markers[i];
+      // Not drawn, not hit, keeps no label away, and not counted in a
+      // cluster, as without clusters.
+      if (marker.opacity <= 0) continue;
       var icon = icons.indexOf(marker.icon);
       if (icon < 0) {
         icon = icons.length;

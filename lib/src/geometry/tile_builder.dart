@@ -1070,6 +1070,9 @@ class _TileBuilder {
     final iconOf = iconExpression == null
         ? null
         : compiledExpression(iconExpression);
+    // Which images the sprite sheet has: a `coalesce` of images passes over
+    // those it lacks. Without a sprite sheet every name counts.
+    final hasImage = job.sprites?.containsKey;
     // What a label looks like, at the zoom its picture is drawn for: worked
     // out for each feature where it depends on the feature.
     final lookZoom = zoom + 0.5;
@@ -1095,7 +1098,7 @@ class _TileBuilder {
       final text = labelTextOf(layer, feature, zoom: zoom);
       final iconName = layer.iconImage;
       final icon = iconOf != null
-          ? iconOf.text(feature, zoom)
+          ? iconOf.text(feature, zoom, hasImage: hasImage)
           : iconName == null
           ? null
           : fillTemplate(iconName, (key) => feature[key]);

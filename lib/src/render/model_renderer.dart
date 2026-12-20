@@ -49,30 +49,98 @@ Future<Uint8List> readModelFile(ModelSource source, http.Client client) async {
   return _download(Uri.parse(source.url!), source.headers, client);
 }
 
-/// Reads a file that the `.gltf` file of [source] names, at [relative] to
-/// it: a buffer or a picture.
+/// Whether [name], a reference of a `.gltf` file to a file, is an address
+/// of its own: an absolute URI, or one that starts with `//` and takes only
+/// the scheme of the `.gltf` file's address.
+bool _isAddress(String name) => name.startsWith('//') || _scheme.hasMatch(name);
+
+final _scheme = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.\-]*:');
+
+/// Where the file is that a `.gltf` file at [base] names as [name] (as the
+/// importer hands it over, its percent-encoding undone): next to the
+/// `.gltf` file, or at its own address when [name] is one. The query of
+/// [base] (a signature, a key) is its own: a reference of a path has none.
+Uri resolveModelResource(Uri base, String name) => _isAddress(name)
+    ? base.resolveUri(Uri.parse(Uri.encodeFull(name)))
+    : base.resolveUri(Uri(path: name));
+
+/// The headers for [uri], a file that the `.gltf` file of [source] names:
+/// the headers of the source (a key, a token) on the server of the model
+/// only, not on another one.
+Map<String, String> modelResourceHeaders(ModelSource source, Uri uri) {
+  final url = source.url;
+  if (url == null) return const {};
+  final base = Uri.parse(url);
+  return base.scheme == uri.scheme &&
+          base.host == uri.host &&
+          base.port == uri.port
+      ? source.headers
+      : const {};
+}
+
+/// Reads a file that the `.gltf` file of [source] names as [name]: a buffer
+/// or a picture, next to it (on the server, among the assets) or at an
+/// address of its own.
 Future<Uint8List> readModelResource(
   ModelSource source,
-  String relative,
+  String name,
   http.Client client,
 ) async {
-  final reference = Uri(path: relative);
-  if (source.asset case final asset?) {
+  if (source.asset case final asset? when !_isAddress(name)) {
     // Asset names are looked up as written, not encoded.
-    final name = Uri.decodeFull(Uri(path: asset).resolveUri(reference).path);
-    final data = await (source.bundle ?? rootBundle).load(name);
+    final path = Uri.decodeFull(
+      Uri(path: asset).resolveUri(Uri(path: name)).path,
+    );
+    final data = await (source.bundle ?? rootBundle).load(path);
     return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
   }
-  if (source.url case final url?) {
-    // The query of the model's address (a signature, a key) is its own:
-    // a reference of a path has none.
-    return _download(
-      Uri.parse(url).resolveUri(reference),
-      source.headers,
-      client,
-    );
+  final url = source.url;
+  if (url == null && !_isAddress(name)) {
+    throw FormatException('A model in memory cannot name a file: $name');
   }
-  throw FormatException('A model in memory cannot name a file: $relative');
+  final uri = resolveModelResource(url == null ? Uri() : Uri.parse(url), name);
+  return _download(uri, modelResourceHeaders(source, uri), client);
+}
+
+/// Reads the files a `.gltf` file names for the importer, and keeps the
+/// first one that could not be read.
+///
+/// The importer does without a picture it cannot read: it draws a
+/// placeholder. The layer counts that as a model that failed to load
+/// ([check] throws), which it reports, and tries again when it was the
+/// network's failure.
+class GltfResources {
+  /// Reads the files of the `.gltf` file of [source] with [client].
+  GltfResources(this.source, this.client);
+
+  /// The model whose files are read.
+  final ModelSource source;
+
+  /// The client for files on a server.
+  final http.Client client;
+
+  (Object, StackTrace)? _failure;
+
+  /// Whether a file could not be read.
+  bool get failed => _failure != null;
+
+  /// Reads the file the `.gltf` file names as [name]; for the importer.
+  Future<Uint8List> read(String name) async {
+    try {
+      return await readModelResource(source, name, client);
+    } catch (error, stack) {
+      _failure ??= (error, stack);
+      rethrow;
+    }
+  }
+
+  /// Throws what kept the first file that could not be read from being
+  /// read, if one could not.
+  void check() {
+    if (_failure case (final error, final stack)) {
+      Error.throwWithStackTrace(error, stack);
+    }
+  }
 }
 
 Future<Uint8List> _download(
@@ -261,8 +329,14 @@ typedef ModelLoader =
 /// `.gltf` file and the files it names.
 Future<LoadedModel> importModel(ModelSource source, http.Client client) async {
   final bytes = await readModelFile(source, client);
-  void warn(GltfImportWarning warning) =>
-      debugPrint('flutter_gpu_map: $source: ${withoutSecrets('$warning')}');
+  final resources = GltfResources(source, client);
+  void warn(GltfImportWarning warning) {
+    // A file that could not be read fails the model and is reported as
+    // that; what the importer does instead does not matter.
+    if (resources.failed) return;
+    debugPrint('flutter_gpu_map: $source: ${withoutSecrets('$warning')}');
+  }
+
   if (isGlb(bytes)) {
     final prepared = prepareGlb(bytes);
     final root = await Node.fromGlbBytes(prepared.glb, onWarning: warn);
@@ -270,9 +344,12 @@ Future<LoadedModel> importModel(ModelSource source, http.Client client) async {
   }
   final root = await Node.fromGltfBytes(
     bytes,
-    resolveUri: (relative) => readModelResource(source, relative, client),
+    resolveUri: resources.read,
     onWarning: warn,
   );
+  // A picture that could not be read is a placeholder in [root]: the
+  // model failed, to be tried again.
+  resources.check();
   return LoadedModel.of(root, copyright: _gltfCopyright(bytes));
 }
 
@@ -296,6 +373,7 @@ class _Entry {
 /// The copies of one model file on the map, drawn together.
 class _Group {
   _Group(this.model) {
+    node.renderOrder = ModelRenderer.renderOrder;
     for (final part in model.parts) {
       final mesh = InstancedMesh(
         geometry: part.geometry,
@@ -304,8 +382,19 @@ class _Group {
       );
       _meshes.add(mesh);
       node.add(
-        Node(name: 'model part')..addComponent(InstancedMeshComponent(mesh)),
+        Node(name: 'model part')
+          ..renderOrder = ModelRenderer.renderOrder
+          ..addComponent(InstancedMeshComponent(mesh)),
       );
+    }
+  }
+
+  // Gives [node] and all nodes under it the render order of models: a
+  // node's order is its own, not its parent's.
+  static void _ordered(Node node) {
+    node.renderOrder = ModelRenderer.renderOrder;
+    for (final child in node.children) {
+      _ordered(child);
     }
   }
 
@@ -337,6 +426,7 @@ class _Group {
     }
     while (_copies.length < indices.length) {
       final copy = Node(name: 'model copy')..add(root.clone());
+      _ordered(copy);
       _copies.add(copy);
       node.add(copy);
     }
@@ -389,9 +479,14 @@ class _Group {
 
 /// The place a dragged model is held at.
 class _Held {
-  _Held(this.index, this.position);
+  _Held(this.model, this.index, this.position);
 
-  final int index;
+  /// The model, as the layer has it now.
+  MapModel model;
+
+  /// Where [model] is in the layer's models.
+  int index;
+
   LatLng position;
 
   /// Whether the finger has lifted: the place is held until the app gives
@@ -414,12 +509,24 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
     : _loader = loader ?? importModel,
       _now = clock ?? _stopwatchSeconds {
     node.name = 'models';
+    _models = List.of(layer.models, growable: false);
     _sourcesChanged();
   }
 
   final ModelLoader _loader;
   final double Function() _now;
   http.Client? _ownClient;
+
+  /// The `Node.renderOrder` of the models: above the ground of every layer
+  /// (`groundRenderOrder`, `order * 10` and the nine values above it) and
+  /// under the overlays (`overlayRenderOrder`, from 100000), so that the
+  /// translucent parts of a model, its glass, are drawn after the ground
+  /// behind them. Opaque parts are sorted by depth all the same.
+  static const double renderOrder = 99999;
+
+  /// The models as they were when the layer's list was last read: a copy,
+  /// so that a list the app changed in place is noticed too.
+  List<MapModel> _models = const [];
 
   /// The sources the models use, in the order they first appear.
   Set<ModelSource> _used = const {};
@@ -480,26 +587,71 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
 
   @override
   void didUpdateLayer(ModelLayer oldLayer) {
-    if (!identical(oldLayer.models, layer.models) &&
-        !listEquals(oldLayer.models, layer.models)) {
-      final before = _used;
-      _sourcesChanged();
-      if (!setEquals(before, _used)) _readyPending = true;
-      _groupsDirty = true;
-    }
+    _followModels();
     // A model that was dropped stays at its new place until the app has
     // had its say; now it has.
-    if (_held case final held?
-        when held.ended || held.index >= layer.models.length) {
-      _held = null;
-    }
+    if (_held case final held? when held.ended) _held = null;
     if (oldLayer.attribution != layer.attribution) host.layerMetadataChanged();
     _load();
     host.requestFrame();
   }
 
+  /// Whether the layer's models differ from those last read. The models
+  /// of an unchanged list are the same objects, which is quick to tell.
+  bool _modelsChanged() {
+    final models = layer.models, seen = _models;
+    if (models.length != seen.length) return true;
+    for (var i = 0; i < models.length; i++) {
+      final model = models[i], before = seen[i];
+      if (!identical(model, before) && model != before) return true;
+    }
+    return false;
+  }
+
+  /// Reads the layer's models again when they changed: in a new list, or
+  /// in the same list changed in place.
+  void _followModels() {
+    if (!_modelsChanged()) return;
+    _models = List.of(layer.models, growable: false);
+    final before = _used;
+    _sourcesChanged();
+    if (!setEquals(before, _used)) _readyPending = true;
+    _groupsDirty = true;
+    _followHeld();
+  }
+
   void _sourcesChanged() {
-    _used = {for (final model in layer.models) model.source};
+    _used = {for (final model in _models) model.source};
+  }
+
+  /// Finds the model held by a drag among the new models: by its value,
+  /// or, when the app changed it while the finger moves (moved it along),
+  /// by its value but its position; where it was first. Lets it go when it
+  /// is not among them.
+  void _followHeld() {
+    final held = _held;
+    if (held == null) return;
+    final models = _models, model = held.model;
+    int find(bool Function(MapModel other) same) {
+      if (held.index < models.length && same(models[held.index])) {
+        return held.index;
+      }
+      return models.indexWhere(same);
+    }
+
+    var index = find((other) => other == model);
+    if (index < 0) {
+      index = find(
+        (other) => other.copyWith(position: model.position) == model,
+      );
+    }
+    if (index < 0) {
+      _held = null;
+      return;
+    }
+    held
+      ..index = index
+      ..model = models[index];
   }
 
   /// Starts the loads that are due: files not asked for yet, and failed
@@ -563,7 +715,7 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
   /// in use. Files no model uses are let go, but for a few.
   void _syncGroups() {
     _groupsDirty = false;
-    final models = layer.models;
+    final models = _models;
     final indices = <ModelSource, List<int>>{};
     for (var i = 0; i < models.length; i++) {
       (indices[models[i].source] ??= []).add(i);
@@ -610,7 +762,7 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
     double size,
     double exaggeration,
   ) {
-    final model = layer.models[index];
+    final model = _models[index];
     final held = _held;
     return placeModel(
       viewport,
@@ -632,6 +784,7 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
   @override
   void frame(MapFrame frame) {
     _frame++;
+    _followModels();
     _load();
     if (_groupsDirty) _syncGroups();
 
@@ -659,9 +812,10 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
   @override
   MapHit? hitTest(MapViewport viewport, Offset point) {
     if (!isAttached) return null;
+    _followModels();
     final ray = viewport.rayThrough(point);
     final exaggeration = _exaggeration;
-    final models = layer.models;
+    final models = _models;
     ModelHit? nearest;
     var nearestT = double.infinity;
     for (var i = 0; i < models.length; i++) {
@@ -691,7 +845,13 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
       nearest = ModelHit(
         layer: layer,
         position: position,
-        altitude: y * metersPerUnit / (exaggeration > 0 ? exaggeration : 1),
+        // The height of the origin, drawn exaggerated as the terrain is,
+        // and the height above it in the model, which is not.
+        altitude:
+            (placement.y / (exaggeration > 0 ? exaggeration : 1) +
+                y -
+                placement.y) *
+            metersPerUnit,
         distance: t * metersPerUnit,
         model: models[i],
         index: i,
@@ -704,8 +864,9 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
   @override
   List<MapHit> featuresIn(MapViewport viewport, Rect area) {
     if (!isAttached) return const [];
+    _followModels();
     final exaggeration = _exaggeration;
-    final models = layer.models;
+    final models = _models;
     final found = <MapHit>[];
     for (var i = 0; i < models.length; i++) {
       final shape = _entries[models[i].source]?.model?.shape;
@@ -748,9 +909,10 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
   }
 
   MapLayerDrag? _drag(ModelHit hit, MapController controller, Offset point) {
+    _followModels();
     final index = hit.index;
     final model = hit.model;
-    final models = layer.models;
+    final models = _models;
     if (index >= models.length || models[index] != model) return null;
     final viewport = controller.viewport;
     if (viewport == null) return null;
@@ -780,8 +942,9 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
     }
 
     final held = _Held(
+      model,
       index,
-      _held?.index == index ? _held!.position : model.position,
+      _held?.model == model ? _held!.position : model.position,
     );
     _held = held;
     layer.onModelDragStart?.call(model);
@@ -793,7 +956,7 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
         if (position == null) return;
         held.position = position;
         host.requestFrame();
-        layer.onModelDrag?.call(model, position);
+        layer.onModelDrag?.call(held.model, position);
       },
       end: (finger) {
         if (!isAttached || !identical(_held, held)) return;
@@ -802,7 +965,7 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
           ..position = position
           ..ended = true;
         host.requestFrame();
-        layer.onModelDragEnd?.call(model, position);
+        layer.onModelDragEnd?.call(held.model, position);
       },
     );
   }

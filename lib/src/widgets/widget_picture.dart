@@ -14,14 +14,16 @@ typedef WidgetPicture = ({ui.Image image, Size size, double pixelRatio});
 /// direction, the media query, the localizations and the asset bundle of
 /// [context]. It is
 /// [size] large, or as large as it makes itself within [maxSize]. Images in
-/// it (`Image.asset`, `Image.network`) are waited for, frame after frame,
-/// for at most [wait]; the picture then shows what has arrived. Fonts are
-/// not waited for: a font the app loads itself must be there first.
+/// it (`Image.asset`, `Image.network`), and localizations that load
+/// asynchronously, are waited for, frame after frame, for at most [wait];
+/// the picture then shows what has arrived. Fonts are not waited for: a
+/// font the app loads itself must be there first.
 ///
 /// Throws an [ArgumentError] for a [size] or [pixelRatio] that is not
-/// positive, a [StateError] when [context] is no longer mounted or the
-/// widget takes no room, and a [FlutterError] with the first error the
-/// widget reported while it was built, laid out or painted.
+/// positive, a [StateError] when [context] is no longer mounted, its
+/// localizations did not load within [wait], or the widget takes no room,
+/// and a [FlutterError] with the first error the widget reported while it
+/// was built, laid out or painted.
 Future<WidgetPicture> pictureOfWidget(
   Widget widget, {
   required BuildContext context,
@@ -72,8 +74,21 @@ Future<WidgetPicture> pictureOfWidget(
   if (Directionality.maybeOf(context) case final direction?) {
     tree = Directionality(textDirection: direction, child: tree);
   }
+  // A `Localizations` builds nothing until its delegates have loaded, which
+  // some do asynchronously: the widget is there once this has built.
+  var localized = true;
   if (Localizations.maybeLocaleOf(context) != null) {
-    tree = Localizations.override(context: context, child: tree);
+    localized = false;
+    final inner = tree;
+    tree = Localizations.override(
+      context: context,
+      child: Builder(
+        builder: (_) {
+          localized = true;
+          return inner;
+        },
+      ),
+    );
   }
 
   final room = size ?? maxSize;
@@ -128,8 +143,10 @@ Future<WidgetPicture> pictureOfWidget(
       ..flushPaint();
   });
 
-  /// Whether an image of the widget has not arrived yet.
+  /// Whether the localizations or an image of the widget have not arrived
+  /// yet.
   bool waiting() {
+    if (!localized) return true;
     var found = false;
     void visit(Element element) {
       if (found) return;
@@ -159,6 +176,12 @@ Future<WidgetPicture> pictureOfWidget(
         ErrorDescription('${first.exception}'),
         ?first.context,
       ]);
+    }
+    if (!localized) {
+      throw StateError(
+        'The localizations of the context of a marker icon did not load '
+        'in time ($wait).',
+      );
     }
     final laid = boundary.size;
     if (laid.isEmpty) {

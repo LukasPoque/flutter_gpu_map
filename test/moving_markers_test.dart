@@ -4,6 +4,9 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 import 'package:flutter_gpu_map/src/geometry/tile_builder.dart';
 import 'package:flutter_gpu_map/src/labels/label_atlas.dart';
+import 'package:flutter_gpu_map/src/labels/label_placer.dart';
+import 'package:flutter_gpu_map/src/labels/marker_atlas.dart';
+import 'package:flutter_gpu_map/src/labels/marker_set.dart';
 import 'package:flutter_gpu_map/src/render/marker_renderer.dart';
 import 'package:flutter_gpu_map/src/render/vector_tile_renderer.dart';
 import 'package:flutter_scene/scene.dart' show Scene;
@@ -46,6 +49,17 @@ class _Host implements MapLayerHost {
   void report(MapEvent event) => events.add(event);
 }
 
+/// Pictures without a GPU: every icon 20 by 30 logical pixels, every text
+/// 50 by 20.
+class _AnyCells implements MarkerCells {
+  @override
+  MarkerCell? iconCell(MarkerIcon icon) =>
+      const MarkerCell(0, 0, 0.2, 0.3, 20, 30);
+
+  @override
+  MarkerCell? textCell(String text) => const MarkerCell(0.5, 0, 1, 0.2, 50, 20);
+}
+
 const _berlin = LatLng(52.52, 13.40);
 const _size = Size(800, 600);
 
@@ -68,6 +82,22 @@ Future<void> _withoutMaterials(Future<void> Function() body) async {
   } finally {
     FlutterError.onError = previous;
   }
+}
+
+/// Places the markers of [renderer] as the map does after the frames of
+/// its layers: without a GPU the renderer draws nothing and hands nothing
+/// to the placement, and a marker the placement does not show takes no tap.
+void _placeMarkers(MarkerRenderer renderer, MapViewport viewport) {
+  final set = renderer.markerSet;
+  var dx = set.originX - viewport.centerX;
+  dx -= dx.roundToDouble();
+  LabelPlacer().place([
+    LayerLabels()..add(
+      set,
+      dx * WebMercator.worldSize,
+      -(set.originY - viewport.centerY) * WebMercator.worldSize,
+    ),
+  ], viewport);
 }
 
 void main() {
@@ -285,6 +315,7 @@ void main() {
         expect(renderer.layerLabels.tiles, isEmpty, reason: 'not drawn');
 
         final viewport = controller.viewport!;
+        _placeMarkers(renderer, viewport);
         final at = controller.latLngToScreen(_berlin)!;
         // On the pin, a little above its tip.
         final hit = renderer.hitTest(viewport, at - const Offset(0, 15));
@@ -434,6 +465,400 @@ void main() {
       expect(droppedAt, isNotNull);
       expect(MarkerLayer.dropped[pin], isTrue);
       MarkerLayer.dropped[pin] = null;
+    });
+  });
+
+  group('MarkerRenderer, more', () {
+    /// A renderer of [layer] on a map without a GPU, with its picture made.
+    Future<(MarkerRenderer, MapController, _Host, MapFrame Function())> started(
+      WidgetTester tester,
+      MarkerLayer layer, {
+      double pixelRatio = 2,
+    }) async {
+      final controller = MapController(
+        camera: const MapCamera(center: _berlin, zoom: 15),
+      )..attach(_size, minZoom: 0, maxZoom: 22, maxPitch: 60);
+      addTearDown(controller.dispose);
+      final renderer = layer.createRenderer() as MarkerRenderer;
+      final host = _Host(controller);
+      renderer.attach(host);
+      MapFrame frame() => MapFrame(
+        viewport: controller.viewport!,
+        deltaSeconds: 0.05,
+        pixelRatio: pixelRatio,
+      );
+      renderer.frame(frame());
+      await tester.runAsync(() async {
+        for (var i = 0; i < 100 && renderer.markerSet.length == 0; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          renderer.frame(frame());
+        }
+      });
+      return (renderer, controller, host, frame);
+    }
+
+    /// Runs [body] with the lines `debugPrint` prints kept in [lines].
+    Future<void> printing(
+      List<String> lines,
+      Future<void> Function() body,
+    ) async {
+      final previous = debugPrint;
+      debugPrint = (message, {wrapWidth}) => lines.add(message ?? '');
+      try {
+        await body();
+      } finally {
+        debugPrint = previous;
+      }
+    }
+
+    testWidgets('a marker the placement does not show takes no tap', (
+      tester,
+    ) async {
+      await _withoutMaterials(() async {
+        const pin = MapPin(position: _berlin);
+        final (renderer, controller, _, _) = await started(
+          tester,
+          const MarkerLayer(markers: [pin]),
+        );
+        final viewport = controller.viewport!;
+        final at = controller.latLngToScreen(_berlin)! - const Offset(0, 15);
+        // Not placed yet: not shown, so not drawn.
+        expect(renderer.markerSet.shown[0], 0);
+        expect(renderer.hitTest(viewport, at), isNull);
+        expect(renderer.featuresIn(viewport, Offset.zero & _size), isEmpty);
+        _placeMarkers(renderer, viewport);
+        expect(renderer.hitTest(viewport, at), isA<MapFeatureHit>());
+        expect(
+          renderer.featuresIn(viewport, Offset.zero & _size),
+          hasLength(1),
+        );
+        renderer.dispose();
+      });
+    });
+
+    testWidgets('a tap while the set waits for a new picture names the '
+        'marker that is drawn there', (tester) async {
+      await _withoutMaterials(() async {
+        const a = MapPin(position: _berlin, id: 'a');
+        const b = MapPin(position: LatLng(52.521, 13.40), id: 'b');
+        final (renderer, controller, _, frame) = await started(
+          tester,
+          const MarkerLayer(markers: [a, b]),
+        );
+        expect(renderer.markerSet.length, 2);
+        _placeMarkers(renderer, controller.viewport!);
+        // A new marker comes first in the list, with an icon the picture
+        // does not hold: the set keeps showing a and b meanwhile.
+        const c = MapPin(
+          position: LatLng(52.519, 13.40),
+          icon: MarkerIcon.dot(color: ui.Color(0xFF00FF00)),
+          id: 'c',
+        );
+        final layer = MarkerLayer(markers: const [c, a, b]);
+        renderer.updateLayer(layer);
+        renderer.frame(frame());
+        expect(renderer.markerSet.pinAt(1), b, reason: 'still the old set');
+        // The user taps the pin of b, which is drawn there.
+        final at = controller.latLngToScreen(b.position)!;
+        final hit =
+            renderer.hitTest(controller.viewport!, at - const Offset(0, 15))
+                as MapFeatureHit;
+        expect(hit.layer, same(layer));
+        // GpuMap gives the hit to `hit.layer.handleTap`, which asks
+        // `markerOf`: the pin the user tapped is b.
+        expect(layer.markerOf(hit.feature!), b);
+        renderer.dispose();
+      });
+    });
+
+    testWidgets('a list changed in place, as the docs of onMarkerDragEnd '
+        'show, moves the marker', (tester) async {
+      await _withoutMaterials(() async {
+        final pins = [const MapPin(position: _berlin, draggable: true)];
+        void dropped(MapPin marker, LatLng position) {}
+        final (renderer, _, _, frame) = await started(
+          tester,
+          MarkerLayer(markers: pins, onMarkerDragEnd: dropped),
+        );
+        expect(renderer.markerSet.length, 1);
+        const there = LatLng(52.53, 13.41);
+        // `onMarkerDragEnd: (marker, position) => setState(() {
+        //   pins[pins.indexOf(marker)] = MapPin(position: position, ...);
+        // })`, and the build makes the layer again with `pins`.
+        pins[pins.indexOf(pins.first)] = const MapPin(
+          position: there,
+          draggable: true,
+        );
+        renderer.updateLayer(
+          MarkerLayer(markers: pins, onMarkerDragEnd: dropped),
+        );
+        for (var i = 0; i < 10; i++) {
+          renderer.frame(frame());
+        }
+        // The layer with clusters takes the change (it compares a copy of
+        // the list), and so does the one without.
+        expect(renderer.markerSet.pinAt(0).position, there);
+        renderer.dispose();
+      });
+    });
+
+    testWidgets('more icons than one picture holds: the markers whose icons '
+        'fit show, the picture is made once, and it is said once', (
+      tester,
+    ) async {
+      final lines = <String>[];
+      await printing(lines, () async {
+        await _withoutMaterials(() async {
+          // Photos of 64 logical pixels on a screen of 3 pixels per logical
+          // pixel: 400 fit into 4096 by 4096 pixels.
+          final pins = [
+            for (var i = 0; i < 450; i++)
+              MapPin(
+                position: LatLng(52.52 + i * 1e-5, 13.40),
+                icon: MarkerIcon.dot(size: 64, color: ui.Color(0xFF000000 | i)),
+              ),
+          ];
+          final (renderer, controller, host, frame) = await started(
+            tester,
+            MarkerLayer(markers: pins),
+            pixelRatio: 3,
+          );
+          final builds = host.frames;
+          await tester.runAsync(() async {
+            for (var i = 0; i < 20; i++) {
+              await Future<void>.delayed(const Duration(milliseconds: 20));
+              renderer.frame(frame());
+            }
+          });
+          expect(renderer.markerSet.length, 450);
+          expect(renderer.waitsForMarkers, isFalse);
+          expect(host.frames, builds, reason: 'no picture made again');
+          // The first ones fit; the last ones are left out: not drawn, not
+          // hit, and they keep no label away.
+          final viewport = controller.viewport!;
+          _placeMarkers(renderer, viewport);
+          final set = renderer.markerSet;
+          expect(set.sprites.first.icon, isNotNull);
+          expect(set.sprites.last.icon, isNull);
+          expect(set.shown.last, 0);
+          final last = controller.latLngToScreen(pins.last.position)!;
+          final hit = renderer.hitTest(viewport, last) as MapFeatureHit?;
+          expect(hit == null || hit.feature!.id != 449, isTrue);
+          // A text more makes a new picture, but says nothing again.
+          renderer.updateLayer(
+            MarkerLayer(
+              markers: [
+                ...pins.take(449),
+                MapPin(position: pins.last.position, label: 'More'),
+              ],
+            ),
+          );
+          await tester.runAsync(() async {
+            for (var i = 0; i < 100 && set.pinAt(449).label == null; i++) {
+              await Future<void>.delayed(const Duration(milliseconds: 20));
+              renderer.frame(frame());
+            }
+          });
+          expect(set.pinAt(449).label, 'More');
+          renderer.dispose();
+        });
+      });
+      expect(lines.where((line) => line.contains('flutter_gpu_map')), [
+        allOf(contains('50 markers are left out'), contains('icons')),
+      ]);
+    });
+
+    testWidgets('texts that do not fit are said once, not with every '
+        'picture', (tester) async {
+      final lines = <String>[];
+      await printing(lines, () async {
+        await _withoutMaterials(() async {
+          final pins = [
+            for (var i = 0; i < 3000; i++)
+              MapPin(
+                position: LatLng(52.52 + i * 1e-6, 13.40),
+                label: 'A long name of a place $i',
+              ),
+          ];
+          final (renderer, _, _, frame) = await started(
+            tester,
+            MarkerLayer(markers: pins, labelSize: 40),
+            pixelRatio: 3,
+          );
+          expect(renderer.markerSet.length, 3000);
+          // Another text: another picture, and the same texts left out.
+          renderer.updateLayer(
+            MarkerLayer(
+              markers: [
+                ...pins.skip(1),
+                const MapPin(position: _berlin, label: 'New'),
+              ],
+              labelSize: 40,
+            ),
+          );
+          await tester.runAsync(() async {
+            for (
+              var i = 0;
+              i < 100 && renderer.markerSet.pinAt(2999).label != 'New';
+              i++
+            ) {
+              await Future<void>.delayed(const Duration(milliseconds: 20));
+              renderer.frame(frame());
+            }
+          });
+          expect(renderer.markerSet.pinAt(2999).label, 'New');
+          renderer.dispose();
+        });
+      });
+      expect(lines.where((line) => line.contains('flutter_gpu_map')), [
+        allOf(contains('without their texts'), contains('4096')),
+      ]);
+    });
+
+    testWidgets('after one picture failed, new markers still show', (
+      tester,
+    ) async {
+      final errors = <FlutterErrorDetails>[];
+      await _withoutMaterials(() async {
+        final previous = FlutterError.onError;
+        FlutterError.onError = (details) {
+          if ('${details.context}'.contains('pictures of markers')) {
+            errors.add(details);
+            return;
+          }
+          previous?.call(details);
+        };
+        // An icon whose picture the app released too early.
+        final image = (await tester.runAsync(() async {
+          final recorder = ui.PictureRecorder();
+          ui.Canvas(recorder).drawRect(
+            const Rect.fromLTWH(0, 0, 4, 4),
+            ui.Paint()..color = const ui.Color(0xFFFF0000),
+          );
+          return recorder.endRecording().toImage(4, 4);
+        }))!;
+        final icon = MarkerIcon.image(image, size: 4);
+        image.dispose();
+        final broken = MarkerLayer(
+          markers: [MapPin(position: _berlin, icon: icon)],
+        );
+        final (renderer, _, _, frame) = await started(tester, broken);
+        expect(errors, hasLength(1), reason: 'the picture failed');
+        // Nothing to wait for. (`isLoading` also waits for the material, which
+        // does not load without a GPU.)
+        expect(renderer.waitsForMarkers, isFalse);
+        // The same markers again are not tried again.
+        renderer.updateLayer(MarkerLayer(markers: broken.markers));
+        await tester.runAsync(() async {
+          for (var i = 0; i < 5; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            renderer.frame(frame());
+          }
+        });
+        expect(errors, hasLength(1));
+        // The app gives the layer markers with a sound icon.
+        renderer.updateLayer(
+          const MarkerLayer(markers: [MapPin(position: _berlin)]),
+        );
+        await tester.runAsync(() async {
+          for (var i = 0; i < 50 && renderer.markerSet.length == 0; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            renderer.frame(frame());
+          }
+        });
+        expect(renderer.markerSet.length, 1);
+        renderer.dispose();
+      });
+    });
+  });
+
+  group('MarkerLayer with clusters, more', () {
+    /// The sprites of the tile of [layer] around Berlin at zoom 16, in the
+    /// order they are drawn.
+    Future<List<LabelSprite>> spritesOf(
+      WidgetTester tester,
+      MarkerLayer layer,
+    ) async {
+      final style = layer.effectiveStyle;
+      final id = _tileOf(_berlin, 16);
+      final bytes = await tester.runAsync(() => layer.data.tile(id));
+      final mesh = buildTileMesh(
+        TileBuildJob(bytes: bytes!, tile: id, styleZoom: 16, style: style),
+      );
+      final atlas = await tester.runAsync(
+        () => buildLabelAtlas(
+          mesh.labels,
+          style,
+          16,
+          pixelRatio: 1,
+          sprites: style.images,
+          maxOverlapping: 100,
+        ),
+      );
+      return atlas!.sprites;
+    }
+
+    testWidgets('the z order holds across kinds of markers without '
+        'clusters, within one kind with them', (tester) async {
+      const pins = [
+        MapPin(position: _berlin, label: 'Low'),
+        // A bus turned with the map, in front of everything else.
+        MapPin(
+          position: LatLng(52.5201, 13.4002),
+          label: 'High',
+          rotation: 90,
+          zIndex: 5,
+        ),
+        // A dot, behind everything else.
+        MapPin(
+          position: LatLng(52.5202, 13.4001),
+          label: 'Dot',
+          icon: MarkerIcon.dot(),
+          zIndex: -5,
+        ),
+      ];
+      // Without clusters: by z order, whatever the kind.
+      final set = MarkerSet()..update(pins, _AnyCells());
+      expect(
+        [for (final i in set.drawOrder) pins[i].label],
+        ['Dot', 'Low', 'High'],
+      );
+      // With clusters each kind is a symbol layer of its own, and the
+      // layers keep their order: turned pins, then upright pins, then dots.
+      final sprites = await spritesOf(
+        tester,
+        const MarkerLayer(markers: pins, cluster: MapClustering(maxZoom: 12)),
+      );
+      expect(sprites.map((s) => s.text), ['High', 'Low', 'Dot']);
+    });
+
+    testWidgets('a marker of opacity 0 is left out of the tiles', (
+      tester,
+    ) async {
+      const pins = [
+        MapPin(position: _berlin, label: 'Ghost', opacity: 0),
+        MapPin(position: LatLng(52.5201, 13.4002), label: 'Seen'),
+      ];
+      final layer = MarkerLayer(
+        markers: pins,
+        cluster: const MapClustering(maxZoom: 12),
+      );
+      final sprites = await spritesOf(tester, layer);
+      // Not drawn, so not hit, and it keeps no label away.
+      expect(sprites.map((s) => s.text), ['Seen']);
+      // Its feature is not in the data, and the others keep their place in
+      // the list as their id.
+      expect(layer.data.features, hasLength(1));
+      expect(layer.markerOf(layer.data.features.single), pins[1]);
+      // Nor is it counted in a cluster.
+      final far = MarkerLayer(
+        markers: const [
+          MapPin(position: _berlin, opacity: 0),
+          MapPin(position: _berlin),
+        ],
+        cluster: const MapClustering(minPoints: 2),
+      );
+      expect(far.data.features, hasLength(1));
     });
   });
 

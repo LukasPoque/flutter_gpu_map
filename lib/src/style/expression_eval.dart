@@ -13,7 +13,8 @@ import 'zoom_value.dart';
 // which the tile builder calls for every feature. Errors do not throw (a
 // tile can have thousands of features without the property a value
 // reads): a closure that fails returns [_failed] and notes why in its
-// scope.
+// scope. Numbers are JavaScript's: whole numbers are computed as doubles,
+// so they neither wrap around nor divide by zero with an exception.
 
 typedef _Eval = Object? Function(ExpressionScope scope);
 
@@ -45,6 +46,11 @@ final class ExpressionScope {
   /// The zoom the feature is drawn at.
   double zoom = 0;
 
+  /// Whether the image of a name is there (in the sprite sheet), or null
+  /// when every image counts as there: a `coalesce` passes over images that
+  /// are not.
+  bool Function(String name)? hasImage;
+
   /// Why the evaluation failed, if it did.
   String? error;
 
@@ -73,15 +79,39 @@ final class ExpressionScope {
     error ??= message;
     return _failed;
   }
+
+  /// Whether the image [name] is there.
+  bool imageThere(String name) => hasImage?.call(name) ?? true;
+}
+
+/// [eval] for [scope], with anything it throws turned into a failure: one
+/// feature must not break the tile it is built in.
+Object? _guarded(_Eval eval, ExpressionScope scope) {
+  try {
+    return eval(scope);
+  } catch (error) {
+    return scope.fail('$error');
+  }
 }
 
 final _compiled = Expando<CompiledExpression>('compiled expressions');
+final _compiledForColors = Expando<CompiledExpression>(
+  'compiled expressions of colors',
+);
 
 /// [expression] compiled, once per expression object. Throws an
 /// [ArgumentError] for an operator that is not known or a wrong number of
 /// arguments.
 CompiledExpression compiledExpression(Expression expression) =>
     _compiled[expression] ??= _Compiler().compile(expression);
+
+/// [expression] compiled for a color: CSS color texts among its outputs
+/// are read once, here, rather than for every feature. Otherwise as
+/// [compiledExpression].
+CompiledExpression compiledColorExpression(Expression expression) =>
+    _compiledForColors[expression] ??= _Compiler(
+      colors: true,
+    ).compile(expression);
 
 /// An expression ready to be evaluated.
 final class CompiledExpression {
@@ -106,7 +136,11 @@ final class CompiledExpression {
   final _scope = ExpressionScope();
 
   /// The value for [feature] (or for no feature) at [zoom], or [_failed].
-  Object? _run(MvtFeature? feature, double zoom) {
+  Object? _run(
+    MvtFeature? feature,
+    double zoom, [
+    bool Function(String name)? hasImage,
+  ]) {
     final scope = _scope
       ..feature = feature
       ..properties = const {}
@@ -114,8 +148,9 @@ final class CompiledExpression {
       ..type = feature?.type ?? GeometryType.unknown
       ..state = feature?.state ?? const {}
       ..zoom = zoom
+      ..hasImage = hasImage
       ..error = null;
-    return _eval(scope);
+    return _guarded(_eval, scope);
   }
 
   /// See [Expression.evaluate].
@@ -126,6 +161,7 @@ final class CompiledExpression {
     GeometryType geometryType = GeometryType.unknown,
     Map<String, Object?> state = const {},
     double zoom = 0,
+    Set<String>? availableImages,
   }) {
     final scope = ExpressionScope()
       ..feature = feature
@@ -133,8 +169,9 @@ final class CompiledExpression {
       ..id = feature != null ? feature.id : id
       ..type = feature?.type ?? geometryType
       ..state = feature != null ? feature.state : state
-      ..zoom = zoom;
-    final value = _eval(scope);
+      ..zoom = zoom
+      ..hasImage = availableImages?.contains;
+    final value = _guarded(_eval, scope);
     if (identical(value, _failed)) {
       throw ExpressionException(scope.error ?? 'The expression failed.');
     }
@@ -155,8 +192,13 @@ final class CompiledExpression {
   bool test(MvtFeature feature, double zoom) => _run(feature, zoom) == true;
 
   /// The text for [feature] at [zoom], or null when it is empty.
-  String? text(MvtFeature? feature, double zoom) {
-    final value = _run(feature, zoom);
+  /// [hasImage] says which images are there, for an icon name.
+  String? text(
+    MvtFeature? feature,
+    double zoom, {
+    bool Function(String name)? hasImage,
+  }) {
+    final value = _run(feature, zoom, hasImage);
     if (identical(value, _failed) || value == null) return null;
     final text = stringOf(value).trim();
     return text.isEmpty ? null : text;
@@ -188,8 +230,8 @@ String _arrayTypeName(List list) {
       break;
     }
   }
+  // An empty list is an array of values, of length 0.
   item ??= 'value';
-  if (list.isEmpty) return 'array';
   return 'array<$item, ${list.length}>';
 }
 
@@ -217,10 +259,15 @@ String stringOf(Object? value) => switch (value) {
   final String text => text,
   final num number => numberToString(number),
   final Color color => colorToString(color),
-  final List list => jsonEncode(_jsonValue(list)),
-  final Map map => jsonEncode(_jsonValue(map)),
+  final List list => _jsonText(list),
+  final Map map => _jsonText(map),
   _ => '$value',
 };
+
+/// [value] as JavaScript's `JSON.stringify` writes it: numbers that are not
+/// finite as `null`, whole numbers without a point.
+String _jsonText(Object? value) =>
+    jsonEncode(_jsonValue(value), toEncodable: (object) => '$object');
 
 Object? _jsonValue(Object? value) => switch (value) {
   final List list => [for (final item in list) _jsonValue(item)],
@@ -228,10 +275,15 @@ Object? _jsonValue(Object? value) => switch (value) {
     for (final entry in map.entries) '${entry.key}': _jsonValue(entry.value),
   },
   final Color color => colorToString(color),
+  final double number when !number.isFinite => null,
   final double number when number == number.truncateToDouble() =>
     number.abs() < 1e21 ? number.toInt() : number,
   _ => value,
 };
+
+/// [value] as JavaScript's `String` makes it, for looking for it in a text:
+/// null is `null`.
+String _jsString(Object? value) => value == null ? 'null' : stringOf(value);
 
 /// [value] as a color: a color, a CSS color text, or a list of `r, g, b`
 /// (0 to 255) and an alpha (0 to 1). Null for anything else.
@@ -399,9 +451,15 @@ String formatNumber(num value, {int? min, int? max, String? currency}) {
     'JPY' || 'KRW' || 'VND' || 'CLP' || 'ISK' => 0,
     _ => 2,
   };
-  final low = (min ?? (code == null ? 0 : digits)).clamp(0, 20);
-  final high = math.max(max ?? math.max(digits, low), low).clamp(0, 20);
-  if (!value.isFinite) return numberToString(value);
+  // The digits after the point as Intl.NumberFormat chooses them: a
+  // maximum below the default minimum lowers the minimum, a minimum above
+  // the default maximum raises the maximum.
+  final lowDefault = code == null ? 0 : digits;
+  final highDefault = math.max(digits, lowDefault);
+  final low = (min ?? math.min(lowDefault, max ?? lowDefault)).clamp(0, 20);
+  final high = math.max(max ?? math.max(highDefault, low), low).clamp(0, 20);
+  // Beyond 1e21 a fixed point text is no longer exact; JavaScript's own.
+  if (!value.isFinite || value.abs() >= 1e21) return numberToString(value);
   // Half way rounds away from zero.
   final scale = math.pow(10, high);
   final rounded = (value.abs() * scale).roundToDouble() / scale;
@@ -437,17 +495,35 @@ String formatNumber(num value, {int? min, int? max, String? currency}) {
 
 // --------------------------------------------------------------- compiler
 
-/// A variable of a `let`, and whether it reads the feature or the zoom.
-typedef _Binding = ({_Eval eval, bool feature, bool zoom, bool state});
+/// A variable of a `let`, and whether it reads the feature, the zoom, the
+/// state or which images there are.
+typedef _Binding = ({
+  _Eval eval,
+  bool feature,
+  bool zoom,
+  bool state,
+  bool images,
+});
 
 final class _Compiler {
-  // What the expression compiled so far reads.
-  bool _feature = false, _zoom = false, _state = false;
+  _Compiler({this.colors = false});
+
+  /// Whether the expression gives a color: CSS color texts among its
+  /// outputs are then read here, once.
+  final bool colors;
+
+  // What the expression compiled so far reads; [_images]: which images
+  // there are, in a `coalesce` of images.
+  bool _feature = false, _zoom = false, _state = false, _images = false;
+
+  // Whether the argument compiled last is a constant, and its value.
+  bool _wasConstant = false;
+  Object? _constantValue;
 
   final _variables = <Map<String, _Binding>>[];
 
   CompiledExpression compile(Expression expression) {
-    final eval = _compile(expression);
+    final eval = _output(expression);
     return CompiledExpression._(
       eval,
       readsFeature: _feature,
@@ -458,22 +534,45 @@ final class _Compiler {
 
   /// Compiles an argument: an expression, or a plain value.
   _Eval _compile(Object? argument) {
+    _wasConstant = false;
     if (argument is! Expression) {
+      _wasConstant = true;
+      _constantValue = argument;
       return (_) => argument;
     }
     // Parts that read neither the feature nor the zoom are worked out
     // once, here.
-    final feature = _feature, zoom = _zoom, state = _state;
-    _feature = _zoom = _state = false;
+    final feature = _feature, zoom = _zoom, state = _state, images = _images;
+    _feature = _zoom = _state = _images = false;
     final eval = _node(argument);
-    final constant = !_feature && !_zoom;
+    final constant = !_feature && !_zoom && !_images;
     _feature |= feature;
     _zoom |= zoom;
     _state |= state;
+    _images |= images;
+    _wasConstant = false;
     if (!constant) return eval;
-    final value = eval(ExpressionScope());
+    // A part that fails stays as it is and fails for every feature.
+    final value = _guarded(eval, ExpressionScope());
     if (identical(value, _failed)) return eval;
+    _wasConstant = true;
+    _constantValue = value;
     return (_) => value;
+  }
+
+  /// Compiles an argument whose value can be the value of the whole
+  /// expression: an output of `case`, `match`, `step`, `interpolate`,
+  /// `coalesce` or `let`. Where the expression gives a color, or [color]
+  /// says the output is one, a CSS color text is read here.
+  _Eval _output(Object? argument, {bool color = false}) {
+    final eval = _compile(argument);
+    if (!(colors || color) || !_wasConstant) return eval;
+    final value = _constantValue;
+    if (value is! String) return eval;
+    final parsed = parseCssColor(value);
+    if (parsed == null) return eval;
+    _constantValue = parsed;
+    return (_) => parsed;
   }
 
   static void _arity(String name, List<Object?> args, int min, [int? max]) {
@@ -541,13 +640,27 @@ final class _Compiler {
         return (_) => math.ln2;
       case 'coalesce':
         _arity(name, args, 1);
-        final values = args.map(_compile).toList();
+        final values = [for (final arg in args) _output(arg)];
+        // An image that is not there gives way to the next value, as in
+        // MapLibre; when the last one is such an image, the first one
+        // asked for is the value.
+        final images = [
+          for (final arg in args) arg is Expression && arg.name == 'image',
+        ];
+        if (images.contains(true)) _images = true;
         return (scope) {
-          for (final value in values) {
-            final v = value(scope);
+          String? asked;
+          Object? v;
+          for (var i = 0; i < values.length; i++) {
+            v = values[i](scope);
+            if (identical(v, _failed)) return v;
+            if (images[i] && v is String && !scope.imageThere(v)) {
+              asked ??= v;
+              v = i == values.length - 1 ? asked : null;
+            }
             if (v != null) return v;
           }
-          return null;
+          return v;
         };
       case 'case':
         return _case(args);
@@ -651,21 +764,22 @@ final class _Compiler {
         return _numbers(args, (a, b) => a / b);
       case '%':
         _arity(name, args, 2, 2);
+        // JavaScript's remainder: NaN for a division by zero.
         return _numbers(args, (a, b) => a.remainder(b));
       case '^':
         _arity(name, args, 2, 2);
-        return _numbers(args, (a, b) => math.pow(a, b));
+        return _numbers(args, (a, b) => math.pow(a, b).toDouble());
       case 'sqrt':
         return _unary(name, args, (a) => math.sqrt(a));
       case 'abs':
         return _unary(name, args, (a) => a.abs());
       case 'ceil':
-        return _unary(name, args, (a) => a.toDouble().ceilToDouble());
+        return _unary(name, args, (a) => a.ceilToDouble());
       case 'floor':
-        return _unary(name, args, (a) => a.toDouble().floorToDouble());
+        return _unary(name, args, (a) => a.floorToDouble());
       case 'round':
         // Half way rounds away from zero, as in MapLibre.
-        return _unary(name, args, (a) => a.toDouble().roundToDouble());
+        return _unary(name, args, (a) => a.roundToDouble());
       case 'ln':
         return _unary(name, args, (a) => math.log(a));
       case 'log10':
@@ -697,9 +811,7 @@ final class _Compiler {
             if (number != null) return number;
             last = v;
           }
-          return scope.fail(
-            'Could not convert ${jsonEncode(_jsonValue(last))} to number.',
-          );
+          return scope.fail('Could not convert ${_jsonText(last)} to number.');
         };
       case 'to-string':
         _arity(name, args, 1, 1);
@@ -729,7 +841,7 @@ final class _Compiler {
           }
           return scope.fail(
             'Could not parse color from value '
-            "'${last is String ? last : jsonEncode(_jsonValue(last))}'",
+            "'${last is String ? last : _jsonText(last)}'",
           );
         };
       case 'number' || 'string' || 'boolean' || 'object':
@@ -797,13 +909,14 @@ final class _Compiler {
           }
           final a = values.length > 3 ? values[3] : 1;
           final [r, g, b, ...] = values;
-          if (r < 0 || r > 255 || g < 0 || g > 255 || b < 0 || b > 255) {
+          if (!(r >= 0 && r <= 255 && g >= 0 && g <= 255) ||
+              !(b >= 0 && b <= 255)) {
             return scope.fail(
               'Invalid rgba value [${values.join(', ')}]: \'r\', \'g\', and '
               '\'b\' must be between 0 and 255.',
             );
           }
-          if (a < 0 || a > 1) {
+          if (!(a >= 0 && a <= 1)) {
             return scope.fail(
               'Invalid rgba value [${values.join(', ')}]: \'a\' must be '
               'between 0 and 1.',
@@ -842,6 +955,7 @@ final class _Compiler {
           _feature |= binding.feature;
           _zoom |= binding.zoom;
           _state |= binding.state;
+          _images |= binding.images;
           return binding.eval;
         }
         throw ArgumentError('The variable "$variable" is not defined.');
@@ -864,12 +978,14 @@ final class _Compiler {
           return text.toString();
         };
       case 'image':
-        // The name of the image.
+        // The name of the image; none for an empty name.
         _arity(name, args, 1, 1);
         final value = _compile(args[0]);
         return (scope) {
           final v = value(scope);
-          return identical(v, _failed) || v == null ? v : stringOf(v);
+          if (identical(v, _failed) || v == null) return v;
+          final text = stringOf(v);
+          return text.isEmpty ? null : text;
         };
     }
     throw ArgumentError('The expression operator "$name" is not known.');
@@ -913,9 +1029,9 @@ final class _Compiler {
     final conditions = <_Eval>[], outputs = <_Eval>[];
     for (var i = 0; i + 1 < args.length; i += 2) {
       conditions.add(_compile(args[i]));
-      outputs.add(_compile(args[i + 1]));
+      outputs.add(_output(args[i + 1]));
     }
-    final fallback = _compile(args.last);
+    final fallback = _output(args.last);
     return (scope) {
       for (var i = 0; i < conditions.length; i++) {
         final v = conditions[i](scope);
@@ -951,9 +1067,9 @@ final class _Compiler {
             );
         }
       }
-      outputs.add(_compile(args[i + 1]));
+      outputs.add(_output(args[i + 1]));
     }
-    final fallback = _compile(args.last);
+    final fallback = _output(args.last);
     return (scope) {
       final v = input(scope);
       if (identical(v, _failed)) return v;
@@ -967,11 +1083,14 @@ final class _Compiler {
   }
 
   /// The stops and outputs of a `step` or `interpolate` from [from] on.
+  /// The outputs of an interpolation are numbers or colors: [colors] reads
+  /// CSS color texts among them here.
   (List<double>, List<_Eval>) _stops(
     String name,
     List<Object?> args,
-    int from,
-  ) {
+    int from, {
+    bool colors = false,
+  }) {
     final stops = <double>[];
     final outputs = <_Eval>[];
     for (var i = from; i + 1 < args.length; i += 2) {
@@ -986,7 +1105,7 @@ final class _Compiler {
         );
       }
       stops.add(stop.toDouble());
-      outputs.add(_compile(args[i + 1]));
+      outputs.add(_output(args[i + 1], color: colors));
     }
     return (stops, outputs);
   }
@@ -1013,9 +1132,15 @@ final class _Compiler {
         'with their outputs, not ${args.length} arguments.',
       );
     }
-    final input = _compile(args[0]);
-    final first = _compile(args[1]);
+    final first = _output(args[1]);
     final (stops, outputs) = _stops('step', args, 2);
+    // Without stops the first output, whatever the input; MapLibre needs
+    // at least one.
+    if (stops.isEmpty) {
+      _unread(args[0]);
+      return first;
+    }
+    final input = _compile(args[0]);
     return (scope) {
       final v = input(scope);
       if (identical(v, _failed)) return v;
@@ -1039,8 +1164,13 @@ final class _Compiler {
         '["cubic-bezier", x1, y1, x2, y2] first, not $curve.',
       );
     }
+    final (stops, outputs) = _stops(name, args, 2, colors: true);
+    // One stop is its output, whatever the input, as in MapLibre.
+    if (stops.length == 1) {
+      _unread(args[1]);
+      return outputs.single;
+    }
     final input = _compile(args[1]);
-    final (stops, outputs) = _stops(name, args, 2);
     return (scope) {
       final v = input(scope);
       if (identical(v, _failed)) return v;
@@ -1056,6 +1186,17 @@ final class _Compiler {
       if (identical(b, _failed)) return b;
       return _mix(scope, a, b, t);
     };
+  }
+
+  /// Compiles [argument], which is never worked out, for its errors alone:
+  /// what it reads does not count.
+  void _unread(Object? argument) {
+    final feature = _feature, zoom = _zoom, state = _state, images = _images;
+    _compile(argument);
+    _feature = feature;
+    _zoom = zoom;
+    _state = state;
+    _images = images;
   }
 
   static Object? _mix(ExpressionScope scope, Object? a, Object? b, double t) {
@@ -1122,7 +1263,7 @@ final class _Compiler {
       if (!_truthy(h)) return false;
       final error = _needleError(n);
       if (error != null) return scope.fail(error);
-      if (h is String) return h.contains(n is String ? n : stringOf(n));
+      if (h is String) return h.contains(_jsString(n));
       if (h is List) return h.any((item) => _equal(item, n));
       return scope.fail(
         'Expected second argument to be of type array or string, but found '
@@ -1151,7 +1292,7 @@ final class _Compiler {
       }
       if (h is String) {
         final runes = h.runes.toList();
-        final wanted = (n is String ? n : stringOf(n)).runes.toList();
+        final wanted = _jsString(n).runes.toList();
         for (var i = start; i + wanted.length <= runes.length; i++) {
           var same = true;
           for (var k = 0; k < wanted.length && same; k++) {
@@ -1284,6 +1425,22 @@ final class _Compiler {
       for (final option in [low, high, code]) {
         if (identical(option, _failed)) return option;
       }
+      // Intl.NumberFormat refuses digits that are not finite, and a
+      // minimum above the maximum.
+      for (final digits in [low, high]) {
+        if (digits is num && !digits.isFinite) {
+          return scope.fail(
+            'The fraction digits of "number-format" are out of range: '
+            '${numberToString(digits)}.',
+          );
+        }
+      }
+      if (low is num && high is num && low > high) {
+        return scope.fail(
+          'The minimum fraction digits of "number-format" are above its '
+          'maximum: ${numberToString(low)} > ${numberToString(high)}.',
+        );
+      }
       return formatNumber(
         v,
         min: low is num ? low.toInt() : null,
@@ -1307,47 +1464,53 @@ final class _Compiler {
         throw ArgumentError('A name of "let" is not a text: $name.');
       }
       // A value sees the variables around the let, not its siblings.
-      final feature = _feature, zoom = _zoom, state = _state;
-      _feature = _zoom = _state = false;
+      final feature = _feature, zoom = _zoom, state = _state, images = _images;
+      _feature = _zoom = _state = _images = false;
       final eval = _compile(args[i + 1]);
       bindings[name] = (
         eval: eval,
         feature: _feature,
         zoom: _zoom,
         state: _state,
+        images: _images,
       );
       _feature |= feature;
       _zoom |= zoom;
       _state |= state;
+      _images |= images;
     }
     _variables.add(bindings);
     try {
-      return _compile(args.last);
+      return _output(args.last);
     } finally {
       _variables.removeLast();
     }
   }
 
-  _Eval _unary(String name, List<Object?> args, num Function(num) apply) {
+  // Numbers are computed as doubles, as JavaScript computes them: whole
+  // numbers do not wrap around, and 10 and 10.0 give the same results.
+
+  _Eval _unary(String name, List<Object?> args, double Function(double) apply) {
     _arity(name, args, 1, 1);
     final value = _compile(args[0]);
     return (scope) {
       final v = value(scope);
       if (identical(v, _failed)) return v;
       if (v is! num) return scope.fail(_expected('number', v));
-      return apply(v);
+      return apply(v.toDouble());
     };
   }
 
-  _Eval _numbers(List<Object?> args, num Function(num, num) combine) {
+  _Eval _numbers(List<Object?> args, double Function(double, double) combine) {
     final values = args.map(_compile).toList();
     return (scope) {
-      num? result;
+      double? result;
       for (final value in values) {
         final v = value(scope);
         if (identical(v, _failed)) return v;
         if (v is! num) return scope.fail(_expected('number', v));
-        result = result == null ? v : combine(result, v);
+        final number = v.toDouble();
+        result = result == null ? number : combine(result, number);
       }
       return result;
     };
@@ -1412,7 +1575,11 @@ final class FeatureColor {
     if (expression == null || !expression.dependsOnFeature) {
       return FeatureColor._(value.at(zoom), null, zoom);
     }
-    return FeatureColor._(value.fallback, compiledExpression(expression), zoom);
+    return FeatureColor._(
+      value.fallback,
+      compiledColorExpression(expression),
+      zoom,
+    );
   }
 
   FeatureColor._(this.constant, this._compiled, this.zoom);

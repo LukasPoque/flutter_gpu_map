@@ -42,22 +42,32 @@ abstract interface class MarkerCells {
 /// that is not in it: markers that move, turn or fade need none.
 class MarkerAtlas implements MarkerCells {
   MarkerAtlas._(
-    this.pixels,
+    this._pixels,
     this.width,
     this.height,
     this.pixelRatio,
     this.style,
     this._icons,
     this._texts,
-    this._asked,
+    this._askedIcons,
+    this._askedTexts,
   );
 
-  /// The longest side of an atlas in physical pixels. Texts that do not fit
-  /// are left out.
+  /// The longest side of an atlas in physical pixels. Icons and texts that
+  /// do not fit are left out ([leftOut]).
   static const int maxSide = 4096;
 
-  /// Premultiplied RGBA pixels, [width] by [height].
-  final Uint8List pixels;
+  Uint8List? _pixels;
+
+  /// Premultiplied RGBA pixels, [width] by [height]. Throws a [StateError]
+  /// after [releasePixels].
+  Uint8List get pixels =>
+      _pixels ??
+      (throw StateError('The pixels of the marker picture were released.'));
+
+  /// Lets go of [pixels], once they are on the GPU: a picture of 4096 by
+  /// 4096 pixels holds 64 MB. The cells and [holds] stay.
+  void releasePixels() => _pixels = null;
 
   /// The size of the atlas in physical pixels.
   final int width, height;
@@ -70,8 +80,9 @@ class MarkerAtlas implements MarkerCells {
 
   final Map<MarkerIcon, MarkerCell> _icons;
   final Map<String, MarkerCell> _texts;
-  // The texts it was made for, also those that did not fit.
-  final Set<String> _asked;
+  // The icons and texts it was made for, also those that did not fit.
+  final Set<MarkerIcon> _askedIcons;
+  final Set<String> _askedTexts;
 
   @override
   MarkerCell? iconCell(MarkerIcon icon) => _icons[icon];
@@ -83,22 +94,40 @@ class MarkerAtlas implements MarkerCells {
   ({int icons, int texts}) get counts =>
       (icons: _icons.length, texts: _texts.length);
 
+  /// The number of icons and of texts it was made for that did not fit.
+  ({int icons, int texts}) get leftOut => (
+    icons: _askedIcons.length - _icons.length,
+    texts: _askedTexts.length - _texts.length,
+  );
+
   /// Whether the atlas was made for all of [icons] and [texts] in [style]
-  /// at [pixelRatio], so that markers with them need no new one.
+  /// at [pixelRatio], so that markers with them need no new one. Icons and
+  /// texts that did not fit count as made for, since a new atlas would not
+  /// hold them either; but fewer icons, of which one was left out, may all
+  /// fit into a new one.
   bool holds(
     Iterable<MarkerIcon> icons,
     Iterable<String> texts,
     MarkerTextStyle style,
     double pixelRatio,
-  ) =>
-      style == this.style &&
-      pixelRatio == this.pixelRatio &&
-      icons.every(_icons.containsKey) &&
-      texts.every(_asked.contains);
+  ) {
+    if (style != this.style || pixelRatio != this.pixelRatio) return false;
+    var count = 0;
+    var missing = false;
+    for (final icon in icons) {
+      if (!_askedIcons.contains(icon)) return false;
+      if (!_icons.containsKey(icon)) missing = true;
+      count++;
+    }
+    if (missing && count < _askedIcons.length) return false;
+    return texts.every(_askedTexts.contains);
+  }
 
   /// Draws [icons] and [texts] in [style] at [pixelRatio] physical pixels
-  /// per logical pixel (1 to 3). Icons come first; texts that no longer fit
-  /// into [maxSide] are left out.
+  /// per logical pixel (1 to 3), in the order given, icons first. What no
+  /// longer fits into [maxSide] pixels a side is left out ([leftOut]): an
+  /// icon or a text larger than that, and everything after the picture is
+  /// full.
   static Future<MarkerAtlas> build({
     required Iterable<MarkerIcon> icons,
     required Iterable<String> texts,
@@ -179,8 +208,7 @@ class MarkerAtlas implements MarkerCells {
     // Shelves in the order given, so that what does not fit is last.
     final places = List<ui.Offset?>.filled(sizes.length, null);
     var x = 1.0, y = 1.0, row = 0.0, used = 0.0;
-    var full = false;
-    for (var i = 0; i < sizes.length && !full; i++) {
+    for (var i = 0; i < sizes.length; i++) {
       final size = sizes[i];
       if (size.width + 2 > atlasWidth || size.height + 2 > maxLogical) {
         continue;
@@ -190,20 +218,12 @@ class MarkerAtlas implements MarkerCells {
         y += row + 1;
         row = 0;
       }
-      if (y + size.height + 1 > maxLogical) {
-        full = true;
-        break;
-      }
+      // Full.
+      if (y + size.height + 1 > maxLogical) break;
       places[i] = ui.Offset(x, y);
       x += size.width + 1;
       row = math.max(row, size.height);
       used = math.max(used, y + row + 1);
-    }
-    if (full) {
-      debugPrint(
-        'flutter_gpu_map: the texts of the markers do not all fit into one '
-        'picture; some are left out',
-      );
     }
 
     final pixelWidth = math.max(1, (atlasWidth * ratio).ceil());
@@ -257,6 +277,7 @@ class MarkerAtlas implements MarkerCells {
       style,
       iconCells,
       textCells,
+      iconList.toSet(),
       textList.toSet(),
     );
   }

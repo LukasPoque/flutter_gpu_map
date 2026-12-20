@@ -823,7 +823,13 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
       final (symbol, color) = kinds[i % kinds.length];
       icons.add(
         await MarkerIcon.fromWidget(
-          _Badge(symbol: symbol, color: color, count: 3 + i * 7),
+          // Drawn outside the app's Material: this gives the number the
+          // text style of the theme instead of Flutter's fallback, with its
+          // yellow underline.
+          Material(
+            type: MaterialType.transparency,
+            child: _Badge(symbol: symbol, color: color, count: 3 + i * 7),
+          ),
           context: context,
           // The tip of the badge's tail on the place.
           anchor: SymbolAnchor.bottom,
@@ -2583,8 +2589,6 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   }
 }
 
-/// The look of a popup of the example (`&popup=1`): a card with a pointer
-/// at its lower edge.
 /// The icon of a marker of `&badges=1`: a rounded badge with a symbol and
 /// a number, on a short tail.
 class _Badge extends StatelessWidget {
@@ -2649,6 +2653,8 @@ class _BadgeTail extends CustomPainter {
   bool shouldRepaint(_BadgeTail oldDelegate) => oldDelegate.color != color;
 }
 
+/// The look of a popup of the example (`&popup=1`): a card with a pointer
+/// at its lower edge.
 class _PopupCard extends StatelessWidget {
   const _PopupCard({required this.text, required this.onClose});
 

@@ -618,7 +618,10 @@ To let the user move a model, set `draggable`. Store the new position in
 ModelLayer(
   models: models,
   onModelDragEnd: (model, position) => setState(() {
-    models[models.indexOf(model)] = model.copyWith(position: position);
+    models = [
+      for (final each in models)
+        each == model ? each.copyWith(position: position) : each,
+    ];
   }),
 )
 ```
@@ -742,7 +745,10 @@ A tap on a cluster zooms in until the cluster divides.
 
 A marker can turn, lie on the ground, and be translucent. `rotation` is
 the direction in degrees clockwise from north. The icon turns with the
-map. `zIndex` sets the draw order: a higher value is in front.
+map. `zIndex` sets the draw order: a higher value is in front. With
+`cluster`, `zIndex` sets the order only among markers of the same kind
+(upright, turned, or flat; pin or dot). A marker with `opacity: 0` does
+not show and cannot be tapped.
 
 ```dart
 MapPin(
@@ -766,14 +772,22 @@ widget one time. Keep the icon and use it for many markers. Call
 
 ```dart
 final badge = await MarkerIcon.fromWidget(
-  const Chip(label: Text('12')),
+  const Material(
+    type: MaterialType.transparency, // The text style of your theme
+    child: Badge(label: Text('12'), child: Icon(Icons.local_cafe, size: 32)),
+  ),
   context: context,
   anchor: SymbolAnchor.bottom,
 );
 ```
 
-The icon uses the theme and the text direction of `context`. Load fonts
-before you make the icon. The function waits a short time for images.
+The icon uses the theme and the text direction of `context`. The map
+draws the widget outside of your `Material`. Put Material widgets and
+text in `Material(type: MaterialType.transparency)`, or give the text a
+style. If you do not, the text has a yellow underline. Widgets that use
+`Ink` (`Chip`, `ListTile`) or an `Overlay` (`Tooltip`) cannot be drawn.
+Load fonts before you make the icon. The function waits a short time for
+images.
 
 Markers always show. The labels of the layers below a marker do not show
 at its position. Set `ignorePlacement: true` on the `MarkerLayer` to show

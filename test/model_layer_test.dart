@@ -8,9 +8,11 @@ import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 import 'package:flutter_gpu_map/src/geometry/model_placement.dart';
 import 'package:flutter_gpu_map/src/geometry/model_shape.dart';
 import 'package:flutter_gpu_map/src/render/model_renderer.dart';
+import 'package:flutter_gpu_map/src/terrain/terrain_provider.dart';
 import 'package:flutter_gpu_map/src/tiles3d/tiles3d_renderer.dart'
     show TileRequestException;
-import 'package:flutter_scene/scene.dart' show Scene;
+import 'package:flutter_scene/scene.dart'
+    show Node, Scene, UnlitMaterial, UnskinnedGeometry;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -84,7 +86,7 @@ class Plateau implements ViewportTerrain {
 
 /// A map for a renderer of its own, without a scene.
 class FakeHost implements MapLayerHost {
-  FakeHost(this.controller, {this.httpClient});
+  FakeHost(this.controller, {this.httpClient, this.terrain});
 
   @override
   final MapController controller;
@@ -99,7 +101,7 @@ class FakeHost implements MapLayerHost {
   Scene get scene => throw UnsupportedError('no scene in tests');
 
   @override
-  MapTerrainSurface? get terrain => null;
+  final MapTerrainSurface? terrain;
 
   @override
   List<MapCutout> cutoutsAbove(MapLayerRenderer renderer) => const [];
@@ -138,10 +140,13 @@ MapController controllerAt(
 /// Loads every model as [shape], counting the loads; [gate] holds them
 /// back until it completes.
 class FakeLoader {
-  FakeLoader({ModelShape? shape, this.copyright}) : shape = shape ?? vehicle;
+  FakeLoader({ModelShape? shape, this.copyright, this.parts, this.root})
+    : shape = shape ?? vehicle;
 
   final ModelShape shape;
   final String? copyright;
+  final List<ModelPart> Function()? parts;
+  final Node? root;
   final loads = <ModelSource>[];
   Completer<void>? gate;
   Object? error;
@@ -150,7 +155,12 @@ class FakeLoader {
     loads.add(source);
     await gate?.future;
     if (error case final error?) throw error;
-    return LoadedModel(shape: shape, copyright: copyright);
+    return LoadedModel(
+      shape: shape,
+      copyright: copyright,
+      parts: parts?.call() ?? const [],
+      root: root,
+    );
   }
 }
 
@@ -160,10 +170,12 @@ class FakeLoader {
   MapController controller, {
   FakeLoader? loader,
   double Function()? clock,
+  MapTerrainSurface? terrain,
 }) {
   final host = FakeHost(
     controller,
     httpClient: MockClient((_) async => http.Response('', 404)),
+    terrain: terrain,
   );
   final renderer = ModelRenderer(
     layer,
@@ -704,6 +716,76 @@ void main() {
       );
     });
 
+    test('reads a file a .gltf file names at an address of its own', () async {
+      final asked = <http.Request>[];
+      final client = MockClient((request) async {
+        asked.add(request);
+        return http.Response.bytes([1], 200);
+      });
+      const source = ModelSource.url(
+        'https://models.example.com/cars/truck.gltf?key=SECRET',
+        headers: {'Authorization': 'Bearer x'},
+      );
+      // glTF allows an absolute URI, and one without a scheme of its own.
+      await readModelResource(
+        source,
+        'https://cdn.example.com/textures/my paint.png',
+        client,
+      );
+      expect(
+        asked.last.url,
+        Uri.parse('https://cdn.example.com/textures/my%20paint.png'),
+      );
+      // The model's headers go to the model's server only.
+      expect(asked.last.headers['Authorization'], isNull);
+      expect(asked.last.headers['User-Agent'], isNotNull);
+      await readModelResource(source, '//cdn.example.com/a.bin', client);
+      expect(asked.last.url, Uri.parse('https://cdn.example.com/a.bin'));
+      await readModelResource(
+        source,
+        'https://models.example.com/shared/a.bin',
+        client,
+      );
+      expect(asked.last.headers['Authorization'], 'Bearer x');
+      // An asset may name a file on a server too.
+      await readModelResource(
+        ModelSource.asset('assets/a.gltf', bundle: _Bundle(const {})),
+        'https://cdn.example.com/b.bin',
+        client,
+      );
+      expect(asked.last.url, Uri.parse('https://cdn.example.com/b.bin'));
+    });
+
+    test('a file of a .gltf file that cannot be read fails the model, also '
+        'a picture the importer would do without', () async {
+      final resources = GltfResources(
+        const ModelSource.url(
+          'https://models.example.com/cars/truck.gltf?key=SECRET',
+        ),
+        MockClient(
+          (request) async => request.url.path.endsWith('.png')
+              ? http.Response('', 503)
+              : http.Response.bytes([1], 200),
+        ),
+      );
+      expect(await resources.read('truck0.bin'), [1]);
+      resources.check();
+      // The importer catches what a picture throws and draws a
+      // placeholder instead.
+      await expectLater(
+        resources.read('paint.png'),
+        throwsA(isA<TileRequestException>()),
+      );
+      expect(
+        resources.check,
+        throwsA(
+          isA<TileRequestException>()
+              .having((e) => e.statusCode, 'statusCode', 503)
+              .having((e) => '${e.uri}', 'uri', isNot(contains('SECRET'))),
+        ),
+      );
+    });
+
     test('lists the buffers and pictures of a .gltf file', () {
       final gltf = utf8.encode(
         jsonEncode({
@@ -1124,11 +1206,255 @@ void main() {
     });
   });
 
+  group('a list of models', () {
+    test('changed in place loses a model without breaking the frame', () async {
+      // One list, changed in place: the layer notices.
+      final models = [
+        const MapModel(source: truck, position: berlin, data: 'a'),
+        const MapModel(source: truck, position: berlin, data: 'b'),
+      ];
+      final controller = controllerAt(berlin);
+      final (:renderer, host: _) = attached(
+        ModelLayer(models: models),
+        controller,
+      );
+      drawFrame(renderer, controller);
+      await pumpEventQueue();
+      drawFrame(renderer, controller);
+      models.removeLast();
+      renderer.updateLayer(ModelLayer(models: models));
+      expect(() => drawFrame(renderer, controller), returnsNormally);
+      // Even without a new layer.
+      models.removeLast();
+      expect(() => drawFrame(renderer, controller), returnsNormally);
+    });
+
+    test('changed in place can change the file of a model', () async {
+      final models = [const MapModel(source: truck, position: berlin)];
+      final loader = FakeLoader();
+      final controller = controllerAt(berlin);
+      final (:renderer, :host) = attached(
+        ModelLayer(models: models),
+        controller,
+        loader: loader,
+      );
+      drawFrame(renderer, controller);
+      await pumpEventQueue();
+      drawFrame(renderer, controller);
+      expect(host.events.whereType<MapLayerReady>(), hasLength(1));
+      models[0] = models[0].copyWith(source: van);
+      renderer.updateLayer(ModelLayer(models: models));
+      drawFrame(renderer, controller);
+      expect(loader.loads, [truck, van]);
+      await pumpEventQueue();
+      drawFrame(renderer, controller);
+      expect(host.events.whereType<MapLayerReady>(), hasLength(2));
+    });
+  });
+
+  group('a dragged model', () {
+    const a = MapModel(
+      source: truck,
+      position: LatLng(52.5160, 13.3770),
+      data: 'a',
+    );
+    const b = MapModel(source: truck, position: berlin, draggable: true);
+    const c = MapModel(
+      source: truck,
+      position: LatLng(52.5166, 13.3784),
+      data: 'c',
+    );
+
+    Future<
+      ({
+        ModelRenderer renderer,
+        MapController controller,
+        MapLayerDrag drag,
+        Offset origin,
+        List<(MapModel, LatLng)> moves,
+      })
+    >
+    dragB() async {
+      final moves = <(MapModel, LatLng)>[];
+      final controller = controllerAt(berlin);
+      final (:renderer, host: _) = attached(
+        ModelLayer(
+          models: const [a, b, c],
+          onModelDrag: (model, at) => moves.add((model, at)),
+          onModelDragEnd: (_, _) {},
+        ),
+        controller,
+      );
+      drawFrame(renderer, controller);
+      await pumpEventQueue();
+      final viewport = controller.viewport!;
+      final origin = viewport.latLngToScreen(berlin)!;
+      final hit = renderer.hitTest(viewport, origin)! as ModelHit;
+      expect(hit.model, b);
+      final drag = renderer.layer.dragFor(hit, controller, origin)!;
+      return (
+        renderer: renderer,
+        controller: controller,
+        drag: drag,
+        origin: origin,
+        moves: moves,
+      );
+    }
+
+    ModelLayer layerWith(
+      List<MapModel> models,
+      List<(MapModel, LatLng)> moves,
+    ) => ModelLayer(
+      models: models,
+      onModelDrag: (model, at) => moves.add((model, at)),
+      onModelDragEnd: (_, _) {},
+    );
+
+    test('stays the one the finger holds when one before it goes', () async {
+      final (:renderer, :controller, :drag, :origin, :moves) = await dragB();
+      final finger = origin + const Offset(0, 120);
+      drag.update(finger);
+      // A model before it leaves the list (a vehicle that went offline).
+      renderer.updateLayer(layerWith(const [b, c], moves));
+      drawFrame(renderer, controller);
+      drag.update(finger);
+      drawFrame(renderer, controller);
+      final viewport = controller.viewport!;
+      expect((renderer.hitTest(viewport, finger)! as ModelHit).model, b);
+      final there = viewport.latLngToScreen(c.position)!;
+      expect((renderer.hitTest(viewport, there)! as ModelHit).model, c);
+    });
+
+    test('stays held when the app moves it while the finger moves', () async {
+      final (:renderer, :controller, :drag, :origin, :moves) = await dragB();
+      final finger = origin + const Offset(0, 120);
+      drag.update(finger);
+      // The app follows the finger with the model of its own.
+      final moved = b.copyWith(position: moves.last.$2);
+      renderer.updateLayer(layerWith([a, moved, c], moves));
+      drawFrame(renderer, controller);
+      drag.update(finger + const Offset(30, 0));
+      expect(moves.last.$1, moved, reason: 'the model as the app has it');
+      drawFrame(renderer, controller);
+      final viewport = controller.viewport!;
+      expect(
+        (renderer.hitTest(viewport, finger + const Offset(30, 0))! as ModelHit)
+            .model,
+        moved,
+      );
+    });
+
+    test('is let go when it leaves the list', () async {
+      final (:renderer, :controller, :drag, :origin, :moves) = await dragB();
+      drag.update(origin + const Offset(0, 120));
+      renderer.updateLayer(layerWith(const [a, c], moves));
+      drawFrame(renderer, controller);
+      final count = moves.length;
+      drag.update(origin + const Offset(0, 140));
+      expect(moves, hasLength(count));
+    });
+  });
+
+  group('drawing models', () {
+    test('above the ground of every layer and under the overlays', () async {
+      final controller = controllerAt(berlin);
+      final skinned = FakeLoader(
+        root: Node(name: 'model')..add(Node(name: 'wheel')),
+      );
+      final instanced = FakeLoader(
+        parts: () => [
+          ModelPart(
+            UnskinnedGeometry(),
+            UnlitMaterial(),
+            Float64List.fromList(v64.Matrix4.identity().storage),
+          ),
+        ],
+      );
+      for (final loader in [skinned, instanced]) {
+        final (:renderer, host: _) = attached(
+          const ModelLayer(
+            models: [
+              MapModel(source: truck, position: berlin),
+              MapModel(source: truck, position: LatLng(52.517, 13.378)),
+            ],
+          ),
+          controller,
+          loader: loader,
+        );
+        drawFrame(renderer, controller);
+        await pumpEventQueue();
+        drawFrame(renderer, controller);
+        final nodes = <Node>[];
+        void walk(Node node) {
+          for (final child in node.children) {
+            nodes.add(child);
+            walk(child);
+          }
+        }
+
+        walk(renderer.node);
+        expect(nodes, isNotEmpty);
+        // The ground of a layer far up the list, and the overlays of the
+        // first one.
+        final ground = (ModelRenderer(
+          renderer.layer,
+        )..order = 9000).groundRenderOrder;
+        for (final node in nodes) {
+          expect(node.renderOrder, greaterThan(ground + 9), reason: node.name);
+          expect(
+            node.renderOrder,
+            lessThan(renderer.overlayRenderOrder - renderer.order * 10),
+            reason: node.name,
+          );
+        }
+      }
+    });
+
+    test(
+      'tells the altitude of the point hit with an exaggerated terrain',
+      () async {
+        final controller = controllerAt(berlin);
+        final terrain = TerrainProvider(
+          const MapTerrain(exaggeration: 2),
+          onChanged: () {},
+          httpClient: MockClient((_) async => http.Response('', 404)),
+        );
+        addTearDown(terrain.dispose);
+        final (:renderer, host: _) = attached(
+          const ModelLayer(
+            models: [MapModel(source: truck, position: berlin, altitude: 10)],
+          ),
+          controller,
+          terrain: terrain,
+        );
+        drawFrame(renderer, controller);
+        await pumpEventQueue();
+        final hit =
+            renderer.hitTest(controller.viewport!, const Offset(400, 300))!
+                as ModelHit;
+        // On its roof: 10 m up, exaggerated as the terrain is, and the 2 m
+        // of the truck, which is not.
+        expect(hit.altitude, closeTo(12, 1e-3));
+      },
+    );
+  });
+
   group('a region download', () {
     test('takes the files of the models from addresses, each once', () async {
       final asked = <Uri>[];
       final client = MockClient((request) async {
         asked.add(request.url);
+        if (request.url.path.endsWith('cdn/car.gltf')) {
+          return http.Response(
+            jsonEncode({
+              'asset': {'version': '2.0'},
+              'images': [
+                {'uri': 'https://cdn.example.com/textures/paint.png'},
+              ],
+            }),
+            200,
+          );
+        }
         if (request.url.path.endsWith('.gltf')) {
           return http.Response(
             jsonEncode({
@@ -1189,6 +1515,35 @@ void main() {
         ]),
       );
       // Offline the map finds them.
+      await cache
+          .download(
+            'cdn',
+            const MapRegion(
+              bounds: LatLngBounds(
+                southwest: LatLng(52.5, 13.3),
+                northeast: LatLng(52.51, 13.31),
+              ),
+              minZoom: 10,
+              maxZoom: 10,
+            ),
+            layers: const [
+              ModelLayer(
+                models: [
+                  MapModel(
+                    source: ModelSource.url(
+                      'https://models.example.com/cdn/car.gltf',
+                    ),
+                    position: berlin,
+                  ),
+                ],
+              ),
+            ],
+          )
+          .done;
+      expect(
+        asked.map((u) => u.toString()),
+        contains('https://cdn.example.com/textures/paint.png'),
+      );
       cache.policy = MapCachePolicy.cacheOnly;
       final offline = await cache.client.get(Uri.parse(truck.url!));
       expect(offline.statusCode, 200);

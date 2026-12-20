@@ -398,6 +398,56 @@ void main() {
       );
     });
 
+    // The right edge of the widget on the east edge of the area, at zoom 12.
+    MapController onEastEdge() {
+      final controller = bounded();
+      final perPixel = 1 / (WebMercator.tileSize * math.pow(2.0, 12));
+      controller.moveTo(
+        center: WebMercator.unproject(
+          areaOf(city).east - 400 * perPixel,
+          WebMercator.yFromLat(52.5),
+        ),
+      );
+      return controller;
+    }
+
+    test('zooming out around a point keeps the ground under it where the '
+        'area allows', () {
+      final controller = onEastEdge();
+      const focal = Offset(800, 300);
+      final east = areaOf(city).east;
+      expect(mercatorAt(controller.viewport!, focal).x, closeTo(east, 1e-11));
+      // Half a level out around the right edge: the view grows to the
+      // west only, and the right edge can stay where it is.
+      controller.zoomBy(-0.5, focal: focal);
+      expect(controller.camera.zoom, 11.5);
+      expect(mercatorAt(controller.viewport!, focal).x, closeTo(east, 1e-9));
+      expectInside(controller, city);
+    });
+
+    test('the scroll wheel at the edge keeps the view on the edge', () {
+      final controller = onEastEdge();
+      controller.zoomSmoothlyBy(-1, focal: const Offset(790, 300));
+      for (var i = 0; i < 200 && controller.isAnimating; i++) {
+        controller.tick(0.016);
+        expectInside(controller, city);
+      }
+      // Zoomed out around a point 10 pixels from the right edge, the view
+      // reaches past the edge at every step and is kept on it.
+      expect(viewOf(controller, city).east, closeTo(areaOf(city).east, 1e-9));
+    });
+
+    test('turning around a point at the edge moves the view no further '
+        'than the area asks', () {
+      final controller = onEastEdge();
+      // Turned around the left edge, the turned widget reaches 40 pixels
+      // past the east edge of the area: it is moved back onto it, not
+      // further.
+      controller.rotateBy(10, focal: const Offset(0, 300));
+      expect(viewOf(controller, city).east, closeTo(areaOf(city).east, 1e-9));
+      expectInside(controller, city);
+    });
+
     test('a fling against the edge ends there', () {
       final controller = bounded();
       final area = areaOf(city);
@@ -631,6 +681,46 @@ void main() {
   });
 
   group('center mode', () {
+    test('keeps the center in an area across the antimeridian', () {
+      for (final bounds in const [
+        LatLngBounds(southwest: LatLng(-20, 170), northeast: LatLng(-10, 190)),
+        LatLngBounds(southwest: LatLng(-20, 170), northeast: LatLng(-10, -170)),
+      ]) {
+        final controller = bounded(
+          bounds: bounds,
+          mode: CameraBoundsMode.center,
+          camera: const MapCamera(center: LatLng(-15, 175), zoom: 7),
+        );
+        // Inside, on both sides of the antimeridian: kept as given.
+        expect(controller.camera.center, const LatLng(-15, 175));
+        controller.moveTo(center: const LatLng(-15, -175));
+        expect(controller.camera.center, const LatLng(-15, -175));
+        // Outside: to the nearest edge.
+        controller.moveTo(center: const LatLng(-15, 160));
+        expect(controller.camera.center, const LatLng(-15, 170));
+        controller.moveTo(center: const LatLng(-15, -160));
+        expect(controller.camera.center.longitude, closeTo(-170, 1e-9));
+        controller.moveTo(center: const LatLng(-30, 179));
+        expect(controller.camera.center, const LatLng(-20, 179));
+      }
+    });
+
+    test('keeps the center in the area, at its nearest edge across the '
+        'antimeridian', () {
+      // An area east of the antimeridian: a center just west of it is
+      // nearest to the west edge, -180, not to the east edge.
+      final controller = bounded(
+        bounds: const LatLngBounds(
+          southwest: LatLng(-20, -180),
+          northeast: LatLng(-10, -170),
+        ),
+        mode: CameraBoundsMode.center,
+        camera: const MapCamera(center: LatLng(-15, -175), zoom: 7),
+      );
+      controller.moveTo(center: const LatLng(-15, 179));
+      expect(controller.camera.center.longitude.abs(), closeTo(180, 1e-9));
+    });
+
     test('keeps only the center inside, as before', () {
       final controller = bounded(mode: CameraBoundsMode.center);
       controller.moveTo(center: const LatLng(48.1, 11.5), zoom: 3);

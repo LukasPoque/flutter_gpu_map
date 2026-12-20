@@ -195,7 +195,7 @@ class ZoomColor {
   Color at(double zoom) {
     final expression = this.expression;
     if (expression != null) {
-      return compiledExpression(expression).color(null, zoom, _value);
+      return compiledColorExpression(expression).color(null, zoom, _value);
     }
     final stops = _stops;
     if (stops == null) return _value;
@@ -218,7 +218,7 @@ class ZoomColor {
   Color valueFor(MvtFeature feature, double zoom) {
     final expression = this.expression;
     if (expression == null) return at(zoom);
-    return compiledExpression(expression).color(feature, zoom, _value);
+    return compiledColorExpression(expression).color(feature, zoom, _value);
   }
 
   @override

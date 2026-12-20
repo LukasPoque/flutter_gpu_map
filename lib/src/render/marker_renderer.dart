@@ -59,11 +59,20 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
   MarkerAtlas? _inUse;
   (MarkerAtlas, Texture2D)? _texture;
   bool _building = false;
-  bool _atlasFailed = false;
 
-  // Whether the layer has markers the set does not show yet.
+  // What the last picture that failed was asked for: it is not asked for
+  // again, but other markers are tried.
+  _AtlasRequest? _failed;
+  bool _stuck = false;
+
+  // Whether the layer has markers the set does not show yet, and a copy of
+  // the list the set took, to see a list changed in place.
   bool _pending = true;
+  List<MapPin> _taken = const [];
   MarkerTextStyle? _readyStyle;
+
+  // Whether markers left out of a picture were reported.
+  bool _saidIcons = false, _saidTexts = false;
 
   double _clock = 0;
   double _ratio = 1;
@@ -102,9 +111,12 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
 
   @override
   bool get isLoading =>
-      (_material == null && !_materialFailed) ||
-      (_pending && !_atlasFailed) ||
-      _set.isGliding;
+      (_material == null && !_materialFailed) || waitsForMarkers;
+
+  /// Whether the layer has markers the set does not show yet and still
+  /// waits for their picture, or markers glide: part of [isLoading].
+  @visibleForTesting
+  bool get waitsForMarkers => (_pending && !_stuck) || _set.isGliding;
 
   @override
   void attach(MapLayerHost host) {
@@ -134,6 +146,8 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
   @override
   void didUpdateLayer(MarkerLayer oldLayer) {
     if (!identical(oldLayer.markers, layer.markers) ||
+        // The same list, changed in place.
+        !listEquals(_taken, layer.markers) ||
         oldLayer.labelColor != layer.labelColor ||
         oldLayer.labelHaloColor != layer.labelHaloColor ||
         oldLayer.labelSize != layer.labelSize ||
@@ -212,11 +226,14 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
     final texts = {for (final pin in pins) ?pin.label};
     final built = _built;
     if (built == null || !built.holds(icons, texts, style, _ratio)) {
-      if (!_building && !_atlasFailed) {
-        unawaited(_buildAtlas(icons, texts, style, _ratio));
-      }
+      final request = (icons: icons, texts: texts, style: style, ratio: _ratio);
+      // A picture that failed is not made again for the same markers.
+      _stuck = _failed?.isFor(request) ?? false;
+      if (!_building && !_stuck) unawaited(_buildAtlas(request));
       return;
     }
+    _stuck = false;
+    if (!identical(built, _inUse)) _reportLeftOut(pins, built);
     final reduceMotion = host.controller.reduceMotion;
     _set.update(
       pins,
@@ -237,6 +254,7 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
       },
     );
     _inUse = built;
+    _taken = List.unmodifiable(pins);
     _pending = false;
     if (_readyStyle != style) {
       _readyStyle = style;
@@ -244,24 +262,58 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
     }
   }
 
-  Future<void> _buildAtlas(
-    Set<MarkerIcon> icons,
-    Set<String> texts,
-    MarkerTextStyle style,
-    double ratio,
-  ) async {
+  /// Says once per cause that markers were left out of [atlas]: those
+  /// whose icon did not fit (not drawn at all), and those whose text did
+  /// not fit (drawn without it).
+  void _reportLeftOut(List<MapPin> pins, MarkerAtlas atlas) {
+    final (:icons, :texts) = atlas.leftOut;
+    String markers(int count) =>
+        count == 1 ? '1 marker is' : '$count markers are';
+    if (icons > 0 && !_saidIcons) {
+      final count = pins.where((pin) => atlas.iconCell(pin.icon) == null);
+      if (count.isNotEmpty) {
+        _saidIcons = true;
+        debugPrint(
+          'flutter_gpu_map: ${markers(count.length)} left out: their icons '
+          'do not fit into one picture of ${MarkerAtlas.maxSide} pixels a '
+          'side with the other icons',
+        );
+      }
+    }
+    if (texts > 0 && !_saidTexts) {
+      final count = pins.where(
+        (pin) => switch (pin.label) {
+          final String label =>
+            atlas.textCell(label) == null && atlas.iconCell(pin.icon) != null,
+          null => false,
+        },
+      );
+      if (count.isNotEmpty) {
+        _saidTexts = true;
+        debugPrint(
+          'flutter_gpu_map: ${markers(count.length)} drawn without their '
+          'texts, which do not fit into one picture of '
+          '${MarkerAtlas.maxSide} pixels a side with the icons and the other '
+          'texts',
+        );
+      }
+    }
+  }
+
+  Future<void> _buildAtlas(_AtlasRequest request) async {
     _building = true;
     try {
       final atlas = await MarkerAtlas.build(
-        icons: icons,
-        texts: texts,
-        style: style,
-        pixelRatio: ratio,
+        icons: request.icons,
+        texts: request.texts,
+        style: request.style,
+        pixelRatio: request.ratio,
       );
       if (!isAttached) return;
       _built = atlas;
+      _failed = null;
     } catch (error, stack) {
-      _atlasFailed = true;
+      _failed = request;
       FlutterError.reportError(
         FlutterErrorDetails(
           exception: error,
@@ -364,6 +416,8 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
       ),
     );
     _texture = (atlas, texture);
+    // On the GPU now; the set needs only the cells.
+    atlas.releasePixels();
     material.parameters.setTexture(
       'atlas',
       texture.gpuTexture,
@@ -429,6 +483,15 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
     final position = viewport.sceneToLatLng(x, z);
     final metersPerUnit = WebMercator.metersPerUnit(position.latitude);
     final properties = {...pin.properties, 'label': ?pin.label};
+    // Its place in the list the set shows, and the pin drawn there, which
+    // `MarkerLayer.markerOf` gives back also while the set waits for a
+    // new picture.
+    final feature = MapFeature.point(
+      pin.position,
+      properties: properties,
+      id: index,
+    );
+    MarkerLayer.drawnPins[feature] = pin;
     return MapFeatureHit(
       layer: layer,
       position: position,
@@ -439,12 +502,7 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
       geometryType: GeometryType.point,
       properties: properties,
       id: index,
-      // Its place in the list: `MarkerLayer.markerOf` gives the pin back.
-      feature: MapFeature.point(
-        pin.position,
-        properties: properties,
-        id: index,
-      ),
+      feature: feature,
     );
   }
 
@@ -456,7 +514,8 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
     // The one drawn last is on top.
     for (var k = order.length - 1; k >= 0; k--) {
       final i = order[k];
-      if (_set.pinAt(i).opacity <= 0) continue;
+      // Not drawn: not shown by the placement, or not seen.
+      if (_set.shown[i] == 0 || _set.pinAt(i).opacity <= 0) continue;
       final measured = LabelPlacer.measure(_set.sprites[i], ox, oz, viewport);
       if (measured == null || !LabelPlacer.covers(measured, point, 2)) {
         continue;
@@ -472,7 +531,7 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
     final (ox, oz) = _originOf(viewport);
     final hits = <MapHit>[];
     for (final i in _set.drawOrder.reversed) {
-      if (_set.pinAt(i).opacity <= 0) continue;
+      if (_set.shown[i] == 0 || _set.pinAt(i).opacity <= 0) continue;
       final measured = LabelPlacer.measure(_set.sprites[i], ox, oz, viewport);
       if (measured == null || !LabelPlacer.overlaps(measured.boxes, area)) {
         continue;
@@ -491,4 +550,21 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
     _texture = null;
     super.dispose();
   }
+}
+
+/// What a picture of markers is made for.
+typedef _AtlasRequest = ({
+  Set<MarkerIcon> icons,
+  Set<String> texts,
+  MarkerTextStyle style,
+  double ratio,
+});
+
+extension on _AtlasRequest {
+  /// Whether this asks for the same picture as [other].
+  bool isFor(_AtlasRequest other) =>
+      style == other.style &&
+      ratio == other.ratio &&
+      setEquals(icons, other.icons) &&
+      setEquals(texts, other.texts);
 }

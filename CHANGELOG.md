@@ -40,7 +40,12 @@
   `base`, `SymbolStyle.sortKey`. `Expression.fromJson` reads the JSON form
   of MapLibre. Expressions compare by value; values that do not depend on
   the feature cost nothing more. A style layer whose values read the
-  feature state is built again when a state changes.
+  feature state is built again when a state changes. Numbers are
+  JavaScript's (`["%", 5, 0]` is NaN, whole numbers do not wrap around);
+  a value that fails for a feature gives that feature its fallback, and
+  `evaluate` throws only an `ExpressionException`. `coalesce` passes over
+  an `image` that the sprite sheet lacks, as MapLibre does
+  (`evaluate(availableImages:)`).
 * `SymbolStyle.iconRotate` turns icons and `SymbolStyle.iconOpacity`
   makes them translucent. `SymbolStyle.iconRotationAlignment` and
   `iconPitchAlignment` (`SymbolAlignment.map`, `viewport`, `auto`) turn
@@ -52,7 +57,11 @@
   `MapPin.rotation` (degrees clockwise from north: the icon turns with the
   map), `MapPin.flat`, `MapPin.zIndex` (higher in front; of one z order
   the markers further south, as before) and `MapPin.opacity`, for a
-  `MarkerLayer` with or without clusters. A tap, the cursor and
+  `MarkerLayer` with or without clusters. With clusters, `zIndex` orders
+  the markers of one kind only (upright, turned or lying, pin or dot):
+  each kind is a symbol layer of its own. A marker of opacity 0 is left
+  out: not drawn, not hit, and it keeps no label away (with clusters it
+  is not counted in them either). A tap, the cursor and
   `renderedFeatures` find a turned or lying marker by its shape.
 * A `MarkerLayer` without clusters draws its markers as one set that is
   updated in place, without tiles: build it again with markers that moved
@@ -63,12 +72,20 @@
   when the platform asks for less motion, when it moves further than the
   view is wide, and when the user dropped it after a drag. `MapPin.id`
   keeps markers apart when the list changes; without one they are matched
-  by their place in the list.
+  by their place in the list. A list changed in place is seen too. When
+  more icons than one picture of 4096 pixels a side holds are needed, the
+  markers whose icons do not fit are left out, and the map says so once.
 * `MarkerIcon.fromWidget(widget, context: context)` makes the icon of GPU
   markers from a widget of the app: it draws the widget once, off screen,
   with the theme, text direction, media query, localizations and asset
   bundle of `context`, at the screen's pixel ratio, and waits a moment for
-  the images in it. `MarkerIcon.dispose` releases the picture.
+  the images in it and for localizations that load asynchronously.
+  `MarkerIcon.dispose` releases the picture. The widget is drawn outside
+  the app's `Material`: put Material widgets and text in
+  `Material(type: MaterialType.transparency)`, or give the text a style
+  of its own. Widgets that find their parts by a `GlobalKey` (Material's
+  `Ink`, in chips and list tiles) or need an `Overlay` (`Tooltip`) cannot
+  be drawn.
 * Style documents: numbers, colors, label texts, icon names and sort keys
   computed from feature properties are read (`["*", ["get", "lanes"], 2]`,
   `["concat", ...]`, `interpolate` over a property, functions of the old
@@ -77,10 +94,32 @@
   drawn once per case (which kept its features in another order and gave
   the parts ids such as `roads#2`). Values that cannot differ within one
   layer here (caps, joins, dashes, patterns, fonts, placement) are still
-  drawn once per case. Filters that compute are read as expressions.
-  A text field of several tokens (`{name:latin}\n{name:nonlatin}`) now
-  shows all of them, as in MapLibre. `icon-rotate`, `icon-opacity` and
-  `text-halo-*` that change with the zoom are read.
+  drawn once per case. Filters written as expressions are read as
+  `Filter.expression` wherever the filters of the package would decide
+  otherwise than MapLibre. A text field of several tokens
+  (`{name:latin}\n{name:nonlatin}`) now shows all of them, as in MapLibre.
+  `icon-rotate`, `icon-opacity` and `text-halo-*` that change with the
+  zoom are read. A value that fails for every feature is reported to
+  `onWarning` and takes its default.
+* Style documents: a text field computed from several properties now
+  shows what MapLibre shows. OpenFreeMap's Liberty, Bright and Positron
+  write names as `["case", ["has", "name:nonlatin"], ..., ["coalesce",
+  ["get", "name_en"], ["get", "name"]]]`: features with an English name
+  (`name_en`) now show it ("Red City Hall" where it was "Rotes Rathaus"),
+  as in MapLibre, unless a `language` is given to `MapStyleJson`. Before,
+  the first of the properties the field names was shown (`name:latin`).
+* Fixed: style documents read filters written as expressions as MapLibre
+  does where they convert or test types: `["to-number", ["get", ...]]`,
+  `["to-string", ...]` and `["typeof", ...]` were taken for the bare
+  property, `["in", "text", ["get", "key"]]` (a text search) for the old
+  `in`, `["==", ["geometry-type"], "MultiPolygon"]` matched polygons, and
+  a part that fails (`["<", ["get", "x"], 5]` where `x` is no number)
+  under `any` or `!` did not leave the feature out.
+* Fixed: functions of the old syntax of the zoom with `"type":
+  "interval"` keep the output of a stop up to the next one; they were
+  interpolated.
+* Fixed: label texts read from `SymbolStyle.textProperties` write numbers
+  as MapLibre does, `2962` rather than `2962.0`, on every platform.
 * `SymbolStyle.ignorePlacement` and `MarkerLayer.ignorePlacement`: labels
   and markers that keep no other label away. Style documents read
   `text-allow-overlap`, `icon-allow-overlap`, `text-overlap`,
@@ -91,7 +130,8 @@
   them, as many other labels as the tiles of any layer. Before, one layer
   of markers in a style let the names of its tiles grow to 8192 too.
 * 3D models: `ModelLayer` shows glTF models (`.glb`, or `.gltf` with the
-  files it names) from `ModelSource.url`, `.asset` or `.bytes`. A
+  files it names, next to it or at addresses of their own) from
+  `ModelSource.url`, `.asset` or `.bytes`. A
   `MapModel` has its real size in meters times `scale`, a `heading`,
   `pitch` and `roll`, and an `altitude` above the ground or above sea
   level (`AltitudeMode`); `minPixelSize` keeps it visible when zoomed out.
@@ -101,7 +141,19 @@
   taps, hover, `MapController.hitTest` and `renderedFeatures`
   (`ModelHit`); a `draggable` model follows the finger
   (`onModelDragEnd`). Region downloads take the files along. The layer
-  reports `MapLayerReady` and `MapLoadError`.
+  reports `MapLayerReady` and `MapLoadError`; a file a `.gltf` file names
+  that cannot be read fails the model and is tried again, also a picture.
+  Translucent parts of models are drawn over the ground behind them. A
+  list of models changed in place is noticed too.
+* Fixed: zooming or turning around a point at a limit of the camera (the
+  edge of the world, or of `cameraBounds`) moved the view twice as far as
+  the limit asked, away from the edge. The view now stays on the edge and
+  the point under the pointer stays where the limit allows.
+* Fixed: with `CameraBoundsMode.center` (the way `cameraBounds` worked
+  before), an area across the antimeridian kept the center in latitude
+  only, and one with its east edge past 180 (`170` to `190`) moved a center
+  inside it, at -175 say, to its west edge. The longitude is now kept in
+  such areas, at the nearest edge.
 * Fixed: after a long flight over the globe the map could draw nothing
   or flicker. flutter_scene raised the near plane of the camera to the
   nearest bounds it saw and kept it beyond the far plane; the map now

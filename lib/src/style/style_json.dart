@@ -1874,12 +1874,24 @@ class _StyleReader {
       _warn('$_where its function is not read; it uses its default.');
       return null;
     }
+    final Expression expression;
     try {
-      return Expression.fromJson(json);
+      expression = Expression.fromJson(json);
     } on ArgumentError catch (error) {
       _warn('$_where ${error.message} It uses its default.');
       return null;
     }
+    // A value that is the same for every feature and zoom and fails, fails
+    // everywhere.
+    if (!expression.dependsOnFeature && !expression.readsZoom) {
+      try {
+        expression.evaluate();
+      } on ExpressionException catch (error) {
+        _warn('$_where ${error.message} It uses its default.');
+        return null;
+      }
+    }
+    return expression;
   }
 
   // ------------------------------------------------- feature-dependent values
@@ -2158,12 +2170,23 @@ class _StyleReader {
     if (value is Map) {
       final list = value['stops'];
       if (list is! List || value['property'] != null) return null;
+      // A zoom function interpolates (exponential, the default here) or
+      // keeps the output of a stop up to the next one (interval).
+      final type = value['type'] ?? 'exponential';
+      if (type != 'exponential' && type != 'interval') return null;
       base = (value['base'] as num?)?.toDouble() ?? 1;
+      T? previous;
       for (final stop in list) {
         if (stop is! List || stop.length != 2 || stop[0] is! num) return null;
         final output = convert(stop[1]);
         if (output == null) return null;
-        stops.add(((stop[0] as num).toDouble(), output));
+        final zoom = (stop[0] as num).toDouble();
+        // A jump: the old output right up to the stop.
+        if (type == 'interval' && previous != null) {
+          stops.add((zoom - 1e-6, previous));
+        }
+        stops.add((zoom, output));
+        previous = output;
       }
       return stops.isEmpty ? null : (stops: stops, base: base);
     }
@@ -2303,20 +2326,190 @@ class _StyleReader {
     return null;
   }
 
-  /// [expression] as a filter: as the filters of the package where it
-  /// is one of them, as a [Filter.expression] where it is an expression
-  /// they cannot say.
-  Filter _filter(Object? expression) {
+  /// [filter] as a filter. One in the old syntax is read as it always was;
+  /// one written as an expression becomes the filters of the package where
+  /// they decide exactly as MapLibre does ([_exactFilter]), and a
+  /// [Filter.expression] otherwise.
+  Filter _filter(Object? filter) {
+    if (!_isExpressionFilter(filter)) return _nativeFilter(filter);
+    final exact = _exactFilter(filter);
+    if (exact != null) return exact;
     try {
-      return _nativeFilter(expression);
-    } on _Unsupported {
-      if (!_isExpressionFilter(expression)) rethrow;
-      try {
-        return Filter.expression(Expression.fromJson(expression));
-      } on ArgumentError catch (error) {
-        throw _Unsupported('its filter is not read: ${error.message}');
-      }
+      return Filter.expression(Expression.fromJson(filter));
+    } on ArgumentError catch (error) {
+      throw _Unsupported('its filter is not read: ${error.message}');
     }
+  }
+
+  /// [filter], written as an expression, as the filters of the package
+  /// where they decide exactly as MapLibre does; null where they cannot.
+  ///
+  /// A part of an expression that fails (`["<", ["get", "x"], 5]` where
+  /// `x` is no number) makes the whole filter leave the feature out; a
+  /// filter of the package cannot fail, it is false. That is the same at
+  /// the top and inside `all`, where a false part leaves the feature out
+  /// too, but not below `any` and `!` ([strict]): there only parts that
+  /// never fail are read, comparisons of a property, the geometry type or
+  /// the feature state with a text, number or boolean by `==` and `!=`,
+  /// `has`, and `in` and `match` over lists of them.
+  static Filter? _exactFilter(Object? filter, {bool strict = false}) {
+    if (filter == true) return const Filter.all([]);
+    if (filter == false) return const Filter.any([]);
+    if (filter is! List || filter.isEmpty) return null;
+    final args = filter.sublist(1);
+    List<Filter>? parts({required bool strict}) {
+      final out = <Filter>[];
+      for (final arg in args) {
+        final part = _exactFilter(arg, strict: strict);
+        if (part == null) return null;
+        out.add(part);
+      }
+      return out;
+    }
+
+    switch (filter.first) {
+      case 'all':
+        final all = parts(strict: strict);
+        return all == null ? null : Filter.all(all);
+      case 'any':
+        final any = parts(strict: true);
+        return any == null ? null : Filter.any(any);
+      case '!' when args.length == 1:
+        final inner = _exactFilter(args.single, strict: true);
+        return inner == null ? null : Filter.not(inner);
+      case 'has' when args.length == 1 && args.single is String:
+        return Filter.has(args.single as String);
+      // ["boolean", ["feature-state", key], false]: where the state is true.
+      case 'boolean'
+          when args.length >= 2 && args.skip(1).every((a) => a == false):
+        final key = _stateKey(args.first);
+        if (key != null) return Filter.state(key);
+        return _exactFilter(args.first, strict: strict);
+      case 'boolean' when args.length == 1:
+        return _exactFilter(args.single, strict: strict);
+      // Fails where the state is not a boolean, which leaves the feature
+      // out, as Filter.state does.
+      case 'feature-state'
+          when !strict && args.length == 1 && args.single is String:
+        return Filter.state(args.single as String);
+      case final String op when op == '==' || op == '!=':
+        if (args.length != 2) return null;
+        return _exactEquality(op, args[0], args[1]) ??
+            _exactEquality(op, args[1], args[0]);
+      // Fails where the property is no number, which leaves the feature
+      // out, as the filters of the package do.
+      case final String op
+          when !strict && const {'<', '<=', '>', '>='}.contains(op):
+        if (args.length != 2) return null;
+        if (args[0] case ['get', final String key]) {
+          if (_literal(args[1]) case final num value) {
+            return _order(op, key, value);
+          }
+        }
+        if (args[1] case ['get', final String key]) {
+          if (_literal(args[0]) case final num value) {
+            final swapped = switch (op) {
+              '<' => '>',
+              '<=' => '>=',
+              '>' => '<',
+              _ => '<=',
+            };
+            return _order(swapped, key, value);
+          }
+        }
+        return null;
+      case 'in' when args.length == 2:
+        final haystack = _literalList(args[1]);
+        if (haystack == null) return null;
+        return switch (args[0]) {
+          ['get', final String key] => Filter.isIn(key, haystack),
+          ['geometry-type'] => Filter.any([
+            for (final value in haystack) _geometryIs(value),
+          ]),
+          _ => null,
+        };
+      case 'match' when args.length >= 4 && args.length.isEven:
+        final fallback = args.last;
+        if (fallback is! bool) return null;
+        final yes = <Object>[], no = <Object>[];
+        for (var i = 1; i + 1 < args.length; i += 2) {
+          final output = args[i + 1];
+          if (output is! bool) return null;
+          final label = args[i];
+          final labels = label is List ? label : [label];
+          if (labels.isEmpty || !labels.every((l) => l is String || l is num)) {
+            return null;
+          }
+          (output ? yes : no).addAll(labels.cast<Object>());
+        }
+        switch (args[0]) {
+          case ['get', final String key]:
+            return fallback ? Filter.notIn(key, no) : Filter.isIn(key, yes);
+          case ['geometry-type']:
+            if (!fallback) {
+              return Filter.any([for (final v in yes) _geometryIs(v)]);
+            }
+            return Filter.not(Filter.any([for (final v in no) _geometryIs(v)]));
+        }
+        return null;
+    }
+    return null;
+  }
+
+  /// `==` or `!=` ([op]) of [operand] and the literal [value], where they
+  /// never fail; null for others.
+  static Filter? _exactEquality(String op, Object? operand, Object? value) {
+    final literal = _literal(value);
+    if (literal == null) return null;
+    final equal = op == '==';
+    switch (operand) {
+      case ['get', final String key]:
+        return equal ? Filter.eq(key, literal) : Filter.notEq(key, literal);
+      case ['geometry-type']:
+        final filter = _geometryIs(literal);
+        return equal ? filter : Filter.not(filter);
+      case ['feature-state', final String key]:
+        final filter = Filter.state(key, literal);
+        return equal ? filter : Filter.not(filter);
+    }
+    return null;
+  }
+
+  /// Whether the geometry type is [name], as MapLibre's `geometry-type`
+  /// names the features of vector tiles: `Point`, `LineString`, `Polygon`
+  /// (never `Multi...`) or `Unknown`.
+  static Filter _geometryIs(Object? name) => switch (name) {
+    'Point' => const Filter.geometry(GeometryType.point),
+    'LineString' => const Filter.geometry(GeometryType.lineString),
+    'Polygon' => const Filter.geometry(GeometryType.polygon),
+    'Unknown' => const Filter.geometry(GeometryType.unknown),
+    _ => const Filter.any([]),
+  };
+
+  static Filter _order(String op, String key, num value) => switch (op) {
+    '<' => Filter.lt(key, value),
+    '<=' => Filter.lte(key, value),
+    '>' => Filter.gt(key, value),
+    _ => Filter.gte(key, value),
+  };
+
+  /// A text, number or boolean, plain or as `["literal", value]`.
+  static Object? _literal(Object? value) {
+    final plain = value is List && value.length == 2 && value[0] == 'literal'
+        ? value[1]
+        : value;
+    return plain is String || plain is num || plain is bool ? plain : null;
+  }
+
+  /// A `["literal", [...]]` of texts, numbers and booleans.
+  static List<Object>? _literalList(Object? value) {
+    if (value is! List || value.length != 2 || value[0] != 'literal') {
+      return null;
+    }
+    final list = value[1];
+    if (list is! List) return null;
+    if (!list.every((v) => v is String || v is num || v is bool)) return null;
+    return list.cast<Object>();
   }
 
   /// Whether [filter] is written as an expression rather than in the old

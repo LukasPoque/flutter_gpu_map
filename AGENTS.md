@@ -78,7 +78,7 @@ State: version 0.1.1.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 1073 tests, no GPU and no network needed |
+| Tests | `test/`, 1135 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -360,7 +360,8 @@ the keyboard end inside. A new area, mode, size or padding moves the camera
 back in. An area across the antimeridian (`170` to `-170`, or `170` to
 `190`) is kept in longitude too; one of 360° keeps the latitude only.
 `CameraBoundsMode.center` keeps only the camera center in the area, as
-the map did before: the edges of the view show the map around it, and
+the map did before (an area across the antimeridian now in longitude
+too): the edges of the view show the map around it, and
 `minZoom` keeps the user from zooming out of it. `controller.bounds` and
 `controller.boundsMode` tell both.
 
@@ -612,8 +613,15 @@ GpuMap(layers: [VectorTileLayer(style: style)])
   `fill-pattern`, fonts, `text-transform`, placement, alignments, anchors)
   and depend on the feature through `match`, `case` or a categorical
   function: the layer is drawn once per case;
-* filters that compute (`["==", ["get", "a"], ["get", "b"]]`,
-  arithmetic, `slice`, ...) as a `Filter.expression`;
+* filters in the old syntax as before; filters written as expressions
+  (told apart as MapLibre's `isExpressionFilter` does) as the filters of
+  the package where those decide exactly as MapLibre does (a property
+  compared with a text, number or boolean, `has`, `in` and `match` over
+  literal lists, `all`, `any`, `!`), and as a `Filter.expression`
+  otherwise: filters that compute (`["==", ["get", "a"], ["get", "b"]]`,
+  `to-number`, `typeof`, arithmetic, `slice`, ...), and those where a part
+  that fails must leave the feature out (`["!", ["<", ["get", "x"], 5]]`
+  where `x` is no number);
 * the style's sprite sheet: icons, road shields, one-way arrows, patterns;
 * `line-offset` and `line-pattern`; `line-gradient` (an `interpolate` or
   `step` over `line-progress`) and `line-trim-offset` only for layers of a
@@ -1568,8 +1576,8 @@ MapPin(
 | --- | --- |
 | `rotation` | The direction the icon points, clockwise from north. The icon turns with the map: on the screen it is turned by `rotation - bearing` (at a tilt, as the direction on the map is seen). A pin turns about its tip. Null (the default) keeps it upright on the screen. |
 | `flat` | The icon lies on the ground, sized like the map at the middle of the view and seen in perspective as the map tilts, turned by `rotation` or pointing north. The label still faces the screen, under the anchor. |
-| `zIndex` | Draw order: higher values in front; of one value, those further south in front. |
-| `opacity` | 0 to 1, for the icon and its label. A marker of opacity 0 is not hit and keeps no label away. |
+| `zIndex` | Draw order: higher values in front; of one value, those further south in front. With `cluster`, among markers of one kind only (upright, turned or lying; pin or dot): each kind is a symbol layer of its own (see 8). |
+| `opacity` | 0 to 1, for the icon and its label. A marker of opacity 0 is left out: not drawn, not hit, keeps no label away, and with `cluster` not counted in clusters. |
 | `id` | Tells markers apart when the list is built again (see below). Without one, markers are matched by their place in the list. |
 
 A tap, the cursor and `renderedFeatures` find a turned or lying marker by
@@ -1587,7 +1595,11 @@ or a text it does not hold. A marker that moved glides to its new place in
 Duration.zero`, when the platform asks for less motion
 (`MapController.reduceMotion`), when the move is longer than the view is
 wide, and when the user just dropped it after a drag. New markers fade in;
-markers that are gone are gone at once.
+markers that are gone are gone at once. A list changed in place (as in the
+example of `onMarkerDragEnd`) is seen as well as a new one: the layer
+compares it with a copy of the list it last drew. A gliding marker is
+placed again with the labels as it goes (5.5), so that it shows once it
+is in view and keeps the labels away where it is.
 
 ```dart
 Timer.periodic(const Duration(seconds: 1), (_) => setState(() {
@@ -1609,7 +1621,7 @@ many markers as there are:
 
 ```dart
 final badge = await MarkerIcon.fromWidget(
-  Badge(symbol: Icons.local_cafe, count: 12),   // any widget
+  SeatsBadge(seats: 12),                        // any widget of the app
   context: context,                             // theme, text direction, screen
   anchor: SymbolAnchor.bottom,                  // the point on the place
 );
@@ -1627,13 +1639,40 @@ badge.dispose();                                // when no layer shows it any mo
 | `imageTimeout` | 3 s | How long images in the widget are waited for. |
 
 The icon compares by its picture: make it once and keep it, not in every
-build. Images in the widget (`Image.asset`, `Image.network`) are waited
-for, frame after frame, until none is missing or `imageTimeout` has
-passed; `precacheImage` before makes sure. Fonts are not waited for:
+build. Images in the widget (`Image.asset`, `Image.network`), and
+localizations whose delegates load asynchronously, are waited for, frame
+after frame, until none is missing or `imageTimeout` has passed;
+`precacheImage` before makes sure of images. Fonts are not waited for:
 fonts the app loads at run time must be there first. A widget that fails
 to build, lay out or paint throws a `FlutterError` with its error, one
-without room a `StateError`. The picture is still: a widget that changes
-needs a new icon.
+without room or whose localizations did not load in time a `StateError`.
+The picture is still: a widget that changes needs a new icon.
+
+The widget is drawn in a tree of its own, outside the app's `Material`.
+Under a `MaterialApp`, a `Text` there gets Flutter's fallback style (48
+pixels, red, with a yellow double underline), whatever context is given:
+the context of a page's `State` is above the `Scaffold` it builds, and a
+`Material` is never captured. Material widgets look for their `Material`
+too. Put such widgets in `Material(type: MaterialType.transparency)`,
+which gives them the text style of the theme, or give the text a style of
+its own:
+
+```dart
+final badge = await MarkerIcon.fromWidget(
+  const Material(
+    type: MaterialType.transparency,
+    child: Badge(label: Text('12'), child: Icon(Icons.local_cafe, size: 32)),
+  ),
+  context: context,
+);
+```
+
+Widgets that find their parts through a `GlobalKey` cannot be drawn: a
+`GlobalKey` is looked up in the app's `BuildOwner`, not in the picture's
+own. That is Material's `Ink`, and so `Chip`, `ActionChip`, `FilterChip`
+and `ListTile`; widgets that need an `Overlay` (`Tooltip`) cannot either.
+`Badge`, `Card`, `CircleAvatar`, `Icon`, `IconButton`, buttons and plain
+`DecoratedBox`es can.
 
 Markers and bubbles keep the labels of the layers under them away, as
 MapLibre's symbols with `icon-allow-overlap` do: a street name of the base
@@ -2258,22 +2297,41 @@ Rules, as MapLibre has them:
   null, 2]` is an error, and so are a text where a number is needed, a
   comparison of a number with a text, an index out of range. A value
   whose expression fails, or gives no number (no color), is its
-  `fallback`: `ZoomDouble.expression` defaults to 0, `ZoomColor.expression`
-  to black. Style documents take the default of the style specification
-  (`line-width` 1, `text-size` 16, ...). A filter that fails leaves the
-  feature out.
+  `fallback` for that feature alone: `ZoomDouble.expression` defaults to
+  0, `ZoomColor.expression` to black. Style documents take the default of
+  the style specification (`line-width` 1, `text-size` 16, ...), and
+  report a value that fails for every feature to `onWarning`. A filter
+  that fails leaves the feature out, also where the failing part is under
+  `any` or `!`.
+* Numbers are JavaScript's: whole numbers are worked out as doubles, so
+  they do not wrap around (`["^", 10, 20]` is 1e20), `["%", 5, 0]` is NaN
+  (which makes the value its fallback), and `10` and `10.0` give the same
+  results.
 * `==` compares type and value (`"1"` is not `1`); `match` matches labels
   of the input's type; `to-number` reads texts as JavaScript does
   (`"0x10"` is 16) and null as 0; `to-string` writes `3`, not `3.0`;
-  `to-boolean` is JavaScript's truth.
+  `to-boolean` is JavaScript's truth; `in` and `index-of` look for a
+  number, boolean or null in a text as JavaScript writes it (`null`).
+* `coalesce` passes over an `image` that the sprite sheet does not have
+  and takes the next value: `["coalesce", ["image", ["get", "maki"]],
+  ["image", "marker"]]` falls back to the marker. When the last one is
+  such an image too, the first name asked for is the value. `evaluate`
+  takes the names with `availableImages`; without them every image counts
+  as there. An empty name is no image.
 * `number-format` writes numbers as in English (`1,234.5`) whatever the
   `locale`; a `currency` comes before the number with its symbol (`€`,
-  `$`, `£`, `¥`) or its code.
+  `$`, `£`, `¥`) or its code. The digits after the point are chosen as
+  `Intl.NumberFormat` chooses them: a `max-fraction-digits` below the
+  currency's digits lowers the minimum (`€1,235` for 0), a minimum above
+  the maximum is an error.
+* `interpolate` with one stop is its output, whatever its input.
 * `Expression(...)` and `Expression.fromJson` throw an `ArgumentError`
   for an operator that is not known (`collator`, `within`, `distance`,
   `heatmap-density`, `line-progress`, `accumulated` are not read) or a
-  wrong number of arguments; `evaluate` throws an `ExpressionException`
-  where MapLibre reports an error.
+  wrong number of arguments, and nothing else: a part that fails while it
+  is read fails when the value is worked out. `evaluate` throws an
+  `ExpressionException`, and nothing else, where the value cannot be
+  worked out.
 
 The zoom in an expression is that of the tile: a width or an offset is
 worked out at the zoom of the tile and one closer and the map goes
@@ -2340,7 +2398,7 @@ ModelLayer(
 
 | `MapModel` | Default | |
 | --- | --- | --- |
-| `source` | | The file: `ModelSource.url(url, headers:)`, `.asset(name, bundle:)` or `.bytes(bytes)` (compared by identity). A `.glb` file, or a `.gltf` file and the files it names (next to it: on the server, among the assets). |
+| `source` | | The file: `ModelSource.url(url, headers:)`, `.asset(name, bundle:)` or `.bytes(bytes)` (compared by identity). A `.glb` file, or a `.gltf` file and the files it names: next to it (on the server, among the assets), or at an absolute address (the source's `headers` go to the model's own server only). |
 | `position` | | Where the origin of the model stands. |
 | `altitude`, `altitudeMode` | 0, `ground` | Meters above the ground (terrain, a 3D Tiles ground such as Google's, or the flat map), or with `AltitudeMode.sea` above sea level (on a 3D Tiles ground: above the ellipsoid, which its heights are). Exaggerated with `MapTerrain.exaggeration`, as the terrain is. |
 | `heading` | 0 | The direction its front faces, degrees clockwise from north. The front is glTF's `+z`; a model made facing another way needs that turn added. |
@@ -2350,12 +2408,16 @@ ModelLayer(
 | `draggable` | false | The user can drag it (see below). |
 | `data` | null | Anything of the app's; a tap gives the model back. |
 
-`MapModel` compares by value and has `copyWith`; equal lists of models
-are nothing new to the layer.
+`MapModel` compares by value and has `copyWith` (which cannot set
+`minPixelSize` or `data` back to null: make a new `MapModel` for that);
+equal lists of models are nothing new to the layer. Give the layer a new
+list when the models change. A list changed in place is noticed too: the
+layer keeps a copy and compares it with the list in every frame, model by
+model, which for models that are the same objects costs a look at each.
 
 | `ModelLayer` | |
 | --- | --- |
-| `onModelTap`, `onTap` | A tap on a model: the model, or the `ModelHit` (the model, its `index` in `models`, the `position` and `altitude` of the point hit, its `distance` from the camera). The nearest thing under the finger gets the tap, whichever layer it is in. |
+| `onModelTap`, `onTap` | A tap on a model: the model, or the `ModelHit` (the model, its `index` in `models`, the `position` and `altitude` of the point hit, its `distance` from the camera). The altitude is that of the model's origin (its ground and `altitude`, without the exaggeration of the terrain) plus the height of the point above the origin as the model is drawn (with `scale` and `minPixelSize`). The nearest thing under the finger gets the tap, whichever layer it is in. |
 | `onHover`, `cursor` | The mouse over a model, and null when it leaves; the cursor (a hand for a layer with taps). |
 | `onModelDragStart`, `onModelDrag`, `onModelDragEnd` | Dragging a `draggable` model. |
 | `attribution` | The credit line; left out, the `asset.copyright` of the files. |
@@ -2368,8 +2430,10 @@ region downloads take them along (4.9). While a file loads the layer is
 loading (the map's `MapRendered` waits); `MapLayerReady` comes when every
 file in use is there, again after the sources changed; a file that fails
 is a `MapLoadError` once, and a download that failed is tried again with a
-growing delay. A file no model uses any more is kept for a while, four of
-them, for models that come back.
+growing delay. A file that a `.gltf` file names and that cannot be read
+fails the model the same way, also a picture, for which the importer would
+draw a placeholder. A file no model uses any more is kept for a while,
+four of them, for models that come back.
 
 **Where they show.** Models stand on the terrain and on a 3D Tiles layer
 that is the ground of the map. They are lit by the map's light (an even
@@ -2377,6 +2441,8 @@ light and a sun), are hidden behind buildings, hills and 3D models by
 depth, and are drawn on the globe too: moved to where their place is
 drawn and turned to its up. Models on the far side of the globe, and
 further away than the map is drawn (toward the horizon), are left out.
+They are drawn after the ground of every layer and before the labels, so
+glass and other translucent parts show the ground behind them.
 
 **Hits.** A tap, `MapController.hitTest` and hover cast the line of sight
 through the triangles of the models as they are drawn (also on the globe).
@@ -2392,9 +2458,18 @@ there, or the model goes back.
 
 ```dart
 onModelDragEnd: (model, position) => setState(() {
-  models[models.indexOf(model)] = model.copyWith(position: position);
+  models = [
+    for (final each in models)
+      each == model ? each.copyWith(position: position) : each,
+  ];
 }),
 ```
+
+The dragged model is held by its value, not by its place in the list:
+models before it may come and go while the finger moves. When the app
+changes it during the drag (moves it along in `onModelDrag`), it is found
+by its value but its position. A model that leaves the list is let go.
+The callbacks get the model as the layer has it at the time.
 
 ## 5. How it works
 
@@ -2470,7 +2545,12 @@ shifts the picture. Every conversion between screen and scene goes through
 
 `MapController` holds the camera, runs animations (`flyTo`, `animateTo`,
 flings) and implements the anchored gestures: the point under the pointer
-stays there while dragging and zooming. Before every frame it keeps the eye
+stays there while dragging and zooming, as far as the limits allow.
+Zooming and turning around a point (`_around`) take the zoom, bearing and
+tilt within their limits, move the center by the anchor from where it
+was, and keep the center in the area and the world once, at the end: at
+an edge the view stays on the edge instead of moving away from it.
+Before every frame it keeps the eye
 out of the ground (`keepAboveGround`): where the eye of a far tilted camera
 would be inside a slope (`MapViewport.eyeClearance`), the tilt is lowered
 until it is clear by 7 % of the distance to the center, and it eases back
@@ -2488,9 +2568,12 @@ at which the reach fits) and `keep` (the center moved as little as it
 takes, in the copy of the world nearest to the area). A turned rectangle
 lies in an axis-aligned one when its box does, so the box of the four
 corners is all that is compared. The area lies in the world, so in `view`
-mode the world needs no rule of its own. Otherwise the world keeps half
-the height of the widget north and south of the middle of the widget,
-which with padding is not the camera center. `effectiveMinZoom` adds the
+mode the world needs no rule of its own. In `center` mode the latitude is
+clamped in degrees, and the longitude in the copy of it, a turn east or
+west, nearest to the area (`_keepLongitude`), so an area across the
+antimeridian keeps the center in longitude too. Without an area in `view`
+mode, the world keeps half the height of the widget north and south of
+the middle of the widget, which with padding is not the camera center. `effectiveMinZoom` adds the
 area's `fitZoom` at the current bearing, which the scroll wheel and the
 zoom buttons stop at. A center that needs no move is kept exactly as
 given, so clamping twice changes nothing. On the globe (below zoom 6.5)
@@ -2608,7 +2691,8 @@ layers together, once per frame, as MapLibre does
   its new source or sprite sheet) still hands in the labels it leaves on
   screen. A renderer that keeps one group of labels and updates it
   in place (markers drawn without tiles) hands it in the same way, every
-  frame, and calls `changed()` after each update.
+  frame, and calls `changed()` after each update and while its markers
+  glide.
 * After the frames of all layers, `LabelPlacement.frame` in `_onTick`
   places again when a group came or went (it compares the groups by
   identity with those of the last placement), a layer called `changed()`,
@@ -3015,10 +3099,10 @@ the layers under them away through the shared placement (5.5), unless
 `MarkerLayer.ignorePlacement` puts `ignorePlacement` on its symbol layers.
 
 That is the way of a `MarkerLayer` with clusters (`VectorTileRenderer`).
-Its features carry `turn` (`none`, `map`, `flat`), `rotation`, `opacity`
-(when below 1) and `sort` (`zIndex × 200 − latitude`, the z order within
-±40 000), and the layer makes a symbol layer per anchor and turn that
-there is (`markers-bottom`, `markers-bottom-map`, `markers-center-flat`,
+Markers of opacity 0 are left out of its data. Its features carry `turn`
+(`none`, `map`, `flat`), `rotation`, `opacity` (when below 1) and `sort`
+(`zIndex × 200 − latitude`, the z order within ±40 000), and the layer
+makes a symbol layer per anchor and turn that there is (`markers-bottom`, `markers-bottom-map`, `markers-center-flat`,
 ...), with `iconRotate` from `rotation`, the alignments of the turn, and
 an `iconOpacity` and text colors that read `opacity`. Lying markers come
 last in the style and so are drawn first, under the standing ones.
@@ -3046,9 +3130,11 @@ that is updated in place:
   changed: `MeshGeometry.rebuild`), else `positionsDirty`, `shapesDirty`,
   `directionsDirty`, `colorsDirty` (`update*` of one stream).
   `advanceGlides` moves gliding markers every frame (ease out over
-  `glideSeconds`), their quads and their sprites; `advance` (the
-  placement's fade) writes `color.a` and uploads at once through
-  `onColorsChanged`.
+  `glideSeconds`), their quads and their sprites, and sets
+  `placementChanged`; `advance` (the placement's fade) writes `color.a`
+  and uploads at once through `onColorsChanged`. A marker whose icon has
+  no cell in the picture is left out: its quads are empty and its sprite
+  has nothing to measure, so it is never shown, hit or in the way.
 * Positions are scene units relative to an origin (`originX`, `originY`)
   that the renderer moves to the camera center (`rebase`) when the camera
   is further from it than 2^20 pixels or an eighth of the world: 32-bit
@@ -3058,25 +3144,38 @@ that is updated in place:
 * `MarkerAtlas` (`labels/marker_atlas.dart`) is the one picture of the
   icons (painted with `MarkerIcon.painter`) and the texts (the layer's
   label look, `MarkerTextStyle`) at the screen's pixel ratio, shelf-packed
-  in the order icons, texts, up to 4096 pixels a side; texts that do not
-  fit are left out (said once). The renderer makes a new one only when the
-  markers need an icon, a text, a look or a pixel ratio it was not made
-  for (`holds`), and gives the set the new markers once it is there: until
-  then the set shows the markers as they were. Its texture is made when
-  the set is drawn.
+  in the order icons (as they first come in the list), texts, up to 4096
+  pixels a side; what does not fit is left out (`leftOut`), but counts as
+  held, so that the same markers ask for no new picture (fewer icons, of
+  which one was left out, do: they may all fit). The renderer says
+  once per cause which markers it left out: those whose icon does not fit
+  (not drawn), and those drawn without their text. It makes a new picture
+  only when the markers need an icon, a text, a look or a pixel ratio it
+  was not made for (`holds`), and gives the set the new markers once it
+  is there: until then the set shows the markers as they were. A picture
+  that fails is reported and not asked for again for the same icons,
+  texts, look and ratio (`_failed`); other markers are tried. Its texture
+  is made when the set is drawn, and then the picture lets go of its
+  pixels (`releasePixels`).
 * Every frame the renderer glides the markers, puts them on the ground
   (moving ones every frame; all of them when the ground is another one,
   and at most every 0.4 s while the view moves, the terrain loads or a 3D
   model's ground changes), sends what changed, sets the parameters of
   `label.fmat` as the vector layers do, and hands the set to the
   placement (`LayerLabels.add`), calling `changed()` after an update and
-  at most every 0.08 s while markers glide. `hitTest` and `featuresIn`
-  measure the markers from the top of the draw order down; a hit's
-  `feature` is a `MapFeature.point` whose id is the marker's place in the
-  list, which `MarkerLayer.markerOf` and `dragFor` read. `isLoading` holds
-  while the material loads, the set waits for its picture, or a marker
-  glides; `MapLayerReady` comes when the set first shows markers, and
-  again after the look of the labels changed.
+  a move of the origin at once, and at most every 0.08 s while markers
+  glide and once more when they stop. `hitTest` and `featuresIn` measure
+  the markers that the placement shows (`shown`), from the top of the
+  draw order down; a hit's `feature` is a `MapFeature.point` whose id is
+  the marker's place in the list the set draws, and whose pin
+  `MarkerLayer.drawnPins` (an `Expando`) holds: `MarkerLayer.markerOf` and
+  `dragFor` give that pin, also while the set still waits for the picture
+  of a newer list. `didUpdateLayer` compares the list with a copy of the
+  one the set took, so that a list changed in place is taken too.
+  `isLoading` holds while the material loads, the set waits for its
+  picture (not after it failed), or a marker glides; `MapLayerReady`
+  comes when the set first shows markers, and again after the look of the
+  labels changed.
 * A drag that ends puts the dropped pin into `MarkerLayer.dropped` (an
   `Expando`): the pin the app gives in its place jumps there instead of
   gliding.
@@ -3092,8 +3191,12 @@ would inherit at the context (`InheritedTheme.captureAll`, `Directionality`,
 `DefaultAssetBundle`), and in a `SizedBox` of `size` when one is given.
 Each pass builds what is dirty, lays out and paints; while a `RawImage`
 without an image is in the tree (an `Image` whose picture has not arrived:
-its state rebuilds in this `BuildOwner` when it does) it passes again
-every 16 ms, up to the timeout. Errors that the widgets report while that
+its state rebuilds in this `BuildOwner` when it does), or the
+`Localizations` has not built its child yet (it builds nothing until its
+delegates have loaded, which some do asynchronously; a `Builder` under it
+tells), it passes again every 16 ms, up to the timeout. A `GlobalKey` in
+the tree is not found by `currentContext`, which looks in the app's
+`BuildOwner`: widgets that rely on it (`Ink`) cannot be drawn (4.18). Errors that the widgets report while that
 runs are kept (`FlutterError.onError` is swapped for the synchronous
 passes only) and thrown, rather than drawn as an error widget. The
 picture is `RenderRepaintBoundary.toImage` at the pixel ratio; then the
@@ -3283,13 +3386,27 @@ properties of one, its id, type and state, the zoom); compiling checks
 the names and the numbers of arguments, which is how `Expression(...)`
 and `fromJson` throw their `ArgumentError`, and notes whether the
 expression reads the feature, the state or the zoom. Parts that read
-neither the feature nor the zoom are worked out while compiling. Errors
-do not throw while a tile is built (a tile may have thousands of features
-without the property a value reads): a closure that fails returns a
-private sentinel and notes why in the scope; `evaluate` turns that into
-an `ExpressionException`, the style values into their fallback, filters
-into false. The conversions are MapLibre's: `typeNameOf`, `stringOf`
+neither the feature nor the zoom (nor which images there are, for a
+`coalesce` of images) are worked out while compiling. Errors do not
+throw, neither while compiling nor while a tile is built (a tile may have
+thousands of features without the property a value reads): a closure
+that fails returns a private sentinel and notes why in the scope;
+`evaluate` turns that into an `ExpressionException`, the style values
+into their fallback for that feature, filters into false. The closures
+are written not to throw (numbers as doubles, messages that write NaN as
+JavaScript's `JSON.stringify` does), and `_guarded` turns anything they
+throw all the same into such a failure, so that one feature never breaks
+its tile. The conversions are MapLibre's: `typeNameOf`, `stringOf`
 (JavaScript's numbers), `colorOf` (colors, CSS texts, `[r, g, b, a]`).
+
+An expression of a color is compiled once more, by
+`compiledColorExpression` (`ZoomColor`, `FeatureColor`): there CSS color
+texts among the outputs (of `case`, `match`, `step`, `coalesce`, `let`,
+the expression itself) are read while compiling, as MapLibre reads them
+for a color property, so `"hsl(35, 8%, 85%)"` costs no more per feature
+than a `Color`. The outputs of `interpolate`, which can only be numbers or
+colors, are read so in every expression. Elsewhere (texts, icon names,
+`evaluate`) a text stays a text.
 
 The tile builder resolves every value of a style layer once per tile:
 `FeatureNumber(value, zoom)` and `FeatureColor(value, zoom)` are a
@@ -3322,10 +3439,21 @@ show the first property a feature has (`{name}`, `["get", ...]`, a
 language is asked for and they read a name. Icon names that are a token
 template stay `iconImage`. Building heights that are a property, or one
 that grows with the zoom, stay `heightProperty` (buildings rise here by
-themselves); computed ones become `ExtrusionStyle.height`. A filter is
-read into the filters of the package where it can be, and as a
-`Filter.expression` when it is written as an expression (MapLibre's
-`isExpressionFilter`) and they cannot say it.
+themselves); computed ones become `ExtrusionStyle.height`. A value that
+is the same for every feature and zoom and fails is reported and takes
+its default. A filter in the old syntax is read as before
+(`_nativeFilter`); one written as an expression (MapLibre's
+`isExpressionFilter` tells them apart) becomes the filters of the package
+only where they decide exactly as MapLibre does (`_exactFilter`), and a
+`Filter.expression` otherwise. Exact are comparisons of `["get", key]`,
+`["geometry-type"]` or `["feature-state", key]` with a literal text,
+number or boolean, `has`, `in` and `match` over literal lists, and `all`,
+`any` and `!` of them. An expression that fails leaves the feature out
+where a filter of the package would only be false, so comparisons that
+can fail (`<` of a property that is no number) are exact only at the top
+and inside `all`, not under `any` or `!`; `geometry-type` is `Point`,
+`LineString` or `Polygon`, never `Multi...`, as MapLibre names the
+features of vector tiles.
 
 ### 5.22 3D models
 
@@ -3334,7 +3462,16 @@ read into the filters of the package where it can be, and as a
 bytes, or a download with the layer's client, else the map's), a `.glb`
 goes through `prepareGlb` of the 3D Tiles code (old materials, the
 copyright) and `Node.fromGlbBytes`, a `.gltf` through `Node.fromGltfBytes`
-with its files resolved next to it (`readModelResource`).
+with its files read by `GltfResources` (`readModelResource`): a name the
+importer hands over (its percent-encoding undone) is a path next to the
+`.gltf` file, or, with a scheme or a leading `//`, an address of its own
+(`resolveModelResource`, which region downloads use too); the source's
+headers go to the model's own server only (`modelResourceHeaders`). The
+importer replaces a picture it cannot read with a placeholder and goes
+on; `GltfResources` keeps the first failure and throws it after the
+import, so the model fails as a whole: reported once, and tried again
+with the growing delay when it was a download (an `http.ClientException`).
+The importer's warnings are not printed once a file failed.
 `LoadedModel.of` walks the node tree the importer made, from its root
 (which mirrors `z` into the engine's left-handed space), and takes for
 every mesh primitive its geometry, its material and its transform in the
@@ -3352,9 +3489,23 @@ scene's origin follows the camera) each copy is placed again and its
 instance transforms are written in place
 (`updateInstanceTransforms`): the placement times the primitive's
 transform, multiplied in 64 bits and stored in 32. A copy that is not
-drawn gets a matrix of zeros. Model nodes have the default render order
-(0), like buildings and 3D Tiles: ordinary opaque geometry sorted by
-depth, under the labels.
+drawn gets a matrix of zeros. Every node of a group has the render order
+`ModelRenderer.renderOrder` (99999; `Node.renderOrder` is not inherited,
+so the clones are walked): above the ground of every layer (`order * 10`
+and the nine values above it) and under the overlays (from 100000). The
+opaque parts of models are sorted by depth with the rest of the opaque
+geometry all the same; their translucent parts, which write no depth,
+are drawn after the translucent ground behind them (vector fills and
+lines, image tiles) instead of under it, and before the labels. All model
+layers share the value, so the translucent parts of all models are drawn
+back to front together.
+
+The renderer keeps a copy of `ModelLayer.models` and compares the list
+with it in `didUpdateLayer` and at the start of every `frame`, `hitTest`,
+`featuresIn` and drag (`_followModels`): models that are the same objects
+are told apart with `identical`, others with `==`. So a list the app
+changed in place is noticed too: the sources in use, the groups and their
+copies follow it, and the renderer reads its copy from then on.
 
 `placeModel` (`geometry/model_placement.dart`, pure and tested without a
 GPU) does the placing: the place in the scene (`latLngToScene`), the
@@ -3380,7 +3531,15 @@ each part (Möller-Trumbore, both faces), and keeps the nearest. The
 renderer that made a hit is kept in an `Expando`, so that
 `ModelLayer.dragFor` reaches it: the drag holds the dragged copy at the
 finger's place (`_Held`) until the app gives the layer new models after
-the finger lifted, or for a few frames.
+the finger lifted, or for a few frames. The held model is found again in
+new models by its value (at its old index first), else by its value but
+its position, which the app may change during the drag; one that is not
+found is let go, and the drag then changes nothing more.
+
+The altitude of a hit is the height of the model's origin (scene height
+over the exaggeration: the ground and the `altitude`, as exaggerated as
+the terrain) plus the height of the point above the origin in scene
+units, which the exaggeration does not stretch.
 
 ## 6. Developing
 
@@ -3829,7 +3988,10 @@ shortest complete example, and the store tests in
   Text fields that work out several properties do not prefer the
   language asked for over the whole text: they show the name in that
   language alone where there is one. A heatmap's weight from an
-  expression is not read. `icon-rotation-alignment` and
+  expression is not read. Which images there are is known to a
+  `coalesce` of images in the icon names of tiles (`SymbolStyle.icon`)
+  and to `evaluate(availableImages:)`; elsewhere every image counts as
+  there. `icon-rotation-alignment` and
   `icon-pitch-alignment` are read for icons on points; icons along lines
   follow their line, and the text always faces the screen
   (`text-pitch-alignment`, `text-rotation-alignment` of points are not
@@ -3939,16 +4101,24 @@ shortest complete example, and the store tests in
   orders the markers of one kind and anchor only: lying markers are drawn
   under standing ones, turned ones under those that are not turned, and
   pins (anchored at their tip) under dots, as each kind is a symbol layer
-  of its own. Without clusters, one picture holds the icons and texts of
-  all markers, up to 4096 pixels a side: with thousands of different long
-  labels some are left out. Matching by place in the list (markers
+  of its own (anchor and alignments belong to a symbol layer, and a sort
+  key orders within one layer, as in MapLibre). Without clusters, one
+  picture holds the icons and texts of all markers, up to 4096 pixels a
+  side: with thousands of different long labels some are drawn without
+  their text, and with hundreds of different large icons (photos of 64
+  pixels at 3 pixels per logical pixel: 400) the markers whose icons do
+  not fit are left out; both are said once in the log. Matching by place in the list (markers
   without `MapPin.id`) makes a marker removed from the middle of the list
   let the ones after it glide to their neighbors' places. The picture of a
   dragged marker under the finger is turned as the marker is on the
   screen, but not laid on the ground. An icon made of a widget
   (`MarkerIcon.fromWidget`) is a still picture: it does not take taps of
   its own, animate or change with the theme; fonts loaded at run time are
-  not waited for, and images only up to `imageTimeout`.
+  not waited for, and images and localizations only up to
+  `imageTimeout`. It is drawn outside the app's `Material` (text needs
+  `Material(type: MaterialType.transparency)` or a style of its own), and
+  widgets that find their parts through a `GlobalKey` (`Ink`, so chips and
+  `ListTile`) or need an `Overlay` (`Tooltip`) cannot be drawn.
   `MapMarker` widgets take no part in the placement: labels show under
   them. The clusters of a `MapData` are computed when its first tile is
   asked for. Totals of clusters are sums, minimums, maximums, counts and

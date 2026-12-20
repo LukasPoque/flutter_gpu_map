@@ -342,6 +342,82 @@ void main() {
     });
   });
 
+  group('gliding markers and the placement', () {
+    test('a glide tells the placement that the marker moved', () {
+      final set = MarkerSet()..update(const [MapPin(position: _berlin)], cells);
+      _sent(set);
+      set.update(const [MapPin(position: LatLng(52.53, 13.41))], cells);
+      // The renderer hands the change to the placement at once.
+      expect(set.placementChanged, isTrue);
+      set.placementChanged = false;
+      expect(set.advanceGlides(0.4), isTrue);
+      expect(set.isGliding, isFalse);
+      // `placementChanged`: "Whether markers changed, moved or turned since
+      // the placement of the labels last looked."
+      expect(set.placementChanged, isTrue);
+    });
+
+    test('a marker that glides into view shows', () {
+      final viewport = MapViewport(
+        const MapCamera(center: _berlin, zoom: 15),
+        const Size(800, 600),
+      );
+      final center = WebMercator.project(_berlin);
+      final set = MarkerSet()..rebase(center.x, center.y);
+      final labels = LayerLabels();
+      final placement = LabelPlacement();
+      // One frame as `MarkerRenderer.frame` does it, with the set's origin
+      // at the camera's center.
+      const dt = 1 / 60;
+      var clock = 0.0, placedAt = double.negativeInfinity;
+      void frame() {
+        clock += dt;
+        labels.begin();
+        set.advanceGlides(dt);
+        labels.add(set, 0, 0);
+        if (set.placementChanged &&
+            (!set.isGliding || clock - placedAt >= 0.08)) {
+          set.placementChanged = false;
+          placedAt = clock;
+          labels.changed();
+        }
+        placement.frame([labels], viewport, dt);
+      }
+
+      // A bus 100 pixels left of the view ...
+      final outside = viewport.screenToLatLng(const Offset(-100, 300))!;
+      set.update(
+        [MapPin(position: outside, id: 'bus')],
+        cells,
+        farApart: 800 * viewport.unitsPerPixel / WebMercator.worldSize,
+      );
+      for (var i = 0; i < 60; i++) {
+        frame();
+      }
+      expect(set.shown[0], 0, reason: 'out of view');
+      // ... drives 300 pixels into it: less than the view is wide, so it
+      // glides.
+      final inside = viewport.screenToLatLng(const Offset(200, 300))!;
+      set.update(
+        [MapPin(position: inside, id: 'bus')],
+        cells,
+        farApart: 800 * viewport.unitsPerPixel / WebMercator.worldSize,
+      );
+      expect(set.isGliding, isTrue);
+      for (var i = 0; i < 60; i++) {
+        frame();
+      }
+      expect(set.isGliding, isFalse);
+      expect(
+        LabelPlacer.measure(set.sprites[0], 0, 0, viewport),
+        isNotNull,
+        reason: 'it is in view now',
+      );
+      expect(set.shown[0], 1, reason: 'markers always show');
+      expect(set.quads.colors[3], 1, reason: 'its fade');
+    });
+  });
+
   group('turned and flat icons on screen', () {
     test('an icon turned on the screen takes the box around it', () {
       final upright = LabelPlacer.measure(
@@ -570,6 +646,70 @@ void main() {
         expect(atlas.textCell(texts.first), isNotNull);
         // It was made for all of them: asking again makes no new one.
         expect(atlas.holds(const [], texts, style, 3), isTrue);
+        expect(atlas.leftOut, (icons: 0, texts: 3000 - atlas.counts.texts));
+      });
+    });
+
+    testWidgets('leaves out icons that do not fit, and was made for them', (
+      tester,
+    ) async {
+      await tester.runAsync(() async {
+        const style = (
+          color: ui.Color(0xFF000000),
+          halo: ui.Color(0xFFFFFFFF),
+          size: 12.0,
+          fontFamily: null,
+        );
+        final icons = [
+          for (var i = 0; i < 450; i++)
+            MarkerIcon.dot(size: 64, color: ui.Color(0xFF000000 | i)),
+          // Larger than any picture at 3 pixels per logical pixel.
+          const MarkerIcon.dot(size: 1400),
+        ];
+        final atlas = await MarkerAtlas.build(
+          icons: icons,
+          texts: const ['Cafe'],
+          style: style,
+          pixelRatio: 3,
+        );
+        expect(atlas.counts.icons, 400);
+        expect(atlas.leftOut, (icons: 51, texts: 1));
+        expect(atlas.iconCell(icons.first), isNotNull);
+        expect(atlas.iconCell(icons.last), isNull);
+        expect(atlas.holds(icons, const ['Cafe'], style, 3), isTrue);
+        expect(atlas.holds(icons.take(400), const [], style, 3), isTrue);
+        // Fewer icons, of which one was left out: a new picture may hold
+        // them all.
+        expect(atlas.holds(icons.skip(100), const [], style, 3), isFalse);
+      });
+    });
+
+    testWidgets('lets go of its pixels once they are on the GPU', (
+      tester,
+    ) async {
+      await tester.runAsync(() async {
+        const style = (
+          color: ui.Color(0xFF000000),
+          halo: ui.Color(0xFFFFFFFF),
+          size: 12.0,
+          fontFamily: null,
+        );
+        final atlas = await MarkerAtlas.build(
+          icons: const [MarkerIcon.pin()],
+          texts: const ['Cafe'],
+          style: style,
+          pixelRatio: 2,
+        );
+        expect(atlas.pixels.length, atlas.width * atlas.height * 4);
+        atlas.releasePixels();
+        expect(() => atlas.pixels, throwsStateError);
+        // Its cells stay, and what it holds.
+        expect(atlas.iconCell(const MarkerIcon.pin()), isNotNull);
+        expect(atlas.textCell('Cafe'), isNotNull);
+        expect(
+          atlas.holds(const [MarkerIcon.pin()], const [], style, 2),
+          isTrue,
+        );
       });
     });
   });
