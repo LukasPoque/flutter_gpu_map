@@ -58,6 +58,10 @@ This code shows a full interactive map. The map data comes from
 | --- | --- | --- |
 | ![A map with a red circle on each point of interest](doc/images/circles.jpg) | ![A heatmap of the points of interest in Berlin](doc/images/heatmap.jpg) | ![Terrain with image tiles, hillshade, a heatmap, circles, and labels from one style document](doc/images/style_document.jpg) |
 
+| Values from feature properties | Lines | Image overlay |
+| --- | --- | --- |
+| ![Buildings near Potsdamer Platz in colors from their height](doc/images/expressions.jpg) | ![Lines with color gradients, offsets, and a pattern of arrows over Berlin](doc/images/lines.jpg) | ![A floor plan on the map at four skewed corners](doc/images/image_overlay.jpg) |
+
 - You can write a map style in Dart.
 - You can load a MapLibre style document, with its icons and patterns.
 - A style document can contain vector, raster, hillshade, circle, and
@@ -105,6 +109,10 @@ This code shows a full interactive map. The map data comes from
 | Lines and areas | Markers and clusters | Tap on a feature |
 | --- | --- | --- |
 | ![A route line and an area with a hole on the map](doc/images/own_data.jpg) | ![Clusters that show the number of markers](doc/images/markers.jpg) | ![A marker that the user tapped, with its name at the bottom of the map](doc/images/tap.jpg) |
+
+| Widgets as marker icons | Moving markers | 3D models |
+| --- | --- | --- |
+| ![Rounded badges with a symbol and a number as markers in Berlin](doc/images/widget_icons.jpg) | ![Vehicles as arrows that turn with their heading, and pins in three draw orders](doc/images/moving_markers.jpg) | ![Textured trucks on Pariser Platz in Berlin, one of them in the air](doc/images/models.jpg) |
 
 - The widget draws your GeoJSON data, lines, and areas. Lines keep their
   width at each zoom level.
