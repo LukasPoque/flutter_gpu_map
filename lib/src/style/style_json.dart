@@ -1201,6 +1201,7 @@ class _StyleReader {
       'icon-size',
       'icon-text-fit',
       'icon-rotation-alignment',
+      'icon-pitch-alignment',
       'text-anchor',
     ],
   };
@@ -1231,6 +1232,7 @@ class _StyleReader {
       'text-rotation-alignment',
       'icon-text-fit',
       'icon-rotation-alignment',
+      'icon-pitch-alignment',
       'text-anchor',
     },
   };
@@ -1524,6 +1526,11 @@ class _StyleReader {
     };
     bool ignores(String part) =>
         _choice(layout['$part-ignore-placement']) == true;
+    SymbolAlignment alignment(String name) => switch (_choice(values[name])) {
+      'map' => SymbolAlignment.map,
+      'viewport' => SymbolAlignment.viewport,
+      _ => SymbolAlignment.auto,
+    };
     return SymbolStyle(
       id: id,
       sourceLayer: sourceLayer,
@@ -1552,6 +1559,8 @@ class _StyleReader {
       iconSize: number('icon-size', 1),
       iconRotate: number('icon-rotate', 0),
       iconOpacity: number('icon-opacity', 1),
+      iconRotationAlignment: alignment('icon-rotation-alignment'),
+      iconPitchAlignment: alignment('icon-pitch-alignment'),
       iconTextFit: switch (_choice(values['icon-text-fit'])) {
         null || 'none' => false,
         _ => true,

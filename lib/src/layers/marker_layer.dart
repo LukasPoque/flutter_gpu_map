@@ -1,12 +1,16 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show listEquals, mapEquals;
+import 'package:flutter/foundation.dart' show internal, listEquals, mapEquals;
 import 'package:flutter/widgets.dart';
 
 import '../data/clustering.dart';
 import '../data/map_data.dart';
 import '../data/map_feature.dart';
 import '../geo/lat_lng.dart';
+import '../render/marker_renderer.dart';
+import '../render/vector_tile_renderer.dart';
+import '../style/expression.dart';
 import '../style/filter.dart';
 import '../style/map_style.dart';
 import '../style/sprite_sheet.dart';
@@ -72,6 +76,11 @@ class MarkerIcon {
 
   /// The point of the icon that sits on the place.
   final SymbolAnchor anchor;
+
+  /// Paints the icon at its size in logical pixels, for the pictures the
+  /// map makes of its markers.
+  @internal
+  SpritePainter get painter => _painter;
 
   SpritePainter get _painter => switch (_kind) {
     0 => SpritePainter(ui.Size((size * 0.72).ceilToDouble(), size), _pin),
@@ -152,13 +161,44 @@ class MapPin {
     this.data,
     this.draggable = false,
     this.properties = const {},
-  });
+    this.rotation,
+    this.flat = false,
+    this.zIndex = 0,
+    this.opacity = 1,
+    this.id,
+  }) : assert(opacity >= 0 && opacity <= 1);
 
   /// Where the marker is.
   final LatLng position;
 
   /// How it looks.
   final MarkerIcon icon;
+
+  /// Which way the icon points, in degrees clockwise from north: the
+  /// heading of a vehicle. The icon then turns with the map, so on the
+  /// screen it is turned by `rotation - bearing`. A pin turns about its
+  /// tip. Null (the default) keeps the icon upright on the screen.
+  final double? rotation;
+
+  /// Whether the icon lies flat on the ground instead of standing upright
+  /// facing the screen: it is seen in perspective as the map tilts, and
+  /// turned by [rotation] (or pointing north). The [label] still faces the
+  /// screen.
+  final bool flat;
+
+  /// The draw order: markers with a higher value are drawn over those with
+  /// a lower one. Among markers of one value those further south are in
+  /// front.
+  final int zIndex;
+
+  /// How opaque the marker and its label are, from 0 (not drawn) to 1.
+  final double opacity;
+
+  /// What the marker stays when the list of markers is built again: a
+  /// marker of a [MarkerLayer] without clusters that keeps its id glides
+  /// from its old place to its new one. Markers without an id are matched
+  /// by their place in the list. Ids must differ within a layer.
+  final Object? id;
 
   /// A text under the marker.
   final String? label;
@@ -174,7 +214,8 @@ class MapPin {
   /// Properties of the marker's feature: numbers here make the totals of
   /// the clusters the marker falls into (see `MapClustering.totals`), and
   /// a tap on the marker finds them in `MapFeatureHit.properties`. The
-  /// names `icon`, `anchor`, `label` and `sort` are used by the layer.
+  /// names `icon`, `anchor`, `label`, `sort`, `rotation`, `turn` and
+  /// `opacity` are used by the layer.
   final Map<String, Object?> properties;
 
   @override
@@ -185,10 +226,32 @@ class MapPin {
       other.label == label &&
       other.data == data &&
       other.draggable == draggable &&
+      other.rotation == rotation &&
+      other.flat == flat &&
+      other.zIndex == zIndex &&
+      other.opacity == opacity &&
+      other.id == id &&
       mapEquals(other.properties, properties);
 
   @override
-  int get hashCode => Object.hash(position, icon, label, draggable);
+  int get hashCode => Object.hash(
+    position,
+    icon,
+    label,
+    draggable,
+    rotation,
+    flat,
+    zIndex,
+    opacity,
+    id,
+  );
+
+  @override
+  String toString() =>
+      'MapPin(${position.latitude}, ${position.longitude}'
+      '${label == null ? '' : ', $label'}'
+      '${rotation == null ? '' : ', rotation: $rotation'}'
+      '${flat ? ', flat' : ''})';
 }
 
 /// Draws markers on the map, as many as you have: they are drawn on the
@@ -209,6 +272,13 @@ class MapPin {
 /// labels of the layers under it away (see [ignorePlacement]). For a few
 /// markers that are widgets of their own (with animations, with gestures)
 /// use `MapMarker` in `GpuMap.children` instead.
+///
+/// Without [cluster] the markers are drawn as one set that is updated in
+/// place: build the layer again with markers that moved (vehicles, every
+/// second) and only what changed is sent to the GPU. A marker that moved
+/// glides to its new place in [glideDuration], and a marker that turned
+/// ([MapPin.rotation]) turns the short way. Markers are told apart by
+/// [MapPin.id], else by their place in the list.
 class MarkerLayer extends VectorTileLayer {
   /// Creates a layer of [markers].
   const MarkerLayer({
@@ -221,6 +291,7 @@ class MarkerLayer extends VectorTileLayer {
     this.labelSize = 12,
     this.fontFamily,
     this.ignorePlacement = false,
+    this.glideDuration = const Duration(milliseconds: 300),
     this.onMarkerTap,
     this.onClusterTap,
     this.onMarkerDragStart,
@@ -238,6 +309,13 @@ class MarkerLayer extends VectorTileLayer {
   /// How markers are gathered into clusters; null (the default) shows
   /// every marker at every zoom.
   final MapClustering? cluster;
+
+  /// How long a marker takes to glide to a new place, and to turn to a new
+  /// [MapPin.rotation], when the layer is built again with it there.
+  /// [Duration.zero] moves markers at once; so does the platform's request
+  /// for less motion, and a move further than the view is wide. Only for a
+  /// layer without [cluster].
+  final Duration glideDuration;
 
   /// The color of a cluster.
   final ui.Color clusterColor;
@@ -339,6 +417,11 @@ class MarkerLayer extends VectorTileLayer {
     final grip = anchor - point;
     LatLng? at(ui.Offset finger) => controller.screenToLatLng(finger + grip);
     onMarkerDragStart?.call(marker);
+    // The angle of the icon on the screen, for its picture under the
+    // finger.
+    final turn = marker.rotation == null
+        ? 0.0
+        : marker.rotation! - controller.camera.bearing;
     return MapLayerDrag(
       update: (finger) {
         final position = at(finger);
@@ -346,11 +429,23 @@ class MarkerLayer extends VectorTileLayer {
       },
       end: (finger) {
         final position = at(finger);
-        if (position != null) onMarkerDragEnd?.call(marker, position);
+        if (position == null) return;
+        // Put down where the finger let go: it does not glide there.
+        dropped[marker] = true;
+        onMarkerDragEnd?.call(marker, position);
       },
-      preview: (finger) => _DraggedPin(marker.icon, finger + grip),
+      preview: (finger) => _DraggedPin(marker.icon, finger + grip, turn),
     );
   }
+
+  /// Markers that were just dropped after a drag: put where they were
+  /// dropped without gliding there.
+  @internal
+  static final dropped = Expando<bool>('dropped markers');
+
+  @override
+  MapLayerRenderer createRenderer() =>
+      cluster == null ? MarkerRenderer(this) : VectorTileRenderer(this);
 
   @override
   MapData get mapData => data;
@@ -403,11 +498,30 @@ class _MarkerCache {
   }
 
   // The properties of a marker's feature that the layer's style reads.
-  static const _reserved = {'icon', 'anchor', 'label', 'sort'};
+  static const _reserved = {
+    'icon',
+    'anchor',
+    'label',
+    'sort',
+    'rotation',
+    'turn',
+    'opacity',
+  };
+
+  /// How a marker stands: upright, upright and turned with the map, or
+  /// flat on the ground.
+  static String _turnOf(MapPin marker) => marker.flat
+      ? 'flat'
+      : marker.rotation == null
+      ? 'none'
+      : 'map';
 
   static (MapData, MapStyle) _build(MarkerLayer layer) {
     final icons = <MarkerIcon>[];
     final features = <MapFeature>[];
+    // The kinds of markers there are, for a style layer each.
+    final kinds = <(SymbolAnchor, String)>{};
+    var translucent = false;
     for (var i = 0; i < layer.markers.length; i++) {
       final marker = layer.markers[i];
       var icon = icons.indexOf(marker.icon);
@@ -415,6 +529,9 @@ class _MarkerCache {
         icon = icons.length;
         icons.add(marker.icon);
       }
+      final turn = _turnOf(marker);
+      kinds.add((marker.icon.anchor, turn));
+      if (marker.opacity < 1) translucent = true;
       features.add(
         MapFeature.point(
           marker.position,
@@ -424,8 +541,15 @@ class _MarkerCache {
             'icon': 'marker-$icon',
             'anchor': marker.icon.anchor.name,
             'label': ?marker.label,
-            // Markers further south are drawn later, in front.
-            'sort': -marker.position.latitude,
+            'turn': turn,
+            'rotation': ?marker.rotation,
+            if (marker.opacity < 1) 'opacity': marker.opacity,
+            // Higher z orders are drawn later, in front, and of one z
+            // order the markers further south. Labels sort within
+            // ±9 000 000.
+            'sort':
+                marker.zIndex.clamp(-40000, 40000) * 200 -
+                marker.position.latitude,
           },
           id: i,
         ),
@@ -468,19 +592,49 @@ class _MarkerCache {
       haloWidth: const ZoomDouble(0),
       fontFamily: layer.fontFamily,
     );
-    SymbolStyle singles(SymbolAnchor anchor) => SymbolStyle(
-      id: 'markers-${anchor.name}',
-      filter: Filter.eq('anchor', anchor.name),
+    // A translucent marker has a translucent label too.
+    const opacity = Expression.coalesce([Expression.get('opacity'), 1]);
+    ZoomColor faded(ui.Color color) => !translucent
+        ? ZoomColor(color)
+        : ZoomColor.expression(
+            Expression('rgba', [
+              (color.r * 255).round(),
+              (color.g * 255).round(),
+              (color.b * 255).round(),
+              opacity * color.a,
+            ]),
+            fallback: color,
+          );
+    SymbolStyle singles(SymbolAnchor anchor, String turn) => SymbolStyle(
+      id: turn == 'none'
+          ? 'markers-${anchor.name}'
+          : 'markers-${anchor.name}-$turn',
+      filter: Filter.all([
+        Filter.eq('anchor', anchor.name),
+        Filter.eq('turn', turn),
+      ]),
       textProperties: const ['label'],
       iconImage: '{icon}',
       iconAnchor: anchor,
+      iconRotate: turn == 'none'
+          ? const ZoomDouble(0)
+          : const ZoomDouble.expression(Expression.get('rotation')),
+      iconRotationAlignment: turn == 'none'
+          ? SymbolAlignment.viewport
+          : SymbolAlignment.map,
+      iconPitchAlignment: turn == 'flat'
+          ? SymbolAlignment.map
+          : SymbolAlignment.viewport,
+      iconOpacity: translucent
+          ? const ZoomDouble.expression(opacity, fallback: 1)
+          : const ZoomDouble(1),
       allowOverlap: true,
       ignorePlacement: layer.ignorePlacement,
       sortProperty: 'sort',
       size: ZoomDouble(layer.labelSize),
       fontWeight: 600,
-      color: ZoomColor(layer.labelColor),
-      haloColor: ZoomColor(layer.labelHaloColor),
+      color: faded(layer.labelColor),
+      haloColor: faded(layer.labelHaloColor),
       fontFamily: layer.fontFamily,
     );
     final data = MapData(features, cluster: layer.cluster);
@@ -490,8 +644,12 @@ class _MarkerCache {
       background: const ui.Color(0x00000000),
       images: images,
       layers: [
-        singles(SymbolAnchor.center),
-        singles(SymbolAnchor.bottom),
+        // The first is drawn on top: markers that lie on the ground under
+        // those that stand.
+        for (final turn in const ['none', 'map', 'flat'])
+          for (final anchor in SymbolAnchor.values)
+            if (turn == 'none' || kinds.contains((anchor, turn)))
+              singles(anchor, turn),
         clusters('cluster-1', const Filter.lt('point_count', 10)),
         clusters(
           'cluster-2',
@@ -508,12 +666,14 @@ class _MarkerCache {
 }
 
 /// The picture of a marker that follows the finger while it is dragged,
-/// with its anchor at [anchor].
+/// with its anchor at [anchor], turned clockwise by [turn] degrees about
+/// it.
 class _DraggedPin extends StatelessWidget {
-  const _DraggedPin(this.icon, this.anchor);
+  const _DraggedPin(this.icon, this.anchor, [this.turn = 0]);
 
   final MarkerIcon icon;
   final ui.Offset anchor;
+  final double turn;
 
   @override
   Widget build(BuildContext context) {
@@ -524,7 +684,11 @@ class _DraggedPin extends StatelessWidget {
       left: anchor.dx - size.width / 2,
       top: anchor.dy - (bottom ? size.height : size.height / 2),
       child: IgnorePointer(
-        child: CustomPaint(size: size, painter: _IconPainter(painter)),
+        child: Transform.rotate(
+          angle: turn * math.pi / 180,
+          alignment: bottom ? Alignment.bottomCenter : Alignment.center,
+          child: CustomPaint(size: size, painter: _IconPainter(painter)),
+        ),
       ),
     );
   }

@@ -49,6 +49,22 @@ enum SymbolAnchor {
   bottom,
 }
 
+/// What an icon follows, as MapLibre's `icon-rotation-alignment` and
+/// `icon-pitch-alignment` say: the map or the screen.
+enum SymbolAlignment {
+  /// The map: the icon turns with the map ([SymbolStyle.iconRotate] is
+  /// then measured from north), or lies on the ground.
+  map,
+
+  /// The screen: the icon keeps its turn on the screen, or stands upright
+  /// facing it.
+  viewport,
+
+  /// For [SymbolStyle.iconRotationAlignment] [viewport]; for
+  /// [SymbolStyle.iconPitchAlignment] the same as the rotation alignment.
+  auto,
+}
+
 /// One drawing instruction of a [MapStyle]: which features of which source
 /// layer to draw, and how. Layers draw in list order, later ones on top.
 @immutable
@@ -401,6 +417,8 @@ class SymbolStyle extends StyleLayer {
     this.iconSize = const ZoomDouble(1),
     this.iconRotate = const ZoomDouble(0),
     this.iconOpacity = const ZoomDouble(1),
+    this.iconRotationAlignment = SymbolAlignment.auto,
+    this.iconPitchAlignment = SymbolAlignment.auto,
     this.iconTextFit = false,
     this.textOverIcon = false,
     this.upright = false,
@@ -440,12 +458,29 @@ class SymbolStyle extends StyleLayer {
   /// How much larger than its natural size the icon is drawn.
   final ZoomDouble iconSize;
 
-  /// How far the icon is turned clockwise, in degrees, on the screen: a
-  /// marker that points the way a vehicle drives. The text is not turned.
+  /// How far the icon is turned clockwise, in degrees: on the screen, or
+  /// from north on the map when [iconRotationAlignment] is
+  /// [SymbolAlignment.map] (a marker that points the way a vehicle drives).
+  /// A pin turns about its tip ([iconAnchor]). The text is not turned.
   final ZoomDouble iconRotate;
 
   /// The opacity of the icon, 0 to 1. The text keeps its own.
   final ZoomDouble iconOpacity;
+
+  /// Whether icons on points turn with the map ([SymbolAlignment.map]:
+  /// [iconRotate] is measured from north, and the icon keeps its direction
+  /// on the map as the map turns) or keep their turn on the screen
+  /// ([SymbolAlignment.viewport], and [SymbolAlignment.auto]). MapLibre's
+  /// `icon-rotation-alignment`. Icons along lines follow their line.
+  final SymbolAlignment iconRotationAlignment;
+
+  /// Whether icons on points lie on the ground ([SymbolAlignment.map]),
+  /// sized like the map at the middle of the view and seen in perspective
+  /// as the map tilts, or stand upright facing the screen
+  /// ([SymbolAlignment.viewport]). [SymbolAlignment.auto] follows
+  /// [iconRotationAlignment]. MapLibre's `icon-pitch-alignment`. The text
+  /// always faces the screen.
+  final SymbolAlignment iconPitchAlignment;
 
   /// Stretches the icon behind the text instead of putting it above: a
   /// road shield around its number.
@@ -552,6 +587,8 @@ class SymbolStyle extends StyleLayer {
     iconSize,
     iconRotate,
     iconOpacity,
+    iconRotationAlignment,
+    iconPitchAlignment,
     iconTextFit,
     textOverIcon,
     upright,

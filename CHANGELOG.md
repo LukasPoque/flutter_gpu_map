@@ -41,8 +41,29 @@
   of MapLibre. Expressions compare by value; values that do not depend on
   the feature cost nothing more. A style layer whose values read the
   feature state is built again when a state changes.
-* `SymbolStyle.iconRotate` turns icons on the screen and
-  `SymbolStyle.iconOpacity` makes them translucent.
+* `SymbolStyle.iconRotate` turns icons and `SymbolStyle.iconOpacity`
+  makes them translucent. `SymbolStyle.iconRotationAlignment` and
+  `iconPitchAlignment` (`SymbolAlignment.map`, `viewport`, `auto`) turn
+  icons on points with the map and lay them on the ground, as MapLibre's
+  `icon-rotation-alignment` and `icon-pitch-alignment`, which style
+  documents now read. The label material turns such an icon and makes it
+  translucent, so all its turns share one picture.
+* Markers turn, lie on the ground, have a draw order and an opacity:
+  `MapPin.rotation` (degrees clockwise from north: the icon turns with the
+  map), `MapPin.flat`, `MapPin.zIndex` (higher in front; of one z order
+  the markers further south, as before) and `MapPin.opacity`, for a
+  `MarkerLayer` with or without clusters. A tap, the cursor and
+  `renderedFeatures` find a turned or lying marker by its shape.
+* A `MarkerLayer` without clusters draws its markers as one set that is
+  updated in place, without tiles: build it again with markers that moved
+  (vehicles, every second) and only what changed is sent to the GPU; one
+  picture holds their icons and texts and is made again only for new
+  ones. A marker that moved glides to its new place in
+  `MarkerLayer.glideDuration` (300 ms) and turns the short way; it jumps
+  when the platform asks for less motion, when it moves further than the
+  view is wide, and when the user dropped it after a drag. `MapPin.id`
+  keeps markers apart when the list changes; without one they are matched
+  by their place in the list.
 * Style documents: numbers, colors, label texts, icon names and sort keys
   computed from feature properties are read (`["*", ["get", "lanes"], 2]`,
   `["concat", ...]`, `interpolate` over a property, functions of the old

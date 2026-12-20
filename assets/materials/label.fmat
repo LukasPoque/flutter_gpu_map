@@ -3,14 +3,24 @@
 // Every label is a quad whose four vertices share one anchor position; the
 // vertex shader spreads them out, so text keeps its size in pixels.
 //
-// Vertex streams (see LabelSet):
+// Vertex streams (see LabelSet and MarkerSet):
 //   position  anchor x, y, z in tile-local scene units
-//   normal    corner x, corner y (logical pixels from the anchor), kind
-//             kind 0: faces the screen (places), kind 1: lies on the ground
-//             along a line (streets)
+//   normal    corner x, corner y (logical pixels from the anchor, y up),
+//             kind (see LabelQuadKind):
+//             0: faces the screen, turned on it (places, icons)
+//             1: lies on the ground along a line, never upside down
+//                (streets)
+//             2: lies on the ground, turned with the map (a flat arrow)
+//             3: faces the screen, turned with the map (a car seen from
+//                the side of the road)
+//             4: lies on the ground, turned with the screen
 //   uv        atlas coordinates
-//   tangent   direction of the line (x, z) for kind 1
-//   color     a: the label's current fade
+//   tangent   xy, kind 1: the direction of the line (x, z)
+//             kinds 0 and 4: where the top of the quad points, as
+//             (right, up) of the screen; (0, 1) is upright
+//             kinds 2 and 3: where the top of the quad points on the map,
+//             as (east, north)
+//   color     r: the quad's own opacity (an icon's), a: the label's fade
 material {
   name: "GpuMapLabel",
   shading_model: unlit,
@@ -79,24 +89,49 @@ vertex {
     vec3 anchor = GlobeBend(vertex.world_position, vertex.camera_position, side);
     globe_side = side;
     vec2 corner = vertex.normal.xy;
-    if (vertex.normal.z > 0.5) {
+    float kind = vertex.normal.z;
+    vec2 dir = vertex.tangent.xy;
+    if (kind > 0.5 && kind < 1.5) {
       // On the ground, along the line, never upside down.
-      vec3 along = vec3(vertex.tangent.x, 0.0, vertex.tangent.y);
+      vec3 along = vec3(dir.x, 0.0, dir.y);
       if (dot(along, material_params.camera_right) < 0.0) {
         along = -along;
       }
       vec3 across = vec3(-along.z, 0.0, along.x);
       vertex.world_position = anchor +
           (along * corner.x + across * corner.y) * material_params.units_per_pixel;
+    } else if (kind > 1.5 && (kind < 2.5 || kind > 3.5)) {
+      // On the ground, turned with the map (2) or with the screen (4), as
+      // it is: an arrow may point down the screen.
+      vec3 top = vec3(dir.x, 0.0, dir.y);
+      if (kind > 3.5) {
+        vec3 right = material_params.camera_right;
+        top = right * dir.x + vec3(-right.z, 0.0, right.x) * dir.y;
+      }
+      vec3 side = vec3(top.z, 0.0, -top.x);
+      vertex.world_position = anchor +
+          (side * corner.x + top * corner.y) * material_params.units_per_pixel;
     } else {
       // Facing the screen. Distant labels shrink half as fast as the map
       // around them, so they stay readable without crowding the horizon.
       float depth = dot(anchor - vertex.camera_position, material_params.view_direction);
       float scale = material_params.units_per_pixel *
           (0.5 * depth / material_params.camera_distance + 0.5);
+      vec2 up = dir;
+      if (kind > 2.5) {
+        // Turned with the map: where its direction on the map points on
+        // the screen.
+        vec3 onMap = vec3(dir.x, 0.0, dir.y);
+        vec2 seen = vec2(dot(onMap, material_params.camera_right),
+                         dot(onMap, material_params.camera_up));
+        float length2 = dot(seen, seen);
+        up = length2 > 1e-8 ? seen * inversesqrt(length2) : vec2(0.0, 1.0);
+      }
+      vec2 turned = vec2(corner.x * up.y + corner.y * up.x,
+                         corner.y * up.y - corner.x * up.x);
       vertex.world_position = anchor +
-          (material_params.camera_right * corner.x +
-           material_params.camera_up * corner.y) * scale;
+          (material_params.camera_right * turned.x +
+           material_params.camera_up * turned.y) * scale;
     }
     vertex.world_normal = vec3(0.0, 1.0, 0.0);
     atlas_uv = vertex.uv;
@@ -118,7 +153,8 @@ fragment {
     }
     // The atlas holds premultiplied sRGB.
     vec4 texel = texture(atlas, atlas_uv);
-    float alpha = texel.a * GetVertexColor().a * material_params.opacity;
+    vec4 vertex_color = GetVertexColor();
+    float alpha = texel.a * vertex_color.a * vertex_color.r * material_params.opacity;
     if (alpha < 0.004) {
       discard;
     }

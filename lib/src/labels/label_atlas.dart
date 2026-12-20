@@ -7,7 +7,91 @@ import '../style/map_style.dart';
 import '../style/sprite_sheet.dart';
 import '../style/style_layer.dart';
 
+/// How a quad of a label is laid out by `label.fmat`: the `kind` of its
+/// vertices, in this order.
+enum LabelQuadKind {
+  /// Faces the screen, turned on it.
+  screen,
+
+  /// Lies on the ground along a line and is never upside down: the name
+  /// of a street.
+  line,
+
+  /// Lies on the ground, turned with the map: a flat arrow.
+  ground,
+
+  /// Faces the screen and is turned with the map: its top points where a
+  /// direction on the map points on the screen.
+  screenTurnedWithMap,
+
+  /// Lies on the ground, turned with the screen: its top points away from
+  /// the viewer, unless it is turned.
+  groundTurnedWithScreen;
+
+  /// Whether quads of this kind lie on the ground.
+  bool get liesOnGround =>
+      this == ground || this == line || this == groundTurnedWithScreen;
+
+  /// Whether quads of this kind turn as the map turns.
+  bool get turnsWithMap => this == ground || this == screenTurnedWithMap;
+}
+
+/// The icon of a label drawn as a quad of its own: one that is turned,
+/// lies on the ground, turns with the map, or is translucent. Its picture
+/// is drawn upright and opaque in the atlas; the label material turns it
+/// and makes it translucent, so labels that differ only in that share it.
+class LabelIcon {
+  /// Creates the icon of a label.
+  LabelIcon({
+    required this.width,
+    required this.height,
+    required this.anchorX,
+    required this.anchorY,
+    required this.u0,
+    required this.v0,
+    required this.u1,
+    required this.v1,
+    this.kind = LabelQuadKind.screen,
+    this.rotate = 0,
+    this.opacity = 1,
+  });
+
+  /// The size of the icon in logical pixels.
+  final double width, height;
+
+  /// Where the label's anchor is in the icon, in logical pixels from its
+  /// left and top edges: its middle, or the middle of its lower edge for a
+  /// pin.
+  final double anchorX, anchorY;
+
+  /// The icon's rectangle in the atlas, in texture coordinates.
+  final double u0, v0, u1, v1;
+
+  /// How the icon stands and turns. Never [LabelQuadKind.line].
+  final LabelQuadKind kind;
+
+  /// How far the icon is turned clockwise, in degrees: on the screen for
+  /// [LabelQuadKind.screen] and [LabelQuadKind.groundTurnedWithScreen],
+  /// from north on the map for the kinds that turn with the map. Changed in
+  /// place by layers whose icons turn (markers).
+  double rotate;
+
+  /// The opacity of the icon, 0 to 1. Changed in place like [rotate].
+  double opacity;
+
+  /// Where the top of the icon points: for the kinds that turn with the
+  /// map as (east, north) on the map, for the others as (right, up) on
+  /// the screen. The `tangent` of the label material.
+  (double, double) get direction {
+    final radians = rotate * math.pi / 180;
+    return (math.sin(radians), math.cos(radians));
+  }
+}
+
 /// One label of a tile, drawn into the tile's atlas.
+///
+/// A label is one quad of the atlas, or its text and its [icon] as two
+/// quads; text that bends with its line is one quad per letter.
 class LabelSprite {
   /// Creates a sprite.
   LabelSprite({
@@ -33,6 +117,7 @@ class LabelSprite {
     this.overlap = false,
     this.ignorePlacement = false,
     this.styleIndex = -1,
+    this.icon,
   });
 
   /// The index of the label's `SymbolStyle` in the layers of its style.
@@ -48,8 +133,19 @@ class LabelSprite {
   /// The label text, to recognize repeats of the same name.
   final String text;
 
-  /// The anchor in tile-local scene coordinates.
-  final double x, z;
+  /// The anchor in tile-local scene coordinates. Changed in place by layers
+  /// whose labels move (markers that glide to a new place).
+  double x, z;
+
+  /// The icon as a quad of its own, or null when the icon (if any) is part
+  /// of the picture of the label. With an icon, [width], [height],
+  /// [anchorX], [anchorY] and the texture rectangle are those of the text
+  /// alone: an empty rectangle for a label without text.
+  final LabelIcon? icon;
+
+  /// Whether the label has a quad besides its [icon]: its text, or the
+  /// whole label.
+  bool get hasBody => width > 0 && height > 0;
 
   /// The height of the anchor in scene units: the ground under the label.
   /// Changed through `LabelSet.setHeights` where the ground is only known
@@ -133,8 +229,54 @@ class LabelAtlas {
   final List<LabelSprite> sprites;
 }
 
+/// How the icons of [layer] stand and turn, as MapLibre's
+/// `icon-rotation-alignment` and `icon-pitch-alignment` say for labels on
+/// points.
+LabelQuadKind iconKindOf(SymbolStyle layer) {
+  final turnsWithMap = layer.iconRotationAlignment == SymbolAlignment.map;
+  final lies = switch (layer.iconPitchAlignment) {
+    SymbolAlignment.map => true,
+    SymbolAlignment.viewport => false,
+    SymbolAlignment.auto => turnsWithMap,
+  };
+  return switch ((turnsWithMap, lies)) {
+    (false, false) => LabelQuadKind.screen,
+    (true, false) => LabelQuadKind.screenTurnedWithMap,
+    (true, true) => LabelQuadKind.ground,
+    (false, true) => LabelQuadKind.groundTurnedWithScreen,
+  };
+}
+
+/// Whether the icon of [candidate] is drawn as a quad of its own (see
+/// [LabelIcon]): an icon on a point that is turned, translucent, turns with
+/// the map or lies on the ground. Icons along lines and icons stretched
+/// around their text keep their turn and opacity in the picture.
+bool _iconApart(SymbolStyle layer, LabelCandidate candidate, double zoom) {
+  if (candidate.angle != null || candidate.icon == null || layer.iconTextFit) {
+    return false;
+  }
+  if (iconKindOf(layer) != LabelQuadKind.screen) return true;
+  final rotate = candidate.look?.iconRotate ?? layer.iconRotate.at(zoom);
+  final opacity = candidate.look?.iconOpacity ?? layer.iconOpacity.at(zoom);
+  return rotate % 360 != 0 || opacity < 1;
+}
+
+/// [look] without the turn and the opacity of the icon, which an icon of a
+/// quad of its own does not draw into its picture.
+LabelLook? _withoutIconTurn(LabelLook? look) {
+  if (look == null) return null;
+  final rest = LabelLook(
+    size: look.size,
+    color: look.color,
+    haloColor: look.haloColor,
+    haloWidth: look.haloWidth,
+    iconSize: look.iconSize,
+  );
+  return rest == const LabelLook() ? null : rest;
+}
+
 class _Laid {
-  _Laid(this.candidate, this.style, double zoom)
+  _Laid(this.candidate, this.style, double zoom, {this.apart = false})
     : size = candidate.look?.size ?? style.size.at(zoom),
       color = switch (candidate.look?.color) {
         final int argb => ui.Color(argb),
@@ -152,6 +294,17 @@ class _Laid {
 
   final LabelCandidate candidate;
   final SymbolStyle style;
+
+  /// Whether the icon is a quad of its own (see [LabelIcon]): the cell then
+  /// holds the icon upright on top and the text under it, and [textQuad] is
+  /// where the text goes around the anchor.
+  bool apart;
+
+  /// For an icon of its own: the text's part of the cell, its size and
+  /// where the anchor is in it, in logical pixels from its left and top
+  /// edges (negative when the text is below the anchor).
+  ui.Rect textQuad = ui.Rect.zero;
+  double textAnchorX = 0, textAnchorY = 0;
 
   /// The look of the label: those of its style layer, or of its feature.
   final double size, haloWidth, iconScale, iconRotate, iconOpacity;
@@ -215,8 +368,10 @@ Future<LabelAtlas?> buildLabelAtlas(
   final overlapping = maxOverlapping ?? maxLabels;
 
   final laid = <_Laid>[];
-  // Labels that look the same (a thousand pins) are drawn once.
-  final shared = <(int, String, String?, LabelLook?), _Laid>{};
+  // Labels that look the same (a thousand pins) are drawn once; icons of
+  // quads of their own also when they are turned or translucent in another
+  // way.
+  final shared = <(int, String, String?, LabelLook?, bool), _Laid>{};
   var count = 0, overlapCount = 0;
   for (final candidate in sorted) {
     if (count >= maxLabels && overlapCount >= overlapping) break;
@@ -226,11 +381,13 @@ Future<LabelAtlas?> buildLabelAtlas(
     if (overlaps ? overlapCount >= overlapping : count >= maxLabels) continue;
     void counted() => overlaps ? overlapCount++ : count++;
     final isLine = candidate.angle != null;
+    final apart = _iconApart(layer, candidate, zoom);
     final look = (
       candidate.styleIndex,
       candidate.text,
       candidate.icon,
-      candidate.look,
+      apart ? _withoutIconTurn(candidate.look) : candidate.look,
+      apart,
     );
     if (!isLine) {
       final same = shared[look];
@@ -240,7 +397,7 @@ Future<LabelAtlas?> buildLabelAtlas(
         continue;
       }
     }
-    final entry = _Laid(candidate, layer, zoom);
+    final entry = _Laid(candidate, layer, zoom, apart: apart);
     final size = entry.size;
 
     if (candidate.text.isNotEmpty && size >= 4) {
@@ -321,8 +478,15 @@ Future<LabelAtlas?> buildLabelAtlas(
     final icon = iconName == null ? null : sprites?.images[iconName];
     entry.icon = icon;
     if (entry.paragraph == null && icon == null) continue;
-    _arrange(entry, size, entry.iconScale);
-    if (icon != null && layer.iconAnchor == SymbolAnchor.bottom) {
+    if (icon == null) entry.apart = false;
+    if (entry.apart) {
+      _arrangeApart(entry, entry.iconScale);
+    } else {
+      _arrange(entry, size, entry.iconScale);
+    }
+    if (icon != null &&
+        !entry.apart &&
+        layer.iconAnchor == SymbolAnchor.bottom) {
       // The middle of the lower edge of the icon: a turned pin turns about
       // its tip.
       final turn = layer.iconTextFit ? 0.0 : entry.iconRotate * math.pi / 180;
@@ -379,11 +543,12 @@ Future<LabelAtlas?> buildLabelAtlas(
   for (final l in laid) {
     final layer = l.style;
     final icon = l.icon;
-    if (icon != null && sprites != null && l.iconOpacity > 0) {
+    if (icon != null && sprites != null && (l.apart || l.iconOpacity > 0)) {
       final iconPaint = ui.Paint()
         ..filterQuality = ui.FilterQuality.medium
         ..color = ui.Color.from(
-          alpha: l.iconOpacity,
+          // An icon of its own is made translucent by the material.
+          alpha: l.apart ? 1 : l.iconOpacity,
           red: 0,
           green: 0,
           blue: 0,
@@ -395,8 +560,9 @@ Future<LabelAtlas?> buildLabelAtlas(
         icon.height.toDouble(),
       );
       final box = l.iconRect.shift(ui.Offset(l.cellX, l.cellY));
-      // A shield stretched around its text is not turned.
-      if (l.iconRotate % 360 == 0 || layer.iconTextFit) {
+      // A shield stretched around its text is not turned, and an icon of
+      // its own is turned by the material.
+      if (l.apart || l.iconRotate % 360 == 0 || layer.iconTextFit) {
         canvas.drawImageRect(sprites.image, source, box, iconPaint);
       } else {
         // Turned about the middle of its box, which holds it turned.
@@ -455,6 +621,13 @@ Future<LabelAtlas?> buildLabelAtlas(
             : l.textX + edges[i + 1];
       }
     }
+    // The rectangle of the quad besides an icon of its own (the text, or
+    // nothing), else of the whole cell.
+    final bodyX = l.cellX + (l.apart ? l.textQuad.left : 0);
+    final bodyY = l.cellY + (l.apart ? l.textQuad.top : 0);
+    final bodyWidth = l.apart ? l.textQuad.width : l.cellWidth;
+    final bodyHeight = l.apart ? l.textQuad.height : l.cellHeight;
+    final iconBox = l.iconRect.shift(ui.Offset(l.cellX, l.cellY));
     for (final c in [l.candidate, ...l.more]) {
       labelSprites.add(
         LabelSprite(
@@ -463,14 +636,32 @@ Future<LabelAtlas?> buildLabelAtlas(
           y: c.y,
           z: c.z,
           rank: c.rank,
-          width: l.cellWidth,
-          height: l.cellHeight,
-          anchorX: l.anchorX,
-          anchorY: anchorY,
-          u0: l.cellX * ratio / pixelWidth,
-          v0: l.cellY * ratio / pixelHeight,
-          u1: (l.cellX + l.cellWidth) * ratio / pixelWidth,
-          v1: (l.cellY + l.cellHeight) * ratio / pixelHeight,
+          width: bodyWidth,
+          height: bodyHeight,
+          anchorX: l.apart ? l.textAnchorX : l.anchorX,
+          anchorY: l.apart ? l.textAnchorY : anchorY,
+          u0: bodyX * ratio / pixelWidth,
+          v0: bodyY * ratio / pixelHeight,
+          u1: (bodyX + bodyWidth) * ratio / pixelWidth,
+          v1: (bodyY + bodyHeight) * ratio / pixelHeight,
+          icon: !l.apart
+              ? null
+              : LabelIcon(
+                  width: iconBox.width,
+                  height: iconBox.height,
+                  anchorX: iconBox.width / 2,
+                  anchorY: layer.iconAnchor == SymbolAnchor.bottom
+                      ? iconBox.height
+                      : iconBox.height / 2,
+                  u0: iconBox.left * ratio / pixelWidth,
+                  v0: iconBox.top * ratio / pixelHeight,
+                  u1: iconBox.right * ratio / pixelWidth,
+                  v1: iconBox.bottom * ratio / pixelHeight,
+                  kind: iconKindOf(layer),
+                  rotate: c.look?.iconRotate ?? layer.iconRotate.at(zoom),
+                  opacity: (c.look?.iconOpacity ?? layer.iconOpacity.at(zoom))
+                      .clamp(0.0, 1.0),
+                ),
           padding: layer.padding - l.margin,
           angle: c.angle,
           lineLength: c.lineLength,
@@ -503,6 +694,44 @@ Future<LabelAtlas?> buildLabelAtlas(
     pixelHeight,
     labelSprites,
   );
+}
+
+/// Sizes the cell of [entry], whose icon is a quad of its own, and places
+/// the icon (upright, at the top) and the text (under it) in it. Works out
+/// where the text goes around the anchor, as `_arrange` places it: under
+/// the icon, or on its middle with `SymbolStyle.textOverIcon`.
+void _arrangeApart(_Laid entry, double iconScale) {
+  final layer = entry.style;
+  final icon = entry.icon!;
+  final width = icon.displayWidth * iconScale;
+  final height = icon.displayHeight * iconScale;
+  entry
+    ..iconSize = ui.Size(width, height)
+    ..iconRect = ui.Rect.fromLTWH(1, 1, width, height);
+  if (entry.paragraph == null) {
+    entry
+      ..margin = 1
+      ..cellWidth = width + 2
+      ..cellHeight = height + 2;
+    return;
+  }
+  final margin = entry.haloWidth.ceilToDouble() + 2;
+  final textWidth = entry.textWidth + 2 * margin;
+  final textHeight = entry.textHeight + 2 * margin;
+  final bottom = layer.iconAnchor == SymbolAnchor.bottom;
+  // The top of the text below the anchor, in logical pixels.
+  final top = layer.textOverIcon
+      ? (bottom ? -height / 2 : 0.0) - textHeight / 2
+      : (bottom ? 0.0 : height / 2);
+  entry
+    ..margin = margin
+    ..cellWidth = math.max(width + 2, textWidth)
+    ..cellHeight = height + 2 + textHeight
+    ..textX = margin
+    ..textY = height + 2 + margin
+    ..textQuad = ui.Rect.fromLTWH(0, height + 2, textWidth, textHeight)
+    ..textAnchorX = textWidth / 2
+    ..textAnchorY = -top;
 }
 
 /// Sizes the cell of [entry] and places its icon, text and anchor in it.

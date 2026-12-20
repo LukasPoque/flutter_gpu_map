@@ -560,6 +560,185 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     _walk = Timer.periodic(const Duration(seconds: 1), (_) => next());
   }
 
+  /// `&vehicles=200`: vehicles that drive through Berlin, a marker each of
+  /// a `MarkerLayer` without clusters that the app builds again every
+  /// second: flat arrows and upright ones turned to their heading, pins in
+  /// a z order, half transparent dots. They glide to each new place.
+  List<MapPin> _vehicles = const [];
+  int _vehicleCount = 0;
+  Timer? _vehicleTimer;
+  ui.Image? _arrow;
+
+  /// Streets of Berlin the vehicles drive to and fro.
+  static const _streets = [
+    // Unter den Linden and Karl-Liebknecht-Straße.
+    [
+      LatLng(52.5163, 13.3777),
+      LatLng(52.5172, 13.3890),
+      LatLng(52.5185, 13.3990),
+      LatLng(52.5219, 13.4132),
+    ],
+    // Friedrichstraße.
+    [
+      LatLng(52.5313, 13.3849),
+      LatLng(52.5200, 13.3880),
+      LatLng(52.5070, 13.3903),
+      LatLng(52.5009, 13.3904),
+    ],
+    // Leipziger Straße.
+    [
+      LatLng(52.5095, 13.3768),
+      LatLng(52.5104, 13.3905),
+      LatLng(52.5113, 13.4040),
+    ],
+    // Straße des 17. Juni.
+    [
+      LatLng(52.5126, 13.3270),
+      LatLng(52.5145, 13.3500),
+      LatLng(52.5163, 13.3777),
+    ],
+  ];
+
+  void _startVehicles(int count) {
+    _vehicleCount = count;
+    // An arrow that points up, drawn at three pixels per logical pixel.
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder)..scale(3);
+    final arrow = Path()
+      ..moveTo(11, 1)
+      ..lineTo(20, 21)
+      ..lineTo(11, 16)
+      ..lineTo(2, 21)
+      ..close();
+    canvas
+      ..drawPath(
+        arrow,
+        Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.5
+          ..strokeJoin = StrokeJoin.round,
+      )
+      ..drawPath(arrow, Paint()..color = const Color(0xFF1565C0));
+    _arrow = recorder.endRecording().toImageSync(66, 66);
+    final start = DateTime.now();
+    void move() {
+      final t = DateTime.now().difference(start).inMilliseconds / 1000;
+      setState(() => _vehicles = _vehiclesAt(t));
+    }
+
+    move();
+    _vehicleTimer = Timer.periodic(const Duration(seconds: 1), (_) => move());
+  }
+
+  /// Where vehicle [i] is [t] seconds after the start.
+  static LatLng _vehicleAt(int i, double t) {
+    final random = math.Random(i);
+    if (i.isEven) {
+      // To and fro along a street, at 8 to 20 m/s.
+      final street = _streets[(i ~/ 2) % _streets.length];
+      final lengths = [0.0];
+      for (var k = 1; k < street.length; k++) {
+        lengths.add(lengths.last + street[k - 1].distanceTo(street[k]));
+      }
+      final total = lengths.last;
+      final speed = 8 + random.nextDouble() * 12;
+      var s = (random.nextDouble() * 2 * total + speed * t) % (2 * total);
+      if (s > total) s = 2 * total - s;
+      var k = 1;
+      while (k < street.length - 1 && lengths[k] < s) {
+        k++;
+      }
+      final a = street[k - 1], b = street[k];
+      final f = ((s - lengths[k - 1]) / (lengths[k] - lengths[k - 1])).clamp(
+        0.0,
+        1.0,
+      );
+      // Beside each other, not on one line.
+      final side = (random.nextDouble() - 0.5) * 0.0004;
+      return LatLng(
+        a.latitude + (b.latitude - a.latitude) * f + side,
+        a.longitude + (b.longitude - a.longitude) * f + side,
+      );
+    }
+    // Around a loop of 300 m to 1.5 km.
+    const centers = [
+      LatLng(52.5200, 13.4050),
+      LatLng(52.5145, 13.3600),
+      LatLng(52.5075, 13.3900),
+    ];
+    final center = centers[(i ~/ 2) % centers.length];
+    final radius = 0.003 + random.nextDouble() * 0.011;
+    final speed = (5 + random.nextDouble() * 10) / (radius * 111000);
+    final angle = random.nextDouble() * 2 * math.pi + speed * t;
+    return LatLng(
+      center.latitude + radius * math.cos(angle),
+      center.longitude + radius * 1.64 * math.sin(angle),
+    );
+  }
+
+  List<MapPin> _vehiclesAt(double t) {
+    final arrow = _arrow!;
+    return [
+      for (var i = 0; i < _vehicleCount; i++)
+        () {
+          final here = _vehicleAt(i, t);
+          final ahead = _vehicleAt(i, t + 0.5);
+          // Degrees clockwise from north, the way it drives.
+          final heading =
+              (math.atan2(
+                        (ahead.longitude - here.longitude) *
+                            math.cos(here.latitude * math.pi / 180),
+                        ahead.latitude - here.latitude,
+                      ) *
+                      180 /
+                      math.pi +
+                  360) %
+              360;
+          return switch (i % 5) {
+            // A flat arrow on the street.
+            0 => MapPin(
+              id: i,
+              position: here,
+              icon: MarkerIcon.image(arrow, size: 22),
+              rotation: heading,
+              flat: true,
+            ),
+            // Upright, turned to its heading.
+            1 || 4 => MapPin(
+              id: i,
+              position: here,
+              icon: MarkerIcon.image(arrow, size: i % 5 == 4 ? 30 : 22),
+              rotation: heading,
+              zIndex: i % 5 == 4 ? 2 : 1,
+            ),
+            // Pins in three z orders: red over orange over grey.
+            2 => MapPin(
+              id: i,
+              position: here,
+              icon: MarkerIcon.pin(
+                color: const [
+                  Color(0xFF9E9E9E),
+                  Color(0xFFF57C00),
+                  Color(0xFFD32F2F),
+                ][(i ~/ 5) % 3],
+                size: 30,
+              ),
+              zIndex: (i ~/ 5) % 3,
+              label: i % 20 == 2 ? 'Bus $i' : null,
+            ),
+            // Half transparent.
+            _ => MapPin(
+              id: i,
+              position: here,
+              icon: const MarkerIcon.dot(color: Color(0xFF2E7D32), size: 18),
+              opacity: 0.5,
+            ),
+          };
+        }(),
+    ];
+  }
+
   LatLng _redPin = _brandenburgGate;
   MapFeatureHit? _popup;
   StreamSubscription<MapEvent>? _eventSubscription;
@@ -933,6 +1112,8 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     _listFeatures = query['features'] == '1';
     _drag = query['drag'] == '1';
     if (query['location'] == '1') _startWalk();
+    final vehicles = int.tryParse(query['vehicles'] ?? '') ?? 0;
+    if (vehicles > 0) _startVehicles(vehicles);
     _popups = query['popup'] == '1';
     _markers = _randomMarkers(
       int.tryParse(query['markers'] ?? '') ?? 0,
@@ -1423,6 +1604,8 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   @override
   void dispose() {
     _walk?.cancel();
+    _vehicleTimer?.cancel();
+    _arrow?.dispose();
     _eventSubscription?.cancel();
     _travel?.dispose();
     _controller.dispose();
@@ -1952,6 +2135,13 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
           });
         },
         onClusterTap: _onClusterTap,
+      ),
+    if (_vehicles.isNotEmpty && !_photorealistic)
+      MarkerLayer(
+        markers: _vehicles,
+        fontFamily: _font,
+        onMarkerTap: (vehicle) =>
+            setState(() => _cacheStatus = 'Vehicle ${vehicle.id}'),
       ),
     if (_hillshade && !_photorealistic) const HillshadeLayer(),
     if (_here case final here?) UserLocationLayer(location: here),

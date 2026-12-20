@@ -501,13 +501,25 @@ void main() {
         );
         expect(atlas, isNotNull);
         final sprites = atlas!.sprites;
-        // Labels that look different do not share a picture.
         expect(sprites, hasLength(6));
         final plain = sprites[0], quarter = sprites[1], eighth = sprites[2];
         expect((plain.width, plain.height), (42, 22));
-        expect((quarter.width, quarter.height), (22, 42));
-        // Turned by 45 degrees: the box around it.
-        expect(eighth.width, closeTo(60 * 0.7071 + 2, 0.5));
+        expect(plain.icon, isNull, reason: 'upright: part of the picture');
+        // Turned icons are quads of their own that the material turns: they
+        // share one upright picture.
+        for (final (turned, angle) in [(quarter, 90.0), (eighth, 45.0)]) {
+          final icon = turned.icon!;
+          expect(icon.rotate, angle);
+          expect(icon.kind, LabelQuadKind.screen);
+          expect((icon.width, icon.height), (40, 20));
+          expect((icon.anchorX, icon.anchorY), (20, 10));
+          expect(turned.hasBody, isFalse, reason: 'no text');
+        }
+        expect(
+          (quarter.icon!.u0, quarter.icon!.v0),
+          (eighth.icon!.u0, eighth.icon!.v0),
+        );
+        // Labels that look different in another way do not share a picture.
         expect(sprites[3].width, 82);
         final big = sprites.firstWhere((s) => s.text == 'Big' && s.height > 50);
         final small = sprites.lastWhere((s) => s.text == 'Big');

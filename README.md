@@ -116,6 +116,8 @@ This code shows a full interactive map. The map data comes from
 - A marker layer draws thousands of markers. It can collect adjacent
   markers into clusters. A cluster can give totals, for example the sum of
   a value of its markers.
+- Markers can turn with their heading, lie on the ground, and glide to a
+  new position. A layer of moving vehicles updates only what changed.
 - The user can drag markers. A popup shows your widget above a position.
 - An image overlay puts one picture on the map at four corners, for example
   a scanned map or a floor plan.
@@ -684,6 +686,26 @@ MarkerLayer(
 ```
 
 A tap on a cluster zooms in until the cluster divides.
+
+A marker can turn, lie on the ground, and be translucent. `rotation` is
+the direction in degrees clockwise from north. The icon turns with the
+map. `zIndex` sets the draw order: a higher value is in front.
+
+```dart
+MapPin(
+  position: bus.position,
+  icon: MarkerIcon.image(arrow, size: 24),
+  rotation: bus.heading,
+  flat: true,         // The icon lies on the ground.
+  zIndex: 2,
+  opacity: 0.8,
+  id: bus.id,         // The marker glides when its position changes.
+)
+```
+
+Without `cluster`, the layer changes only the markers that changed. Build
+the layer again with the new positions, for example every second. Each
+marker glides to its new position in `glideDuration`.
 
 Markers always show. The labels of the layers below a marker do not show
 at its position. Set `ignorePlacement: true` on the `MarkerLayer` to show

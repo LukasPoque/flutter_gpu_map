@@ -72,6 +72,132 @@ List<(double x, double z, double tx, double tz)> bendLetters(
   ];
 }
 
+/// The vertex streams of quads of labels, as `label.fmat` reads them: four
+/// corners per quad that share the anchor of their label.
+class LabelQuads {
+  /// Room for [count] quads, all empty.
+  LabelQuads(int count)
+    : positions = Float32List(count * 12),
+      corners = Float32List(count * 12),
+      uvs = Float32List(count * 8),
+      directions = Float32List(count * 16),
+      colors = Float32List(count * 16);
+
+  /// The anchor of every corner: x, y, z.
+  final Float32List positions;
+
+  /// Every corner in logical pixels from its anchor (x right, y up), and
+  /// the kind of its quad (`LabelQuadKind.index`).
+  final Float32List corners;
+
+  /// Where every corner is in the atlas.
+  final Float32List uvs;
+
+  /// The direction of every corner's quad (see `LabelIcon.direction`); the
+  /// direction of its line for a quad along one.
+  final Float32List directions;
+
+  /// The opacity of every corner's quad in `r`, its fade in `a`.
+  final Float32List colors;
+
+  /// The number of quads.
+  int get count => positions.length ~/ 12;
+
+  /// Writes quad [q]: anchored at ([x], [y], [z]), from [left] to [right]
+  /// and from [top] down to [bottom] (logical pixels from the anchor, y
+  /// up), showing the atlas rectangle [u0], [v0] to [u1], [v1].
+  void write(
+    int q, {
+    required double x,
+    required double y,
+    required double z,
+    required double left,
+    required double right,
+    required double top,
+    required double bottom,
+    required double u0,
+    required double v0,
+    required double u1,
+    required double v1,
+    required LabelQuadKind kind,
+    double directionX = 0,
+    double directionY = 1,
+    double opacity = 1,
+    double fade = 0,
+  }) {
+    for (var v = 0; v < 4; v++) {
+      final isRight = v.isOdd, isBottom = v >= 2;
+      final p = (q * 4 + v) * 3;
+      positions[p] = x;
+      positions[p + 1] = y;
+      positions[p + 2] = z;
+      corners[p] = isRight ? right : left;
+      corners[p + 1] = isBottom ? bottom : top;
+      corners[p + 2] = kind.index.toDouble();
+      final t = (q * 4 + v) * 2;
+      uvs[t] = isRight ? u1 : u0;
+      uvs[t + 1] = isBottom ? v1 : v0;
+      final d = (q * 4 + v) * 4;
+      directions[d] = directionX;
+      directions[d + 1] = directionY;
+      directions[d + 2] = 0;
+      directions[d + 3] = 0;
+      colors[d] = opacity;
+      colors[d + 1] = 1;
+      colors[d + 2] = 1;
+      colors[d + 3] = fade;
+    }
+  }
+
+  /// Moves the anchor of quad [q] to ([x], [y], [z]).
+  void moveTo(int q, double x, double y, double z) {
+    for (var p = q * 12; p < q * 12 + 12; p += 3) {
+      positions[p] = x;
+      positions[p + 1] = y;
+      positions[p + 2] = z;
+    }
+  }
+
+  /// Points quad [q] in direction ([x], [y]).
+  void pointTo(int q, double x, double y) {
+    for (var d = q * 16; d < q * 16 + 16; d += 4) {
+      directions[d] = x;
+      directions[d + 1] = y;
+    }
+  }
+
+  /// Sets the opacity of quad [q].
+  void setOpacity(int q, double opacity) {
+    for (var c = q * 16; c < q * 16 + 16; c += 4) {
+      colors[c] = opacity;
+    }
+  }
+
+  /// Sets the fade of quad [q].
+  void setFade(int q, double fade) {
+    for (var c = q * 16 + 3; c < q * 16 + 16; c += 4) {
+      colors[c] = fade;
+    }
+  }
+
+  /// The two triangles of each of [quads], drawn in that order: later ones
+  /// over earlier ones.
+  static Uint32List indicesOf(Iterable<int> quads) {
+    final list = quads.toList();
+    final indices = Uint32List(list.length * 6);
+    for (var i = 0; i < list.length; i++) {
+      final b = list[i] * 4, o = i * 6;
+      indices[o] = b;
+      indices[o + 1] = b + 2;
+      indices[o + 2] = b + 1;
+      indices[o + 3] = b + 1;
+      indices[o + 4] = b + 2;
+      indices[o + 5] = b + 3;
+    }
+    return indices;
+  }
+}
+
 /// A label whose text bends with its line: the quads of its letters and the
 /// line they are laid along.
 class _Bent {
@@ -121,76 +247,66 @@ class LabelSet implements PlaceableLabels {
     var quads = 0;
     for (var i = 0; i < sprites.length; i++) {
       _firstQuad[i] = quads;
-      final s = sprites[i];
-      final strips = s.strips;
-      quads += strips != null && s.path != null ? strips.length ~/ 2 : 1;
+      quads += quadsOf(sprites[i]);
     }
     _firstQuad[sprites.length] = quads;
 
-    _positions = Float32List(quads * 12);
-    _directions = Float32List(quads * 16);
-    _colors = Float32List(quads * 16);
-    final corners = Float32List(quads * 12);
-    final uvs = Float32List(quads * 8);
-    final indices = Uint32List(quads * 6);
-
-    void quad(
-      int q,
-      LabelSprite s,
-      double left,
-      double right,
-      double u0,
-      double u1,
-      double cos,
-      double sin,
-    ) {
-      final top = s.anchorY, bottom = s.anchorY - s.height;
-      final kind = s.angle == null ? 0.0 : 1.0;
-      for (var v = 0; v < 4; v++) {
-        final isRight = v.isOdd, isBottom = v >= 2;
-        final p = (q * 4 + v) * 3;
-        _positions[p] = s.x;
-        _positions[p + 1] = s.y;
-        _positions[p + 2] = s.z;
-        corners[p] = isRight ? right : left;
-        corners[p + 1] = isBottom ? bottom : top;
-        corners[p + 2] = kind;
-        final t = (q * 4 + v) * 2;
-        uvs[t] = isRight ? u1 : u0;
-        uvs[t + 1] = isBottom ? s.v1 : s.v0;
-        final d = (q * 4 + v) * 4;
-        _directions[d] = cos;
-        _directions[d + 1] = sin;
-        _colors[d] = 1;
-        _colors[d + 1] = 1;
-        _colors[d + 2] = 1;
-      }
-      final b = q * 4, o = q * 6;
-      indices[o] = b;
-      indices[o + 1] = b + 2;
-      indices[o + 2] = b + 1;
-      indices[o + 3] = b + 1;
-      indices[o + 4] = b + 2;
-      indices[o + 5] = b + 3;
-    }
+    final streams = LabelQuads(quads);
+    _positions = streams.positions;
+    _directions = streams.directions;
+    _colors = streams.colors;
 
     for (var i = 0; i < sprites.length; i++) {
       final s = sprites[i];
       final angle = s.angle;
-      final cos = angle == null ? 1.0 : math.cos(angle);
-      final sin = angle == null ? 0.0 : math.sin(angle);
+      // Along a line: its direction; facing the screen: upright.
+      final dx = angle == null ? 0.0 : math.cos(angle);
+      final dy = angle == null ? 1.0 : math.sin(angle);
+      final kind = angle == null ? LabelQuadKind.screen : LabelQuadKind.line;
+      var q = _firstQuad[i];
+      // The icon under the text.
+      final icon = s.icon;
+      if (icon != null) {
+        final (ix, iy) = icon.direction;
+        streams.write(
+          q++,
+          x: s.x,
+          y: s.y,
+          z: s.z,
+          left: -icon.anchorX,
+          right: icon.width - icon.anchorX,
+          top: icon.anchorY,
+          bottom: icon.anchorY - icon.height,
+          u0: icon.u0,
+          v0: icon.v0,
+          u1: icon.u1,
+          v1: icon.v1,
+          kind: icon.kind,
+          directionX: ix,
+          directionY: iy,
+          opacity: icon.opacity,
+        );
+      }
+      if (!s.hasBody) continue;
       final strips = s.strips;
       final path = s.path;
       if (strips == null || path == null) {
-        quad(
-          _firstQuad[i],
-          s,
-          -s.anchorX,
-          s.width - s.anchorX,
-          s.u0,
-          s.u1,
-          cos,
-          sin,
+        streams.write(
+          q,
+          x: s.x,
+          y: s.y,
+          z: s.z,
+          left: -s.anchorX,
+          right: s.width - s.anchorX,
+          top: s.anchorY,
+          bottom: s.anchorY - s.height,
+          u0: s.u0,
+          v0: s.v0,
+          u1: s.u1,
+          v1: s.v1,
+          kind: kind,
+          directionX: dx,
+          directionY: dy,
         );
         continue;
       }
@@ -201,29 +317,48 @@ class LabelSet implements PlaceableLabels {
         final x0 = strips[k * 2], x1 = strips[k * 2 + 1];
         final half = (x1 - x0) / 2;
         offsets[k] = (x0 + x1) / 2 - s.anchorX;
-        quad(
-          _firstQuad[i] + k,
-          s,
-          -half,
-          half,
-          s.u0 + (s.u1 - s.u0) * x0 / s.width,
-          s.u0 + (s.u1 - s.u0) * x1 / s.width,
-          cos,
-          sin,
+        streams.write(
+          q + k,
+          x: s.x,
+          y: s.y,
+          z: s.z,
+          left: -half,
+          right: half,
+          top: s.anchorY,
+          bottom: s.anchorY - s.height,
+          u0: s.u0 + (s.u1 - s.u0) * x0 / s.width,
+          v0: s.v0,
+          u1: s.u0 + (s.u1 - s.u0) * x1 / s.width,
+          v1: s.v1,
+          kind: kind,
+          directionX: dx,
+          directionY: dy,
         );
       }
-      _bent.add(_Bent(s, _firstQuad[i], offsets, path));
+      _bent.add(_Bent(s, q, offsets, path));
     }
 
     geometry = MeshGeometry.fromArrays(
       positions: _positions,
-      normals: corners,
-      texCoords: uvs,
+      normals: streams.corners,
+      texCoords: streams.uvs,
       tangents: _directions,
       colors: _colors,
-      indices: indices,
+      indices: LabelQuads.indicesOf(Iterable.generate(quads)),
       storage: GeometryStorage.updatable,
     );
+  }
+
+  /// How many quads [sprite] takes: its icon, its text (one quad per
+  /// letter for text that bends with its line), or the whole label.
+  static int quadsOf(LabelSprite sprite) {
+    final strips = sprite.strips;
+    final body = !sprite.hasBody
+        ? 0
+        : strips != null && sprite.path != null
+        ? strips.length ~/ 2
+        : 1;
+    return body + (sprite.icon == null ? 0 : 1);
   }
 
   @override

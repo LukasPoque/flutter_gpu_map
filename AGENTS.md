@@ -77,7 +77,7 @@ State: version 0.1.1.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 1008 tests, no GPU and no network needed |
+| Tests | `test/`, 1034 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 
@@ -129,7 +129,8 @@ lib/src/
                               ready-made styles, MapLibre style JSON, sprites
   geometry/                   tile mesh builder, line mesher, earcut, terrain draping,
                               the perspective map of image overlays
-  labels/                     label atlas, placement, GPU label sets
+  labels/                     label atlas, placement, GPU label sets,
+                              the markers drawn without tiles and their atlas
   terrain/                    elevation tiles, terrain provider and mesh,
                               hillshade, contour tracing
   tiles3d/                    3D Tiles: tile tree, implicit tiling, content
@@ -168,6 +169,7 @@ Where things are, by task:
 | Own data: features, GeoJSON, tiles in memory | `lib/src/data/`, `lib/src/mvt/vector_tile_writer.dart`, `lib/src/layers/data_layer.dart` |
 | Files of own data: KML, KMZ, GPX, TopoJSON, FlatGeobuf, shapefiles | `lib/src/data/formats/`, entry points in `map_feature.dart` and `map_data.dart` |
 | Markers and clusters | `lib/src/layers/marker_layer.dart`, `lib/src/data/clustering.dart` |
+| Moving markers, turned and lying icons | `lib/src/render/marker_renderer.dart`, `labels/marker_set.dart`, `labels/marker_atlas.dart`; `LabelIcon` and `iconKindOf` in `labels/label_atlas.dart`, `iconCorners` in `label_placer.dart`, `label.fmat` |
 | A picture on four corners | `lib/src/layers/image_overlay_layer.dart`, `render/image_overlay_renderer.dart`, `geometry/image_quad.dart` |
 | Indoor maps, levels, floor switcher | `lib/src/layers/indoor_layer.dart`, `style/indoor_style.dart`, `style/levels.dart`, `layers/map_floor_controller.dart`, `widgets/map_floor_switcher.dart` |
 | What a tap hits on a vector layer, features in an area | `lib/src/geometry/feature_query.dart`, `hitTest` and `featuresIn` in `vector_tile_renderer.dart` |
@@ -610,6 +612,8 @@ GpuMap(layers: [VectorTileLayer(style: style)])
   `step` over `line-progress`) and `line-trim-offset` only for layers of a
   GeoJSON source with `lineMetrics` (4.15), and reported to `onWarning`
   elsewhere;
+* `icon-rotation-alignment` and `icon-pitch-alignment` of icons on
+  points: icons that turn with the map, or lie on it (4.24);
 * `text-allow-overlap`, `icon-allow-overlap`, `text-ignore-placement`,
   `icon-ignore-placement`, and the newer `text-overlap` and `icon-overlap`
   (which come first; `cooperative` is read as `never`). A label here is
@@ -1534,6 +1538,59 @@ each other are shown as one bubble with their count, up to `maxZoom`; a
 tap on a bubble zooms in to where it falls apart, unless `onClusterTap`
 takes it.
 
+**Turned, lying, ordered, translucent.** A `MapPin` has more than a place:
+
+```dart
+MapPin(
+  position: bus.position,
+  icon: MarkerIcon.image(arrow, size: 24),
+  rotation: bus.heading,   // degrees clockwise from north; null: upright
+  flat: true,              // lies on the ground
+  zIndex: 2,               // higher in front
+  opacity: 0.8,            // the icon and the label
+  id: bus.id,              // the same marker when the list is built again
+)
+```
+
+| | |
+| --- | --- |
+| `rotation` | The direction the icon points, clockwise from north. The icon turns with the map: on the screen it is turned by `rotation - bearing` (at a tilt, as the direction on the map is seen). A pin turns about its tip. Null (the default) keeps it upright on the screen. |
+| `flat` | The icon lies on the ground, sized like the map at the middle of the view and seen in perspective as the map tilts, turned by `rotation` or pointing north. The label still faces the screen, under the anchor. |
+| `zIndex` | Draw order: higher values in front; of one value, those further south in front. |
+| `opacity` | 0 to 1, for the icon and its label. A marker of opacity 0 is not hit and keeps no label away. |
+| `id` | Tells markers apart when the list is built again (see below). Without one, markers are matched by their place in the list. |
+
+A tap, the cursor and `renderedFeatures` find a turned or lying marker by
+its shape on the screen, not by the box around it, and so does the
+placement of the labels under it (by that box).
+
+**Moving markers.** Without `cluster`, the layer draws its markers as one
+set that is updated in place (5.15): no tiles, no `MapData`. Build it
+again with markers that moved (vehicles, once a second) and only what
+changed is sent to the GPU: positions and turns, opacities, the draw
+order; the picture of the icons and texts is made again only for an icon
+or a text it does not hold. A marker that moved glides to its new place in
+`MarkerLayer.glideDuration` (300 ms, ease out) and turns the short way
+(350° to 10° by north). It jumps instead with `glideDuration:
+Duration.zero`, when the platform asks for less motion
+(`MapController.reduceMotion`), when the move is longer than the view is
+wide, and when the user just dropped it after a drag. New markers fade in;
+markers that are gone are gone at once.
+
+```dart
+Timer.periodic(const Duration(seconds: 1), (_) => setState(() {
+  pins = [
+    for (final bus in buses)
+      MapPin(id: bus.id, position: bus.position, rotation: bus.heading),
+  ];
+}));
+```
+
+With `cluster` the layer is drawn from tiles of its `MapData` as before,
+and `rotation`, `flat`, `zIndex` and `opacity` go into the style layers it
+makes (`iconRotate`, `iconRotationAlignment`, `iconPitchAlignment`,
+`iconOpacity`, the sort of the labels); markers do not glide there.
+
 Markers and bubbles keep the labels of the layers under them away, as
 MapLibre's symbols with `icon-allow-overlap` do: a street name of the base
 map does not show under a pin (5.5). `MarkerLayer(ignorePlacement: true)`
@@ -1600,8 +1657,8 @@ of smaller clusters. Points shown alone keep their own properties and get
 no totals. A total cannot take the name of a property every cluster has
 (`cluster`, `point_count`, ...); those win. `MapPin.properties` are the
 properties of a marker's feature, without the names its layer uses
-(`icon`, `anchor`, `label`, `sort`); `MapClustering` and `MapPin` compare
-them by value.
+(`icon`, `anchor`, `label`, `sort`, `rotation`, `turn`, `opacity`);
+`MapClustering` and `MapPin` compare them by value.
 
 ### 4.19 What a tap hits on the map
 
@@ -2187,10 +2244,21 @@ feature state is built again when a state changes (4.19). A value that
 does not depend on the feature is worked out once per tile, as a value of
 the zoom alone.
 
-`SymbolStyle.iconRotate` turns the icon clockwise on the screen (a pin
-about its tip with `iconAnchor: SymbolAnchor.bottom`), `iconOpacity`
-makes it translucent; the text keeps its own. Both are drawn into the
-picture of the label.
+`SymbolStyle.iconRotate` turns the icon clockwise (a pin about its tip
+with `iconAnchor: SymbolAnchor.bottom`), `iconOpacity` makes it
+translucent; the text keeps its own. On points, as MapLibre has them:
+
+| `iconRotationAlignment` | `iconPitchAlignment` | The icon |
+| --- | --- | --- |
+| `viewport`, `auto` | `viewport`, `auto` | stands facing the screen, turned on the screen by `iconRotate` |
+| `map` | `viewport` | stands facing the screen; `iconRotate` is a direction on the map, from north, and the icon turns with the map |
+| `map` | `map`, `auto` | lies on the ground, pointing `iconRotate` from north |
+| `viewport`, `auto` | `map` | lies on the ground, its top pointing away from the viewer, turned by `iconRotate` |
+
+The label material turns such an icon (5.5): all its turns and opacities
+share one picture. Icons along lines follow their line and keep their
+turn and opacity in the picture; so does an icon stretched around its
+text (`iconTextFit`).
 
 ## 5. How it works
 
@@ -2354,6 +2422,42 @@ so that none overlap, the most important first. `label.fmat` draws them as
 screen-aligned or line-aligned quads. Contour labels reuse the same three
 classes.
 
+**Icons of their own.** A label on a point whose icon is turned
+(`iconRotate`), translucent, turns with the map or lies on the ground
+(`iconKindOf`, `_iconApart` in `label_atlas.dart`) is two quads: the icon
+and the text. The atlas draws the icon upright and opaque at the top of
+the label's cell and the text under it, whatever its place on the screen
+(under the icon, or on its middle with `textOverIcon`); the `LabelSprite`
+then describes the text alone (an empty rectangle without text,
+`hasBody`) and its `LabelIcon` the icon: its rectangle in the atlas, its
+anchor (its middle, or its tip), its `LabelQuadKind`, `rotate` and
+`opacity`. Labels that differ only in turn or opacity share the cell
+(`_withoutIconTurn` in the key of shared cells). Icons along lines and
+icons stretched around their text keep their turn and opacity in the
+picture, as before.
+
+The kinds are the `kind` of the vertices of `label.fmat` (see its comment):
+`screen` (0: facing the screen, turned on it), `line` (1: along a line on
+the ground, never upside down), `ground` (2: on the ground, turned with
+the map), `screenTurnedWithMap` (3: facing the screen, its top where a
+direction on the map points on the screen, worked out per vertex from
+`camera_right` and `camera_up`) and `groundTurnedWithScreen` (4: on the
+ground, turned from the direction away from the viewer). The `tangent`
+holds where the top of the quad points: (right, up) on the screen for 0
+and 4, (east, north) on the map for 2 and 3, the line for 1. `color.r` is
+the quad's own opacity, `color.a` the fade. Lying quads are sized in
+pixels at the middle of the view (`units_per_pixel`) and need no flip:
+an arrow may point down the screen. `LabelQuads` (`label_set.dart`) writes
+these streams for `LabelSet` and for markers alike.
+
+`LabelPlacer.measure` matches the material: for a label with an icon of
+its own it returns the text's rectangle and the box around the turned or
+projected icon (the four corners of a lying icon go through
+`sceneToScreen`), and the corners themselves (`iconCorners`).
+`LabelPlacer.covers` is what a tap hits: the text's rectangle, or the
+turned shape of the icon; areas (`renderedFeatures`) and the placement go
+by the boxes.
+
 **One placement for all layers.** The map places the labels of all its
 layers together, once per frame, as MapLibre does
 (`labels/label_placer.dart`):
@@ -2392,7 +2496,7 @@ layers together, once per frame, as MapLibre does
 * The same name close by (a street crossing a tile edge) is left out
   within one layer only: a street name of the base map does not hide the
   same name in the app's data.
-* `LabelPlacer.measure` is unchanged and shared with hit testing and
+* `LabelPlacer.measure` is shared with hit testing and
   `renderedFeatures`, which read the `shown` flags the placement set.
   Labels of a tile that stands in for others, labels hidden by terrain or
   by a 3D model, and fading work as before; the fade (`advance`) runs
@@ -2774,6 +2878,73 @@ puts the anchor on the lower edge of the icon. Markers keep the labels of
 the layers under them away through the shared placement (5.5), unless
 `MarkerLayer.ignorePlacement` puts `ignorePlacement` on its symbol layers.
 
+That is the way of a `MarkerLayer` with clusters (`VectorTileRenderer`).
+Its features carry `turn` (`none`, `map`, `flat`), `rotation`, `opacity`
+(when below 1) and `sort` (`zIndex × 200 − latitude`, the z order within
+±40 000), and the layer makes a symbol layer per anchor and turn that
+there is (`markers-bottom`, `markers-bottom-map`, `markers-center-flat`,
+...), with `iconRotate` from `rotation`, the alignments of the turn, and
+an `iconOpacity` and text colors that read `opacity`. Lying markers come
+last in the style and so are drawn first, under the standing ones.
+
+**Without clusters** (`MarkerLayer.createRenderer` gives a
+`MarkerRenderer`, `render/marker_renderer.dart`; each renderer's
+`canUpdate` refuses the other kind) the markers are one set of quads
+that is updated in place:
+
+* `MarkerSet` (`labels/marker_set.dart`, pure and tested without a GPU)
+  keeps one entry per marker, in the order of the list: the pin, where it
+  is drawn and where it glides from and to (normalized Mercator; across
+  the antimeridian the short way, x may run past 0 or 1), its turn from
+  and to, the glide's progress, the height of the ground, its fade, and a
+  `LabelSprite` with a `LabelIcon` for the placement and hit tests. Quad
+  `2 i` is the icon of marker `i`, quad `2 i + 1` its text (empty when it
+  has none), so a marker keeps its place in the streams (`LabelQuads`);
+  the draw order is the order of the indices: by `zIndex`, then by where
+  the marker goes (south in front: a glide does not change the order),
+  then by place in the list.
+* `update` matches the new list to the entries by `MapPin.id`, else by
+  place (an entry with an id is never taken by place), and writes only the
+  markers that differ from their pin of before. Flags tell the renderer
+  what to send: `rebuildNeeded` (a marker came or went, or the draw order
+  changed: `MeshGeometry.rebuild`), else `positionsDirty`, `shapesDirty`,
+  `directionsDirty`, `colorsDirty` (`update*` of one stream).
+  `advanceGlides` moves gliding markers every frame (ease out over
+  `glideSeconds`), their quads and their sprites; `advance` (the
+  placement's fade) writes `color.a` and uploads at once through
+  `onColorsChanged`.
+* Positions are scene units relative to an origin (`originX`, `originY`)
+  that the renderer moves to the camera center (`rebase`) when the camera
+  is further from it than 2^20 pixels or an eighth of the world: 32-bit
+  floats then keep markers exact to a fraction of a pixel at any zoom. The
+  node of the set stands at the origin's place in the scene, in the copy
+  of the world nearest the camera.
+* `MarkerAtlas` (`labels/marker_atlas.dart`) is the one picture of the
+  icons (painted with `MarkerIcon.painter`) and the texts (the layer's
+  label look, `MarkerTextStyle`) at the screen's pixel ratio, shelf-packed
+  in the order icons, texts, up to 4096 pixels a side; texts that do not
+  fit are left out (said once). The renderer makes a new one only when the
+  markers need an icon, a text, a look or a pixel ratio it was not made
+  for (`holds`), and gives the set the new markers once it is there: until
+  then the set shows the markers as they were. Its texture is made when
+  the set is drawn.
+* Every frame the renderer glides the markers, puts them on the ground
+  (moving ones every frame; all of them when the ground is another one,
+  and at most every 0.4 s while the view moves, the terrain loads or a 3D
+  model's ground changes), sends what changed, sets the parameters of
+  `label.fmat` as the vector layers do, and hands the set to the
+  placement (`LayerLabels.add`), calling `changed()` after an update and
+  at most every 0.08 s while markers glide. `hitTest` and `featuresIn`
+  measure the markers from the top of the draw order down; a hit's
+  `feature` is a `MapFeature.point` whose id is the marker's place in the
+  list, which `MarkerLayer.markerOf` and `dragFor` read. `isLoading` holds
+  while the material loads, the set waits for its picture, or a marker
+  glides; `MapLayerReady` comes when the set first shows markers, and
+  again after the look of the labels changed.
+* A drag that ends puts the dropped pin into `MarkerLayer.dropped` (an
+  `Expando`): the pin the app gives in its place jumps there instead of
+  gliding.
+
 ### 5.16 What a tap hits on a vector layer
 
 `VectorTileRenderer.hitTest` first looks at the labels on screen: for
@@ -2808,7 +2979,7 @@ committed or published.
 | --- | --- |
 | `flat.fmat` | Fills and lines of a vector tile, contour lines |
 | `extrusion.fmat` | Buildings |
-| `label.fmat` | Labels and icons |
+| `label.fmat` | Labels, icons and markers: facing the screen, along lines, or lying on the ground, turned on the screen or with the map (5.5) |
 | `raster.fmat` | Image tiles, hillshade, image overlays |
 | `terrain.fmat` | The bare ground of a map with terrain |
 | `points.fmat` | Point clouds (one quad per point) |
@@ -3075,8 +3246,17 @@ feature states make of them, with tiles built in the test;
 `expression_tiles_test.dart`), and the placement of the labels of all
 layers together (`label_placement_test.dart`: upper layers first, markers
 and `ignorePlacement`, contour heights giving way, when it places again,
-with groups of labels that need no GPU). `tooling_test.dart` tests the
-scripts in `tool/`.
+with groups of labels that need no GPU), the markers that are updated in
+place (`marker_set_test.dart`: only what changed is written, gliding and
+the short way of a turn, jumps, ids, the draw order, opacity and fades,
+a new origin, heights; the boxes and the shapes of turned and lying icons
+as `measure` and `covers` see them; the picture of icons and texts at the
+pixel ratio, and texts that do not fit) and moving markers on the map
+(`moving_markers_test.dart`: `MapPin` by value, which renderer a layer
+gets, a layer with clusters that turns, lays down and orders its markers
+in tiles, taps, areas, gliding, a new picture and less motion through a
+`MarkerRenderer` with a map of its own that needs no GPU, dropped pins).
+`tooling_test.dart` tests the scripts in `tool/`.
 
 The readers of files, the DEFLATE decoder and the PMTiles reader are also
 fed bytes changed at random (seeded `Random`), and may throw only their
@@ -3122,7 +3302,8 @@ command line at every `&`.
 | `lines` | `1`: lines of every kind over Berlin: a gradient, colors per point, two routes side by side (offsets), arrows (a pattern), a trim that moves, and flights along great circles (zoom out) |
 | `file` | `kml`, `kmz`, `gpx`, `topojson`, `fgb`, `shp`: a small file of that format, made up for the example, read into `MapData` (places, paths and areas in the Tiergarten in Berlin); the camera fits it unless `lat` and `lng` are given |
 | `image` | `1`: a plan painted by the app, on four skewed corners around the place the map starts at |
-| `markers` | A number: that many markers on the GPU over Berlin; `cluster=0` shows them all. Every place has seats; a tap on a cluster shows their sum and the most in one place (`ClusterTotal`), then zooms in. The markers keep the names of the base map away (5.5) |
+| `markers` | A number: that many markers on the GPU over Berlin; `cluster=0` shows them all, drawn without tiles. Every place has seats; a tap on a cluster shows their sum and the most in one place (`ClusterTotal`), then zooms in. The markers keep the names of the base map away (5.5) |
+| `vehicles` | A number: that many vehicles that drive along streets and around loops in Berlin, a `MarkerLayer` without clusters built again every second; they glide to each new place. Every fifth is a flat arrow on the street, two of five are upright arrows turned to their heading (the larger ones in front), one is a pin in one of three z orders (red over orange over grey; some with a label "Bus n"), one a half transparent green dot. A tap shows the vehicle's id |
 | `ignore` | `1`: the markers of `markers` and the names of `shapes` leave the names of the base map under them alone (`ignorePlacement`) |
 | `indoor` | `1`: the floors of Berlin's main station from indoor=, with a floor switcher; needs `INDOOREQUAL_API_KEY` |
 | `bounds` | `1`: keeps the whole view over Berlin; `center`: only the center of the camera (`CameraBoundsMode.center`) |
@@ -3421,9 +3602,12 @@ shortest complete example, and the store tests in
   Text fields that work out several properties do not prefer the
   language asked for over the whole text: they show the name in that
   language alone where there is one. A heatmap's weight from an
-  expression is not read. `iconRotate` turns icons on the screen only:
-  an icon that keeps its direction on the map (`icon-rotation-alignment:
-  map`) needs the label material and is not drawn so.
+  expression is not read. `icon-rotation-alignment` and
+  `icon-pitch-alignment` are read for icons on points; icons along lines
+  follow their line, and the text always faces the screen
+  (`text-pitch-alignment`, `text-rotation-alignment` of points are not
+  read). An icon on its line that turns (`icon-rotate`) or is translucent
+  is drawn so into the picture of its label, with its text.
 * **Circles** lie on the ground (MapLibre's face the screen). An outline is
   a second circle under the fill, so it shows through a translucent fill.
 * **Heatmap:** painted per tile on the CPU. Beyond the deepest zoom of its
@@ -3518,9 +3702,23 @@ shortest complete example, and the store tests in
   read; code pages other than UTF-8, ISO-8859-1 and Windows-1252 are
   refused, and the code page mark inside the `.dbf` is not used. Feature
   ids come only from KML and TopoJSON.
-* **Markers:** upright pictures without rotation. They always show and
-  keep the labels of the layers under them away, but do not give way to
-  the labels of the layers over them: those are drawn over the markers.
+* **Markers:** they always show and keep the labels of the layers under
+  them away, but do not give way to the labels of the layers over them:
+  those are drawn over the markers. A turned or lying marker keeps the
+  box around its shape away, not its shape. A lying marker is sized in
+  pixels at the middle of the view: further away it is smaller, closer
+  larger, as the map is; its label stands under its anchor as if it stood
+  upright. In a layer with clusters, markers do not glide, and `zIndex`
+  orders the markers of one kind and anchor only: lying markers are drawn
+  under standing ones, turned ones under those that are not turned, and
+  pins (anchored at their tip) under dots, as each kind is a symbol layer
+  of its own. Without clusters, one picture holds the icons and texts of
+  all markers, up to 4096 pixels a side: with thousands of different long
+  labels some are left out. Matching by place in the list (markers
+  without `MapPin.id`) makes a marker removed from the middle of the list
+  let the ones after it glide to their neighbors' places. The picture of a
+  dragged marker under the finger is turned as the marker is on the
+  screen, but not laid on the ground.
   `MapMarker` widgets take no part in the placement: labels show under
   them. The clusters of a `MapData` are computed when its first tile is
   asked for. Totals of clusters are sums, minimums, maximums, counts and

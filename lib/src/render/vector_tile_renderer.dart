@@ -20,6 +20,7 @@ import '../layers/map_floor_controller.dart';
 import '../layers/map_hit.dart';
 import '../layers/map_event.dart';
 import '../layers/map_layer.dart';
+import '../layers/marker_layer.dart';
 import '../layers/vector_tile_layer.dart';
 import '../mvt/vector_tile.dart';
 import '../style/line_trims.dart';
@@ -194,6 +195,12 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
 
   @override
   LayerLabels get layerLabels => _labels;
+
+  /// A marker layer without clusters is drawn by a renderer of its own.
+  @override
+  bool canUpdate(MapLayer newLayer) =>
+      super.canUpdate(newLayer) &&
+      !(newLayer is MarkerLayer && newLayer.cluster == null);
 
   @override
   void attach(MapLayerHost host) {
@@ -1231,22 +1238,22 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     );
   }
 
-  /// The label or marker under [point], if one shows there.
+  /// The label or marker under [point], if one shows there: in its
+  /// rectangle, or in the shape of a turned icon.
   MapFeatureHit? _labelHit(MapViewport viewport, Offset point) => _labelHits(
     viewport,
-    (left, top, right, bottom) =>
-        point.dx >= left - 2 &&
-        point.dy >= top - 2 &&
-        point.dx <= right + 2 &&
-        point.dy <= bottom + 2,
+    (measured) => LabelPlacer.covers(measured, point, 2),
     first: true,
   ).firstOrNull;
 
-  /// The labels and markers that show where [inside] says, the last one
-  /// drawn (the one on top) first; with [first] only that one.
+  /// The labels and markers that show where [inside] says of what
+  /// `LabelPlacer.measure` gives for them, the last one drawn (the one on
+  /// top) first; with [first] only that one.
   List<MapFeatureHit> _labelHits(
     MapViewport viewport,
-    bool Function(double left, double top, double right, double bottom)
+    bool Function(
+      ({List<double> boxes, Offset center, List<Offset>? icon}) measured,
+    )
     inside, {
     bool first = false,
   }) {
@@ -1265,18 +1272,13 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       for (var i = labels.sprites.length - 1; i >= 0; i--) {
         if (labels.shown[i] == 0) continue;
         final sprite = labels.sprites[i];
-        final boxes = LabelPlacer.measure(
+        final measured = LabelPlacer.measure(
           sprite,
           originX,
           originZ,
           viewport,
-        )?.boxes;
-        if (boxes == null) continue;
-        var found = false;
-        for (var b = 0; b + 3 < boxes.length && !found; b += 4) {
-          found = inside(boxes[b], boxes[b + 1], boxes[b + 2], boxes[b + 3]);
-        }
-        if (!found) continue;
+        );
+        if (measured == null || !inside(measured)) continue;
         final index = sprite.styleIndex;
         if (index < 0 || index >= _style.layers.length) continue;
         final styleLayer = _style.layers[index];
@@ -1324,11 +1326,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     if (_hasLabels) {
       _labelHits(
         viewport,
-        (left, top, right, bottom) =>
-            right >= area.left &&
-            left <= area.right &&
-            bottom >= area.top &&
-            top <= area.bottom,
+        (measured) => LabelPlacer.overlaps(measured.boxes, area),
       ).forEach(add);
     }
     if (layer.labelsOnly) return hits;

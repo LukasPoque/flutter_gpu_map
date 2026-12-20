@@ -1,7 +1,7 @@
 import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:typed_data';
-import 'dart:ui' show Offset;
+import 'dart:ui' show Offset, Rect;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
@@ -341,9 +341,12 @@ class LabelPlacer {
 
   /// Where the label [s] of a tile whose center is at ([originX],
   /// [originZ]) in the scene is on screen: the rectangles it covers (left,
-  /// top, right, bottom, one after the other) and its anchor. Null when it
-  /// is not in view, hidden behind the ground, or too short to read.
-  static ({List<double> boxes, Offset center})? measure(
+  /// top, right, bottom, one after the other), its anchor, and for a label
+  /// with an icon of its own ([LabelSprite.icon]) the corners of that icon
+  /// as it is turned or lies on the ground (its rectangle is the last one).
+  /// Null when it is not in view, hidden behind the ground, or too short to
+  /// read.
+  static ({List<double> boxes, Offset center, List<Offset>? icon})? measure(
     LabelSprite s,
     double originX,
     double originZ,
@@ -364,13 +367,44 @@ class LabelPlacer {
       // Matches the label material: half of the perspective shrink.
       final k = 0.5 + 0.5 * viewport.distance / depth;
       final pad = s.padding * k;
-      final left = screen.dx - s.anchorX * k - pad;
-      final top = screen.dy - s.anchorY * k - pad;
-      final right = screen.dx + (s.width - s.anchorX) * k + pad;
-      final bottom = screen.dy + (s.height - s.anchorY) * k + pad;
-      if (right < 0 || bottom < 0 || left > width || top > height) return null;
-      if (hidden()) return null;
-      return (boxes: [left, top, right, bottom], center: screen);
+      final boxes = <double>[];
+      if (s.hasBody) {
+        boxes.addAll([
+          screen.dx - s.anchorX * k - pad,
+          screen.dy - s.anchorY * k - pad,
+          screen.dx + (s.width - s.anchorX) * k + pad,
+          screen.dy + (s.height - s.anchorY) * k + pad,
+        ]);
+      }
+      List<Offset>? corners;
+      final icon = s.icon;
+      if (icon != null) {
+        corners = iconCorners(icon, x, y, z, screen, k, viewport);
+        if (corners != null) {
+          var left = double.infinity, top = double.infinity;
+          var right = double.negativeInfinity;
+          var bottom = double.negativeInfinity;
+          for (final c in corners) {
+            left = math.min(left, c.dx);
+            top = math.min(top, c.dy);
+            right = math.max(right, c.dx);
+            bottom = math.max(bottom, c.dy);
+          }
+          boxes.addAll([left - pad, top - pad, right + pad, bottom + pad]);
+        }
+      }
+      if (boxes.isEmpty) return null;
+      var inView = false;
+      for (var b = 0; b < boxes.length; b += 4) {
+        if (boxes[b + 2] >= 0 &&
+            boxes[b + 3] >= 0 &&
+            boxes[b] <= width &&
+            boxes[b + 1] <= height) {
+          inView = true;
+        }
+      }
+      if (!inView || hidden()) return null;
+      return (boxes: boxes, center: screen, icon: corners);
     }
 
     // A label along a line: drop it when the line is shorter than the text.
@@ -404,6 +438,123 @@ class LabelPlacer {
       boxes[i * 4 + 2] = cx + side / 2;
       boxes[i * 4 + 3] = cy + side / 2;
     }
-    return (boxes: boxes, center: screen);
+    return (boxes: boxes, center: screen, icon: null);
+  }
+
+  /// The four corners of [icon] on screen, clockwise from its top left as
+  /// it is drawn upright, when its label's anchor is at scene point ([x],
+  /// [y], [z]) and on screen at [screen]. [k] is how much a label facing
+  /// the screen is shrunk there. Matches the label material. Null when a
+  /// corner of an icon on the ground is behind the camera.
+  static List<Offset>? iconCorners(
+    LabelIcon icon,
+    double x,
+    double y,
+    double z,
+    Offset screen,
+    double k,
+    MapViewport viewport,
+  ) {
+    final left = -icon.anchorX, right = icon.width - icon.anchorX;
+    final top = icon.anchorY, bottom = icon.anchorY - icon.height;
+    final (dx, dy) = icon.direction;
+    final points = [(left, top), (right, top), (right, bottom), (left, bottom)];
+    if (icon.kind.liesOnGround) {
+      // Where the top of the icon points on the ground, and its right.
+      var topX = dx, topZ = dy;
+      if (icon.kind == LabelQuadKind.groundTurnedWithScreen) {
+        final rx = viewport.rightX, rz = viewport.rightZ;
+        topX = rx * dx - rz * dy;
+        topZ = rz * dx + rx * dy;
+      }
+      final sideX = topZ, sideZ = -topX;
+      final unit = viewport.unitsPerPixel;
+      final corners = <Offset>[];
+      for (final (cx, cy) in points) {
+        final at = viewport.sceneToScreen(
+          x + (sideX * cx + topX * cy) * unit,
+          y,
+          z + (sideZ * cx + topZ * cy) * unit,
+        );
+        if (at == null) return null;
+        corners.add(at);
+      }
+      return corners;
+    }
+    // Facing the screen: where its top points on the screen.
+    var upX = dx, upY = dy;
+    if (icon.kind == LabelQuadKind.screenTurnedWithMap) {
+      final sx = dx * viewport.rightX + dy * viewport.rightZ;
+      final sy = dx * viewport.upX + dy * viewport.upZ;
+      final length = math.sqrt(sx * sx + sy * sy);
+      (upX, upY) = length > 1e-4 ? (sx / length, sy / length) : (0.0, 1.0);
+    }
+    return [
+      for (final (cx, cy) in points)
+        Offset(
+          screen.dx + (cx * upY + cy * upX) * k,
+          screen.dy - (cy * upY - cx * upX) * k,
+        ),
+    ];
+  }
+
+  /// Whether [point] is on a label [measured] by [measure], or within
+  /// [slop] logical pixels of it: in one of its rectangles, or for an icon
+  /// of its own in the turned shape of the icon rather than the rectangle
+  /// around it.
+  static bool covers(
+    ({List<double> boxes, Offset center, List<Offset>? icon}) measured,
+    Offset point,
+    double slop,
+  ) {
+    final boxes = measured.boxes;
+    final icon = measured.icon;
+    // The last rectangle is that of a turned icon.
+    final rectangles = icon == null ? boxes.length : boxes.length - 4;
+    for (var b = 0; b + 3 < rectangles; b += 4) {
+      if (point.dx >= boxes[b] - slop &&
+          point.dy >= boxes[b + 1] - slop &&
+          point.dx <= boxes[b + 2] + slop &&
+          point.dy <= boxes[b + 3] + slop) {
+        return true;
+      }
+    }
+    return icon != null && _inQuad(icon, point, slop);
+  }
+
+  /// Whether any of [boxes] (left, top, right, bottom, one after the other)
+  /// reaches into [area].
+  static bool overlaps(List<double> boxes, Rect area) {
+    for (var b = 0; b + 3 < boxes.length; b += 4) {
+      if (boxes[b + 2] >= area.left &&
+          boxes[b] <= area.right &&
+          boxes[b + 3] >= area.top &&
+          boxes[b + 1] <= area.bottom) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Whether [point] is inside the convex quad [corners], or within
+  /// [slop] of its edges.
+  static bool _inQuad(List<Offset> corners, Offset point, double slop) {
+    var area = 0.0;
+    for (var i = 0; i < 4; i++) {
+      final a = corners[i], b = corners[(i + 1) % 4];
+      area += a.dx * b.dy - b.dx * a.dy;
+    }
+    if (area.abs() < 1e-9) return false;
+    final sign = area > 0 ? 1.0 : -1.0;
+    for (var i = 0; i < 4; i++) {
+      final a = corners[i], b = corners[(i + 1) % 4];
+      final edge = b - a;
+      final length = edge.distance;
+      if (length < 1e-9) continue;
+      final cross =
+          (edge.dx * (point.dy - a.dy) - edge.dy * (point.dx - a.dx)) / length;
+      if (cross * sign < -slop) return false;
+    }
+    return true;
   }
 }

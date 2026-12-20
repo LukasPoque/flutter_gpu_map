@@ -1000,6 +1000,58 @@ void main() {
   });
 
   group('extrusions and labels', () {
+    test('icons turn with the map and lie on it as the style says', () {
+      SymbolStyle read(Map<String, Object?> layout) =>
+          MapStyleJson.parse(
+                document([
+                  layer(
+                    'arrows',
+                    'symbol',
+                    layout: {'icon-image': 'arrow', ...layout},
+                  ),
+                ]),
+              ).layers.single
+              as SymbolStyle;
+      final plain = read({});
+      expect(plain.iconRotationAlignment, SymbolAlignment.auto);
+      expect(plain.iconPitchAlignment, SymbolAlignment.auto);
+      final onMap = read({
+        'icon-rotation-alignment': 'map',
+        'icon-rotate': ['get', 'heading'],
+      });
+      expect(onMap.iconRotationAlignment, SymbolAlignment.map);
+      expect(onMap.iconPitchAlignment, SymbolAlignment.auto);
+      expect(
+        onMap.iconRotate.expression!.evaluate(properties: {'heading': 30}),
+        30,
+      );
+      final upright = read({
+        'icon-rotation-alignment': 'map',
+        'icon-pitch-alignment': 'viewport',
+      });
+      expect(upright.iconPitchAlignment, SymbolAlignment.viewport);
+      final lying = read({
+        'icon-rotation-alignment': 'viewport',
+        'icon-pitch-alignment': 'map',
+      });
+      expect(lying.iconRotationAlignment, SymbolAlignment.viewport);
+      expect(lying.iconPitchAlignment, SymbolAlignment.map);
+      // Alignments that change with the zoom are read as one.
+      expect(
+        read({
+          'icon-pitch-alignment': [
+            'step',
+            ['zoom'],
+            'viewport',
+            14,
+            'map',
+          ],
+        }).iconPitchAlignment,
+        SymbolAlignment.map,
+      );
+      expect(onMap, isNot(plain));
+    });
+
     test('building heights come from feature properties', () {
       final style = MapStyleJson.parse(
         document([
