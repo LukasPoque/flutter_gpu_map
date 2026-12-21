@@ -257,9 +257,10 @@ abstract final class MapStyleJson {
 /// ```
 ///
 /// Layers of one vector source that the style draws in one go become one
-/// `VectorTileLayer`; those of a GeoJSON source a `DataLayer`. Where the style puts a layer of another source in
-/// between, they become two, and the labels of the two do not make room
-/// for each other.
+/// `VectorTileLayer`; those of a GeoJSON source a `DataLayer`. Where the
+/// style puts a layer of another source in between, they become two, each
+/// of which loads the tiles of the source; the labels of all layers make
+/// room for each other, those of upper layers first.
 class MapStyleDocument {
   /// Creates the description of a style document.
   const MapStyleDocument({
@@ -481,8 +482,8 @@ class _StyleReader {
       if (id != null && run.isNotEmpty) {
         if (!sourcesDrawn.add(id)) {
           _warn(
-            'The layers of source "$id" are drawn in several goes; their '
-            'labels do not make room for each other.',
+            'The layers of source "$id" are drawn in several goes: as map '
+            'layers of their own, each of which loads the tiles.',
           );
         }
         final data = _data[id];
@@ -612,16 +613,17 @@ class _StyleReader {
       if (source['url'] is String) return null;
       throw FormatException('Source "$id" has neither "url" nor "tiles".');
     }
-    var template = _resolve('${tiles.first}');
+    final template = _resolve('${tiles.first}');
     if (template.contains('{quadkey}')) {
       throw _Unsupported('its tile addresses use {quadkey}');
     }
-    // Rows counted from the south.
-    if (source['scheme'] == 'tms') {
-      template = template.replaceAll('{y}', '{-y}');
-    }
-    return template;
+    return _rows(template, source);
   }
+
+  /// [template] with the rows of [source], which may count them from the
+  /// south.
+  static String _rows(String template, Map<String, Object?> source) =>
+      source['scheme'] == 'tms' ? template.replaceAll('{y}', '{-y}') : template;
 
   RasterTileLayer _rasterLayer(
     Map<String, Object?> layer,
@@ -1034,7 +1036,7 @@ class _StyleReader {
     final tiles = description['tiles'];
     if (tiles is List && tiles.isNotEmpty) {
       return VectorTileSource.xyz(
-        _resolve('${tiles.first}'),
+        _rows(_resolve('${tiles.first}'), description),
         minZoom: (description['minzoom'] as num?)?.toInt() ?? 0,
         maxZoom: (description['maxzoom'] as num?)?.toInt() ?? 14,
         attribution: attribution,
@@ -1068,6 +1070,7 @@ class _StyleReader {
     String? sourceLayer,
   }) {
     final type = layer['type'] as String;
+    _layerJson = layer;
     sourceLayer ??= switch (layer['source-layer']) {
       final String name => name,
       _ => throw _Unsupported('it has no source-layer'),
@@ -1346,9 +1349,9 @@ class _StyleReader {
     }
   }
 
-  // The height and base of an extrusion, the text of a label and its sort
-  // key are read from the whole layer, not per scenario.
-  final _extrusionSource = <String, Map<String, Object?>>{};
+  // The layer being read. The height and base of an extrusion, the text of a
+  // label and its sort key are read from the whole layer, not per scenario.
+  Map<String, Object?> _layerJson = const {};
 
   StyleLayer _extrusion(
     String id,
@@ -1358,7 +1361,7 @@ class _StyleReader {
     double maxZoom,
     Map<String, Object?> values,
   ) {
-    final layer = _layerById(id);
+    final layer = _layerJson;
     final paint = _map(layer['paint']);
     final height = paint['fill-extrusion-height'];
     final base = paint['fill-extrusion-base'];
@@ -1432,18 +1435,6 @@ class _StyleReader {
     return found;
   }
 
-  Map<String, Object?> _layerById(String id) {
-    final plain = id.contains('#') ? id.substring(0, id.indexOf('#')) : id;
-    return _extrusionSource[plain] ??= () {
-      for (final layer in (json['layers'] as List)) {
-        if (layer is Map<String, Object?> && '${layer['id']}' == plain) {
-          return layer;
-        }
-      }
-      return const <String, Object?>{};
-    }();
-  }
-
   StyleLayer? _symbol(
     String id,
     String sourceLayer,
@@ -1452,7 +1443,7 @@ class _StyleReader {
     double maxZoom,
     Map<String, Object?> values,
   ) {
-    final layer = _layerById(id);
+    final layer = _layerJson;
     final layout = _map(layer['layout']);
     _valueName = 'text-field';
     final text = _labelText(layout['text-field']);
@@ -2197,6 +2188,8 @@ class _StyleReader {
       case 'interpolate' || 'interpolate-hcl' || 'interpolate-lab'
           when isZoom(value[2]) && value.length.isOdd:
         final kind = value[1];
+        // An expression of the zoom works out other curves.
+        if (kind is List && kind.first == 'cubic-bezier') return null;
         if (kind is List && kind.length == 2 && kind.first == 'exponential') {
           base = (kind[1] as num?)?.toDouble() ?? 1;
         }

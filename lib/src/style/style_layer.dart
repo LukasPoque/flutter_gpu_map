@@ -340,7 +340,9 @@ class ExtrusionStyle extends StyleLayer {
   /// The block color.
   final ZoomColor color;
 
-  /// The block opacity, 0 to 1.
+  /// Whether the blocks are drawn: 0 hides them, and any other value draws
+  /// them solid. Blocks hide each other and what is behind them by depth,
+  /// so they cannot be translucent.
   final ZoomDouble opacity;
 
   /// The feature property holding the height of the top in meters.
@@ -558,7 +560,8 @@ class SymbolStyle extends StyleLayer {
   final double maxWidthEms;
 
   /// A numeric feature property that ranks labels within this layer: lower
-  /// values are placed first (see [sortDescending]).
+  /// values are placed first (see [sortDescending]), features without a
+  /// value last.
   final String? sortProperty;
 
   /// The rank of a label within this layer worked out for each feature,
