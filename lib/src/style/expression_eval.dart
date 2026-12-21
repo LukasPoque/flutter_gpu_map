@@ -370,6 +370,21 @@ String _expected(String type, Object? value) =>
     'Expected value to be of type $type, but found ${typeNameOf(value)} '
     'instead.';
 
+/// How far [input] is between [lower] and [upper], 0 to 1, along a curve
+/// that grows by [base] with every unit; 1 is a straight line.
+double exponentialFactor(
+  double input,
+  double lower,
+  double upper,
+  double base,
+) {
+  final span = upper - lower;
+  if (span <= 0) return 0;
+  final progress = input - lower;
+  if (base == 1) return progress / span;
+  return (math.pow(base, progress) - 1) / (math.pow(base, span) - 1);
+}
+
 /// How far [input] is between [lower] and [upper] along [curve], 0 to 1.
 double interpolationFactor(
   Interpolation curve,
@@ -382,9 +397,7 @@ double interpolationFactor(
   final progress = (input - lower) / span;
   switch (curve.kind) {
     case 'exponential':
-      final base = curve.base;
-      if (base == 1) return progress;
-      return (math.pow(base, input - lower) - 1) / (math.pow(base, span) - 1);
+      return exponentialFactor(input, lower, upper, curve.base);
     case 'cubic-bezier':
       return _UnitBezier(
         curve.x1,
@@ -506,11 +519,12 @@ typedef _Binding = ({
 });
 
 final class _Compiler {
-  _Compiler({this.colors = false});
+  _Compiler({bool colors = false}) : _colors = colors;
 
-  /// Whether the expression gives a color: CSS color texts among its
-  /// outputs are then read here, once.
-  final bool colors;
+  /// Whether the part being compiled gives the color the expression is for:
+  /// CSS color texts among its outputs are then read here, once. Not in
+  /// conditions and inputs, where a text is a text.
+  bool _colors;
 
   // What the expression compiled so far reads; [_images]: which images
   // there are, in a `coalesce` of images.
@@ -533,7 +547,18 @@ final class _Compiler {
   }
 
   /// Compiles an argument: an expression, or a plain value.
-  _Eval _compile(Object? argument) {
+  _Eval _compile(Object? argument) => _compileFor(argument, colors: false);
+
+  /// Compiles [argument]; [colors] says whether it gives a color.
+  _Eval _compileFor(Object? argument, {required bool colors}) {
+    final outer = _colors;
+    _colors = colors;
+    final eval = _argument(argument);
+    _colors = outer;
+    return eval;
+  }
+
+  _Eval _argument(Object? argument) {
     _wasConstant = false;
     if (argument is! Expression) {
       _wasConstant = true;
@@ -565,8 +590,9 @@ final class _Compiler {
   /// `coalesce` or `let`. Where the expression gives a color, or [color]
   /// says the output is one, a CSS color text is read here.
   _Eval _output(Object? argument, {bool color = false}) {
-    final eval = _compile(argument);
-    if (!(colors || color) || !_wasConstant) return eval;
+    final colors = _colors || color;
+    final eval = _compileFor(argument, colors: colors);
+    if (!colors || !_wasConstant) return eval;
     final value = _constantValue;
     if (value is! String) return eval;
     final parsed = parseCssColor(value);

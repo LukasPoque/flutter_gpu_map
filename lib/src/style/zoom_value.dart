@@ -8,14 +8,6 @@ import '../mvt/vector_tile.dart';
 
 import 'package:flutter/foundation.dart';
 
-double _interpolationFactor(double zoom, double z0, double z1, double base) {
-  final span = z1 - z0;
-  if (span <= 0) return 0;
-  final progress = zoom - z0;
-  if (base == 1) return progress / span;
-  return (math.pow(base, progress) - 1) / (math.pow(base, span) - 1);
-}
-
 /// A number that may change with the map's zoom level, such as a line width,
 /// or that is worked out for each feature by an [Expression].
 ///
@@ -93,7 +85,7 @@ class ZoomDouble {
     for (final (z, v) in stops) {
       if (zoom <= z) {
         if (z0 == null) return v;
-        final t = _interpolationFactor(zoom, z0, z, base);
+        final t = exponentialFactor(zoom, z0, z, base);
         return v0! + (v - v0) * t;
       }
       z0 = z;
@@ -205,7 +197,7 @@ class ZoomColor {
     for (final (z, c) in stops) {
       if (zoom <= z) {
         if (z0 == null) return c;
-        final t = _interpolationFactor(zoom, z0, z, 1);
+        final t = exponentialFactor(zoom, z0, z, 1);
         return Color.lerp(c0, c, t)!;
       }
       z0 = z;
