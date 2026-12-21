@@ -13,6 +13,23 @@ import 'package:flutter_scene/scene.dart' show Scene;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 
+/// Loaded ground at a height of 500 scene units everywhere.
+class _Plateau implements ViewportTerrain {
+  const _Plateau();
+
+  @override
+  double get centerElevation => 500;
+
+  @override
+  double get minHeight => 0;
+
+  @override
+  double get maxHeight => 500;
+
+  @override
+  double sceneHeightAt(double mercatorX, double mercatorY) => 500;
+}
+
 /// A map without a GPU, for a renderer.
 class _Host implements MapLayerHost {
   _Host(this.controller);
@@ -875,5 +892,49 @@ void main() {
     final icon = MarkerIcon.image(image, size: 10);
     expect(icon.painter.size, const Size(10, 10));
     image.dispose();
+  });
+
+  testWidgets('a marker added to a resting map stands on the terrain', (
+    tester,
+  ) async {
+    await _withoutMaterials(() async {
+      final controller = MapController(
+        camera: const MapCamera(center: _berlin, zoom: 15),
+      );
+      final viewport = MapViewport(
+        controller.camera,
+        _size,
+        terrain: const _Plateau(),
+      );
+      MarkerLayer layerOf(List<LatLng> places) => MarkerLayer(
+        glideDuration: Duration.zero,
+        markers: [for (final place in places) MapPin(position: place)],
+      );
+      final layer = layerOf([_berlin]);
+      final renderer = layer.createRenderer() as MarkerRenderer;
+      renderer.attach(_Host(controller));
+      void frame() => renderer.frame(
+        MapFrame(viewport: viewport, deltaSeconds: 0.016, pixelRatio: 1),
+      );
+      await tester.runAsync(() async {
+        for (var i = 0; i < 100 && renderer.markerSet.length == 0; i++) {
+          frame();
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      });
+      frame();
+      expect(renderer.markerSet.heightOf(0), 500);
+
+      // Nothing but the list changes: one jumps, one is new.
+      renderer.updateLayer(
+        layerOf(const [LatLng(52.521, 13.40), LatLng(52.52, 13.402)]),
+      );
+      frame();
+      expect(renderer.markerSet.length, 2);
+      expect(renderer.markerSet.heightOf(0), 500);
+      expect(renderer.markerSet.heightOf(1), 500);
+      renderer.dispose();
+      controller.dispose();
+    });
   });
 }

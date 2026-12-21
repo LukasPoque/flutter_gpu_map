@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' show Color;
 
+import '../render/color_space.dart';
+
 /// The property of a piece of a line in a tile that says how far along the
 /// whole line the piece starts, from 0 to 1. Only lines whose whole length
 /// is known have it: those of data of your own.
@@ -172,15 +174,47 @@ Float64List progressAlong(Float64List line, double start, double end) {
   return out;
 }
 
+/// The index of the first of [at] (ascending) beyond [value].
+int _firstBeyond(Float64List at, double value) {
+  var first = 0, last = at.length;
+  while (first < last) {
+    final middle = (first + last) >> 1;
+    if (at[middle] > value) {
+      last = middle;
+    } else {
+      first = middle + 1;
+    }
+  }
+  return first;
+}
+
+/// How close to a break a point of a line counts as being at it.
+const _atBreak = 1e-9;
+
 /// [line] (interleaved `x, z`) with a point of its own wherever one of
 /// [at] (ascending) lies between two of its points by [progress], and the
 /// progress of every point of the result.
+///
+/// A value that is twice in [at] is a sudden change of color: the line gets
+/// a point just before it too, also where the change is at a point the line
+/// already has.
 ({Float64List line, Float64List progress}) splitAt(
   Float64List line,
   Float64List progress,
   Float64List at,
 ) {
   final n = progress.length;
+  if (at.isNotEmpty) {
+    // A point that is at a break but for rounding is at it: a piece of line
+    // between the two would have no direction to speak of.
+    progress = Float64List.fromList(progress);
+    for (var i = 0; i < n; i++) {
+      final k = _firstBeyond(at, progress[i] - _atBreak);
+      if (k < at.length && at[k] <= progress[i] + _atBreak) {
+        progress[i] = at[k];
+      }
+    }
+  }
   final points = <double>[];
   final values = <double>[];
   for (var i = 0; i < n; i++) {
@@ -192,16 +226,7 @@ Float64List progressAlong(Float64List line, double start, double end) {
     final p0 = progress[i], p1 = progress[i + 1];
     if (p0 == p1) continue;
     final low = math.min(p0, p1), high = math.max(p0, p1);
-    // The first break past [low].
-    var first = 0, last = at.length;
-    while (first < last) {
-      final middle = (first + last) >> 1;
-      if (at[middle] > low) {
-        last = middle;
-      } else {
-        first = middle + 1;
-      }
-    }
+    final first = _firstBeyond(at, low);
     final inside = <double>[
       for (var k = first; k < at.length && at[k] < high; k++) at[k],
     ];
@@ -227,15 +252,22 @@ Float64List progressAlong(Float64List line, double start, double end) {
         ..add(line[i * 2 + 1] + dz * t);
       values.add(at);
     }
+    // A sudden change at the end of this piece: the piece keeps the color
+    // of its own side up to there.
+    final beyond = _firstBeyond(at, p1);
+    if (p0 < p1 && beyond > 1 && at[beyond - 2] == p1) {
+      final t = 1 - math.min(1e-3 / length, (1 - before) / 2);
+      points
+        ..add(line[i * 2] + dx * t)
+        ..add(line[i * 2 + 1] + dz * t);
+      values.add(p1 - _atBreak);
+    }
   }
   return (
     line: Float64List.fromList(points),
     progress: Float64List.fromList(values),
   );
 }
-
-double _srgbToLinear(double c) =>
-    c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
 
 /// The linear `r, g, b, a` of [stops] at every point of [progress], with
 /// the alpha times [opacity]: the vertex colors of a line.
@@ -249,9 +281,9 @@ Float32List linearColorsAt(
   for (var i = 0; i < progress.length; i++) {
     stops.sample(progress[i], color);
     out
-      ..[i * 4] = _srgbToLinear(color[0])
-      ..[i * 4 + 1] = _srgbToLinear(color[1])
-      ..[i * 4 + 2] = _srgbToLinear(color[2])
+      ..[i * 4] = srgbToLinear(color[0])
+      ..[i * 4 + 1] = srgbToLinear(color[1])
+      ..[i * 4 + 2] = srgbToLinear(color[2])
       ..[i * 4 + 3] = color[3] * opacity;
   }
   return out;

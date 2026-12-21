@@ -25,6 +25,23 @@
 * Fixed: a hole that touches its outline in a shapefile was not cut out.
 * Fixed: maps with more than six line, area or marker layers drew all their
   tiles again on every rebuild.
+* Fixed: new and dropped markers stood at sea level on terrain until the
+  camera moved.
+* Fixed: single letters of a name along a bent street could stand upside down.
+* Fixed: a tile with more labels than fit into one picture showed none; the
+  most important ones that fit are drawn now.
+* Fixed: closed outlines had a gap at their first corner with mitered joins.
+* Fixed: lines with an offset bent away at repeated points.
+* Fixed: a sudden change of color in a gradient was blurred where the line has
+  a corner.
+* Fixed: labels whose feature has no value for `sortProperty` or `sortKey` come
+  last, also with `sortDescending`, and large sort values keep their order.
+* Fixed: vector sources of a style document with `"scheme": "tms"`, zoom
+  functions with `cubic-bezier`, layer ids with a `#`, and texts in the
+  conditions of color expressions were not read right.
+* Fixed: taps found invisible circles and lines and missed icons without text.
+  Of two streets of one name, the one under the label is reported.
+* Dashes and patterns of long lines stay exact on GPUs with half floats.
 
 ## 0.2.0
 

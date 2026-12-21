@@ -5,6 +5,9 @@
 // The mesh is the flat map of the whole world as a grid, stretched far past
 // its northern and southern edge; bent like everything else, that makes a
 // closed ball.
+//
+// Vertex streams:
+//   position  x, y, z   on the flat map, in scene units from the node
 material {
   name: "GpuMapGlobe",
   shading_model: unlit,

@@ -62,12 +62,15 @@ material {
   ],
 
   varyings: [
-    { type: vec2, name: tile_pos },
+    // The distance along the line (in line widths) and the place in the tile
+    // (0..1) are not here but in the engine's texture coordinates, which the
+    // fragment stage gets in full floats: a varying of a material arrives in
+    // half floats on Mali, Adreno and the web, which tell apart no more than
+    // whole line widths past 1024 of them.
     // x: signed distance from the center line in pixels
     // y: half the stroke width in pixels, negative for fills
-    // z: distance along the line in line widths
-    // w: extra alpha for strokes thinner than one pixel
-    { type: vec4, name: stroke },
+    // z: extra alpha for strokes thinner than one pixel
+    { type: vec3, name: stroke },
     { type: vec2, name: dash },
     // A patterned fill or line: the pattern's rectangle in the sprite sheet,
     // the size of one repeat of a fill, what it is (z: 1 a patterned fill,
@@ -171,12 +174,10 @@ vertex {
     globe_side = globe;
     vertex.world_normal = vec3(0.0, 1.0, 0.0);
 
-    tile_pos = (vertex.position.xz + offset) * material_params.inv_tile_size + 0.5;
     float width_units = max(width_px, 1.0) * material_params.units_per_pixel;
-    stroke = vec4(
+    stroke = vec3(
         side * reach_px * (1.0 - is_fill_pattern),
         mix(-1.0, half_px, is_stroke),
-        vertex.tangent.x / width_units,
         min(width_px, 1.0));
 
     float distance_to_camera = length(vertex.world_position - vertex.camera_position);
@@ -193,6 +194,11 @@ vertex {
         trim_end - progress,
         range.y > range.x ? 1.0 : 0.0,
         fog);
+
+    // For the fragment stage, once the streams have been read.
+    vertex.uv = vec2(vertex.tangent.x / width_units, 0.0);
+    vertex.uv1 =
+        (vertex.position.xz + offset) * material_params.inv_tile_size + 0.5;
   }
 }
 
@@ -202,7 +208,9 @@ fragment {
   }
 
   void Surface(inout MaterialInputs material) {
-    vec4 clip = material_params.clip;
+    highp float along_line = GetUV0().x;
+    highp vec2 tile_pos = GetUV1();
+    highp vec4 clip = material_params.clip;
     if (tile_pos.x < clip.x || tile_pos.y < clip.y ||
         tile_pos.x > clip.z || tile_pos.y > clip.w) {
       discard;
@@ -216,14 +224,14 @@ fragment {
     }
     // Derivatives where every fragment computes them.
     float stroke_pixel = max(fwidth(stroke.x), 0.0001);
-    float along_pixel = max(fwidth(stroke.z), 0.0001);
+    float along_pixel = max(fwidth(along_line), 0.0001);
     float trim_pixel = max(fwidth(trim_fog.x), 0.000001);
     float fog = trim_fog.w;
 
     vec4 color = GetVertexColor();
     if (pattern_size.z > 0.5 && pattern_size.z < 1.5) {
       // Repeat the pattern over the ground, north up.
-      vec2 ground = (tile_pos - 0.5) / material_params.inv_tile_size;
+      highp vec2 ground = (tile_pos - 0.5) / material_params.inv_tile_size;
       vec2 cell = fract(ground / max(pattern_size.xy, vec2(0.0001)));
       vec4 texel = texture(sprites,
           pattern_rect.xy + vec2(cell.x, 1.0 - cell.y) * pattern_rect.zw);
@@ -232,7 +240,7 @@ fragment {
       // The picture as high as the line is wide, repeated along it at its
       // own proportions, its top on the left of the line.
       vec2 size = pattern_rect.zw * material_params.sprite_size + 1.0;
-      float along = fract(stroke.z * size.y / size.x);
+      float along = fract(along_line * size.y / size.x);
       float across = clamp(0.5 - 0.5 * stroke.x / max(stroke.y, 0.0001), 0.0, 1.0);
       vec4 texel = texture(sprites,
           pattern_rect.xy + vec2(along, across) * pattern_rect.zw);
@@ -245,9 +253,9 @@ fragment {
       // Pixels covered per unit of the cross-line coordinate, so the edge
       // stays one screen pixel soft at any distance and tilt.
       float coverage = clamp((stroke.y - abs(stroke.x)) / stroke_pixel + 0.5, 0.0, 1.0);
-      alpha *= coverage * stroke.w;
+      alpha *= coverage * stroke.z;
       if (dash.x > 0.0) {
-        float phase = mod(stroke.z, dash.x + dash.y);
+        float phase = mod(along_line, dash.x + dash.y);
         alpha *= clamp((dash.x - phase) / along_pixel + 0.5, 0.0, 1.0) *
                  clamp(phase / along_pixel + 0.5, 0.0, 1.0);
       }

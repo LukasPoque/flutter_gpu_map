@@ -3,6 +3,10 @@
 // and bent onto the globe here, like the tiles of the map itself.
 //
 // Unlit: such tiles are photographs of the world, with the light in them.
+//
+// Vertex streams:
+//   position  x, y, z   on the flat map, in scene units from the node
+//   uv        where in the image
 material {
   name: "GpuMapTiles3D",
   shading_model: unlit,
@@ -22,7 +26,6 @@ material {
   ],
 
   varyings: [
-    { type: vec2, name: image_uv },
     // x: positive where the globe faces the camera, y: how far east or west
     // of the camera's center the flat map is here, in half turns.
     { type: vec2, name: globe_side },
@@ -58,7 +61,6 @@ vertex {
   }
 
   void Vertex(inout VertexInputs vertex) {
-    image_uv = vertex.uv;
     vec2 side;
     vertex.world_position =
         GlobeBend(vertex.world_position, vertex.camera_position, side);
@@ -80,7 +82,7 @@ fragment {
          (material_params.globe.x > 0.7 && globe_side.x < 0.0))) {
       discard;
     }
-    vec4 texel = texture(image, image_uv);
+    vec4 texel = texture(image, GetUV0());
     // The image is sRGB.
     material.base_color =
         vec4(ImageToLinear(texel.rgb) * material_params.color.rgb, 1.0);

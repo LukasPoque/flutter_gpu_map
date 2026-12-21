@@ -9,6 +9,12 @@
 // tiles it lies on: image_u, image_v and image_w are the rows of a
 // perspective map from the tile's uv to the picture's, divided per pixel,
 // and clip_image leaves out everything beyond the picture.
+//
+// Vertex streams (see groundQuadMesh and buildTerrainMesh):
+//   position  x, y, z   in tiles from the middle of the tile, z north; y is
+//                       the height of the ground in scene units (0 on a flat
+//                       map)
+//   uv        the place in the tile, 0..1 from its west and north edges
 material {
   name: "GpuMapRaster",
   shading_model: unlit,
