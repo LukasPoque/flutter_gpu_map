@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_scene/scene.dart';
 import 'package:vector_math/vector_math.dart' show Vector3;
 
+import '../render/color_space.dart';
+
 /// The sun in a [MapSky]: a bright spot with a glow around it.
 @immutable
 class MapSun {
@@ -192,9 +194,9 @@ class SkyColors {
             : Color.lerp(land, const Color(0xFFE6F1FB), 0.85)!);
     final t = globe.clamp(0.0, 1.0);
     return SkyColors._(
-      zenith: _linear(Color.lerp(zenith, space, t)!),
-      horizon: _linear(Color.lerp(horizon, space, t)!),
-      ground: _linear(Color.lerp(land, space, t)!),
+      zenith: linearFromColor(Color.lerp(zenith, space, t)!),
+      horizon: linearFromColor(Color.lerp(horizon, space, t)!),
+      ground: linearFromColor(Color.lerp(land, space, t)!),
       sunScale: 1 - t,
     );
   }
@@ -236,12 +238,6 @@ class SkyColors {
 
   /// Whether a map with this [land] color is a dark map.
   static bool isDark(Color land) => land.computeLuminance() < 0.2;
-
-  static double _channel(double c) =>
-      c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
-
-  static Vector3 _linear(Color c) =>
-      Vector3(_channel(c.r), _channel(c.g), _channel(c.b));
 
   /// The sRGB color of a linear [rgb].
   static Color toColor(Vector3 rgb) {

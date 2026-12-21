@@ -24,6 +24,7 @@ import '../labels/label_placer.dart';
 import '../layers/map_event.dart';
 import '../layers/map_hit.dart';
 import '../layers/map_layer.dart';
+import '../render/color_space.dart';
 import '../render/fmat_template.dart';
 import '../render/globe_parameters.dart';
 import '../layers/vector_tile_layer.dart';
@@ -516,9 +517,6 @@ class _GpuMapState extends State<GpuMap>
     );
   }
 
-  static double _linear(double c) =>
-      c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
-
   static bool _warned = false;
 
   /// Matches renderers to the widget's layers, keeping a renderer when the
@@ -690,23 +688,12 @@ class _GpuMapState extends State<GpuMap>
         !_renderers.any((renderer) => renderer.surface != null);
     _globeNode.visible = hasBody;
     if (globeMaterial != null && hasBody) {
-      final land = _background;
+      final land = linearFromColor(_background);
       setGlobe(globeMaterial, globe);
-      final fog = haze ?? land;
+      final fog = haze == null ? land : linearFromColor(haze);
       globeMaterial.parameters
-        ..setVec4(
-          'color',
-          Vector4(_linear(land.r), _linear(land.g), _linear(land.b), 1),
-        )
-        ..setVec4(
-          'fog_color',
-          Vector4(
-            _linear(fog.r),
-            _linear(fog.g),
-            _linear(fog.b),
-            ownSky ? 1 : 0,
-          ),
-        )
+        ..setVec4('color', Vector4(land.x, land.y, land.z, 1))
+        ..setVec4('fog_color', Vector4(fog.x, fog.y, fog.z, ownSky ? 1 : 0))
         ..setVec2(
           'fog_range',
           Vector2(viewport.fadeDistance, viewport.horizonDistance),
@@ -837,11 +824,7 @@ class _GpuMapState extends State<GpuMap>
       final strength = 1.6 * sun.intensity * colors.sunScale;
       gradient
         ..sunDirection = Vector3(direction.x, direction.y, direction.z)
-        ..sunColor = Vector3(
-          _linear(sun.color.r) * strength,
-          _linear(sun.color.g) * strength,
-          _linear(sun.color.b) * strength,
-        );
+        ..sunColor = linearFromColor(sun.color) * strength;
     }
     scene.skybox = gradientBox;
     return SkyColors.toColor(
