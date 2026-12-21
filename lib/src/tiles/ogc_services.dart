@@ -208,6 +208,12 @@ bool isMarkup(Uint8List bytes) {
   return i < bytes.length && bytes[i] == 0x3C; // <
 }
 
+final _page = RegExp(r'<(?:!doctype\s+html|html|head|body)\b');
+
+/// Whether [bytes] are a web page: an HTML document from its start.
+bool isHtmlPage(Uint8List bytes) =>
+    isMarkup(bytes) && _page.hasMatch(_head(bytes).toLowerCase());
+
 /// The start of [bytes] as text, enough to tell a report by.
 String _head(Uint8List bytes) =>
     latin1.decode(bytes.length > 4096 ? bytes.sublist(0, 4096) : bytes);

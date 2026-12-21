@@ -11,6 +11,7 @@ import '../geo/tile_id.dart';
 import 'gunzip.dart';
 import 'pmtiles_file.dart';
 import 'tile_fetcher.dart';
+import 'url_privacy.dart';
 
 // PMTiles version 3, read as its specification describes it:
 // https://github.com/protomaps/PMTiles/blob/main/spec/v3/spec.md
@@ -491,7 +492,7 @@ class PMTilesArchive {
   /// What to call the archive in a message: never with the query of its
   /// address, which may hold a key.
   String get _name {
-    if (url case final url?) return _withoutQuery(url);
+    if (url case final url?) return _shown(url);
     if (bytes case final bytes?) return 'in memory (${bytes.length} bytes)';
     if (asset case final asset?) return 'asset $asset';
     return path!;
@@ -519,16 +520,10 @@ class PMTilesArchive {
   String toString() => 'PMTilesArchive($_name)';
 }
 
-/// [url] without its query and fragment, which may hold keys, and without
-/// a user and password.
-String _withoutQuery(String url) {
+/// [url] for a message, also when it is not an address.
+String _shown(String url) {
   final uri = Uri.tryParse(url);
-  if (uri == null) return url.split('?').first.split('#').first;
-  var clean = uri.removeFragment();
-  if (clean.hasAuthority && clean.userInfo.isNotEmpty) {
-    clean = clean.replace(userInfo: '');
-  }
-  return clean.toString().split('?').first;
+  return uri == null ? withoutSecrets(url) : '${shownUri(uri)}';
 }
 
 /// An open PMTiles archive: its header, its metadata, and its tiles.
@@ -562,7 +557,11 @@ class PMTilesReader {
   static Future<PMTilesReader> open(
     PMTilesArchive archive, {
     http.Client? client,
-  }) => openPMTiles(archive, client: client, headers: withUserAgent(const {}));
+  }) => openPMTiles(
+    archive,
+    client: client,
+    headers: TileFetcher.withUserAgent(const {}),
+  );
 
   /// Where the archive is.
   final PMTilesArchive archive;
@@ -571,14 +570,6 @@ class PMTilesReader {
   final int _maxDirectories;
   _Contents _contents;
   Future<void>? _reopening;
-
-  // Leaf directories by their place, least recently used first (a map
-  // literal keeps the order of insertion); a read under way is shared.
-  final _leaves = <(int, int), Future<PMTilesDirectory>>{};
-
-  // Tiles being read, by their place: tiles of one run, or asked for twice,
-  // are read once.
-  final _reading = <(int, int), Future<Uint8List>>{};
 
   /// The header of the archive.
   PMTilesHeader get header => _contents.header;
@@ -624,7 +615,6 @@ class PMTilesReader {
 
   Future<void> _reopen() => _reopening ??= () async {
     try {
-      _leaves.clear();
       _contents = await _readContents(_ranges, archive);
     } finally {
       _reopening = null;
@@ -646,15 +636,15 @@ class PMTilesReader {
       final offset = directory.offsets[i];
       final length = directory.lengths[i];
       if (directory.runLengths[i] > 0) {
-        return _read(header.tileDataOffset + offset, length);
+        return _read(contents, header.tileDataOffset + offset, length);
       }
       if (length > _maxSection) {
         throw _tooLong(archive, 'a leaf directory', length);
       }
       directory = await _leaf(
+        contents,
         header.leafDirectoriesOffset + offset,
         length,
-        header,
       );
     }
     throw PMTilesException(
@@ -662,40 +652,44 @@ class PMTilesReader {
     );
   }
 
-  Future<Uint8List> _read(int offset, int length) {
+  Future<Uint8List> _read(_Contents contents, int offset, int length) {
     final key = (offset, length);
+    final reading = contents.reading;
     // The callback returns nothing: whenComplete would wait for a future
     // it returned, and the one removed here is this one.
-    return _reading[key] ??= _ranges.read(offset, length).whenComplete(() {
-      _reading.remove(key);
-    });
+    return reading[key] ??= _ranges
+        .read(offset, length, contents.version)
+        .whenComplete(() {
+          reading.remove(key);
+        });
   }
 
-  Future<PMTilesDirectory> _leaf(int offset, int length, PMTilesHeader header) {
+  Future<PMTilesDirectory> _leaf(_Contents contents, int offset, int length) {
     final key = (offset, length);
-    final known = _leaves.remove(key);
-    if (known != null) return _leaves[key] = known;
+    final leaves = contents.leaves;
+    final known = leaves.remove(key);
+    if (known != null) return leaves[key] = known;
     final loading = () async {
-      final bytes = await _ranges.read(offset, length);
+      final bytes = await _ranges.read(offset, length, contents.version);
       return PMTilesDirectory.decode(
         await _decompress(
           bytes,
-          header.internalCompression,
+          contents.header.internalCompression,
           archive,
           'leaf directories',
         ),
       );
     }();
-    _leaves[key] = loading;
+    leaves[key] = loading;
     // What failed is read again the next time.
     loading.then<void>(
       (_) {},
       onError: (Object _) {
-        if (identical(_leaves[key], loading)) _leaves.remove(key);
+        if (identical(leaves[key], loading)) leaves.remove(key);
       },
     );
-    while (_leaves.length > _maxDirectories) {
-      _leaves.remove(_leaves.keys.first);
+    while (leaves.length > _maxDirectories) {
+      leaves.remove(leaves.keys.first);
     }
     return loading;
   }
@@ -857,9 +851,22 @@ Future<Uint8List> _decompress(
   }
 }
 
-/// The parts of an archive read when it is opened.
+/// The parts of an archive read when it is opened, and what was read of the
+/// same version of it since: another version has other bytes in the same
+/// places.
 class _Contents {
-  _Contents(this.header, this.root, this.metadata);
+  _Contents(this.header, this.root, this.metadata, this.version);
+
+  /// The version of the archive, as its server tags it, or null.
+  final String? version;
+
+  /// Leaf directories by their place, least recently used first (a map
+  /// literal keeps the order of insertion); a read under way is shared.
+  final leaves = <(int, int), Future<PMTilesDirectory>>{};
+
+  /// Tiles being read, by their place: tiles of one run, or asked for
+  /// twice, are read once.
+  final reading = <(int, int), Future<Uint8List>>{};
 
   final PMTilesHeader header;
   final PMTilesDirectory root;
@@ -870,7 +877,7 @@ class _Contents {
 /// 16 KiB, where the specification puts the root directory and where the
 /// metadata of most archives is too.
 Future<_Contents> _readContents(_Ranges ranges, PMTilesArchive archive) async {
-  final start = await ranges.readStart(16384);
+  final (start, version) = await ranges.readStart(16384);
   final header = PMTilesHeader.parse(start);
   final compression = header.internalCompression;
   if (!compression._isSupported) {
@@ -884,7 +891,7 @@ Future<_Contents> _readContents(_Ranges ranges, PMTilesArchive archive) async {
     if (length > _maxSection) throw _tooLong(archive, 'its $what', length);
     final bytes = offset + length <= start.length
         ? Uint8List.sublistView(start, offset, offset + length)
-        : await ranges.read(offset, length);
+        : await ranges.read(offset, length, version);
     return _decompress(bytes, compression, archive, what);
   }
 
@@ -912,7 +919,7 @@ Future<_Contents> _readContents(_Ranges ranges, PMTilesArchive archive) async {
       // read.
     }
   }
-  return _Contents(header, root, metadata);
+  return _Contents(header, root, metadata, version);
 }
 
 /// Thrown when the archive on the server changed while it was being read.
@@ -922,13 +929,14 @@ class _ArchiveChanged implements Exception {
 
 /// Reads parts of an archive.
 abstract class _Ranges {
-  /// [length] bytes from [offset].
-  Future<Uint8List> read(int offset, int length);
+  /// [length] bytes from [offset] of the [version] of the archive that
+  /// [readStart] gave. Throws [_ArchiveChanged] when there is another one
+  /// now.
+  Future<Uint8List> read(int offset, int length, String? version);
 
   /// Up to [length] bytes from the start, fewer when the archive is
-  /// shorter. What is read after it belongs to the same version of the
-  /// archive.
-  Future<Uint8List> readStart(int length);
+  /// shorter, and the version they are of, or null when that is not known.
+  Future<(Uint8List, String?)> readStart(int length);
 
   Future<void> close() async {}
 }
@@ -947,12 +955,12 @@ class _MemoryRanges extends _Ranges {
   final Uint8List bytes;
 
   @override
-  Future<Uint8List> read(int offset, int length) async =>
+  Future<Uint8List> read(int offset, int length, String? version) async =>
       _slice(bytes, offset, length);
 
   @override
-  Future<Uint8List> readStart(int length) async =>
-      _slice(bytes, 0, length, upTo: true);
+  Future<(Uint8List, String?)> readStart(int length) async =>
+      (_slice(bytes, 0, length, upTo: true), null);
 }
 
 class _FileRanges extends _Ranges {
@@ -961,7 +969,7 @@ class _FileRanges extends _Ranges {
   final PMTilesFile file;
 
   @override
-  Future<Uint8List> read(int offset, int length) async {
+  Future<Uint8List> read(int offset, int length, String? version) async {
     final bytes = await file.read(offset, length);
     if (bytes.length < length) {
       throw PMTilesException(
@@ -972,15 +980,15 @@ class _FileRanges extends _Ranges {
   }
 
   @override
-  Future<Uint8List> readStart(int length) => file.read(0, length);
+  Future<(Uint8List, String?)> readStart(int length) async =>
+      (await file.read(0, length), null);
 
   @override
   Future<void> close() => file.close();
 }
 
 class _HttpRanges extends _Ranges {
-  _HttpRanges(this.client, this.uri, this.headers, {required this.ownsClient})
-    : shown = Uri.parse(_withoutQuery(uri.toString()));
+  _HttpRanges(this.client, this.uri, this.headers, {required this.ownsClient});
 
   final http.Client client;
   final Uri uri;
@@ -988,55 +996,59 @@ class _HttpRanges extends _Ranges {
   final bool ownsClient;
 
   /// The address for messages.
-  final Uri shown;
+  Uri get shown => shownUri(uri);
 
-  /// The whole archive, when the server sent it instead of a part.
-  Uint8List? _whole;
-
-  /// The version of the archive that is being read, as its server tags it.
-  String? _etag;
+  /// The whole archive with its version, when the server sent it instead of
+  /// a part.
+  (Uint8List, String?)? _whole;
 
   @override
-  Future<Uint8List> readStart(int length) => _get(0, length, start: true);
+  Future<(Uint8List, String?)> readStart(int length) =>
+      _get(0, length, start: true);
 
   @override
-  Future<Uint8List> read(int offset, int length) =>
-      _get(offset, length, start: false);
+  Future<Uint8List> read(int offset, int length, String? version) async =>
+      (await _get(offset, length, version: version)).$1;
 
-  Future<Uint8List> _get(int offset, int length, {required bool start}) async {
-    if (_whole case final whole?) {
-      return _slice(whole, offset, length, upTo: start);
+  // The tag of an answer against the version that is being read: without
+  // one of them there is nothing to tell a change by.
+  static void _check(String? tag, String? version) {
+    if (tag != null && version != null && tag != version) {
+      throw const _ArchiveChanged();
     }
-    final response = await client.get(
-      uri,
-      headers: {
-        ...headers,
-        'range': 'bytes=$offset-${offset + length - 1}',
-        // A part of a file compressed on the way cannot be unpacked alone,
-        // and some servers (GitHub Pages) send such parts to clients that
-        // accept gzip. Browsers ask for parts as they are by themselves and
-        // do not let a page set this header.
-        if (!kIsWeb) 'accept-encoding': 'identity',
-      },
-    );
+  }
+
+  Future<(Uint8List, String?)> _get(
+    int offset,
+    int length, {
+    bool start = false,
+    String? version,
+  }) async {
+    if (_whole case (final whole, final tag)) {
+      _check(tag, version);
+      return (_slice(whole, offset, length, upTo: start), tag);
+    }
+    final http.Response response;
+    try {
+      response = await client.get(uri, headers: _headersFor(offset, length));
+    } on http.ClientException catch (error) {
+      // Its text has the whole address, keys and signatures included.
+      throw TileFetchException(shown, withoutSecrets(error.message));
+    }
+
     final status = response.statusCode;
     if (status != 200 && status != 206) {
       throw TileFetchException(shown, 'HTTP $status');
     }
     // A weak tag (of a compressed answer) says nothing about the bytes.
     final etag = response.headers['etag'];
-    if (etag != null && !etag.startsWith('W/')) {
-      if (start) {
-        _etag = etag;
-      } else if (_etag != null && _etag != etag) {
-        throw const _ArchiveChanged();
-      }
-    }
+    final tag = etag == null || etag.startsWith('W/') ? null : etag;
+    _check(tag, version);
     final body = response.bodyBytes;
     if (status == 200) {
       // The server does not send parts: it sent all of it.
-      _whole = body;
-      return _slice(body, offset, length, upTo: start);
+      _whole = (body, tag);
+      return (_slice(body, offset, length, upTo: start), tag);
     }
     final range = response.headers['content-range'];
     final from = range == null
@@ -1048,8 +1060,21 @@ class _HttpRanges extends _Ranges {
         'HTTP 206 with other bytes than asked for',
       );
     }
-    return body.length > length ? Uint8List.sublistView(body, 0, length) : body;
+    return (
+      body.length > length ? Uint8List.sublistView(body, 0, length) : body,
+      tag,
+    );
   }
+
+  Map<String, String> _headersFor(int offset, int length) => {
+    ...headers,
+    'range': 'bytes=$offset-${offset + length - 1}',
+    // A part of a file compressed on the way cannot be unpacked alone, and
+    // some servers (GitHub Pages) send such parts to clients that accept
+    // gzip. Browsers ask for parts as they are by themselves and do not let
+    // a page set this header.
+    if (!kIsWeb) 'accept-encoding': 'identity',
+  };
 
   @override
   Future<void> close() async {

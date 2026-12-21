@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -1160,6 +1161,124 @@ void main() {
           )
           .done;
       expect((result.total, result.failed), (0, 0));
+    });
+  });
+
+  group('addresses with secrets and archives that change', () {
+    test('a connection that fails does not show the signature', () async {
+      const secret =
+          'https://me:pw@example.com/a.pmtiles?X-Amz-Signature=SECRET';
+      final client = MockClient(
+        (request) async => throw http.ClientException(
+          'cannot reach ${request.url}',
+          request.url,
+        ),
+      );
+      Object? error;
+      try {
+        await PMTilesReader.open(
+          const PMTilesArchive.url(secret),
+          client: client,
+        );
+      } catch (e) {
+        error = e;
+      }
+      expect(error, isA<TileFetchException>());
+      expect('$error', contains('example.com/a.pmtiles'));
+      expect('$error', isNot(contains('SECRET')));
+      expect('$error', isNot(contains('pw')));
+    });
+
+    test('a read of the old version is not taken for the new one', () async {
+      // Two versions whose first tiles differ in length: the same places
+      // hold other bytes.
+      Uint8List version(List<String> names) => writeArchive(
+        {
+          for (var i = 0; i < 4; i++)
+            TileId(1, i % 2, i ~/ 2): utf8.encode(names[i]),
+        },
+        internalCompression: 1,
+        tileCompression: 1,
+        metadata: {'long': 'x' * 20000},
+      );
+      final before = version(['aaaa', 'bbbb', 'cccc', 'dddd']);
+      final after = version(['eeeeee', 'cccc', 'bbbb', 'aaaa']);
+      final server = RangeServer(before, etag: '"1"');
+      // The rest of the new version, its metadata, is on its way for a while.
+      Completer<void>? hold;
+      final client = MockClient((request) async {
+        final answer = await server.client.get(
+          request.url,
+          headers: request.headers,
+        );
+        final [from, to] = [
+          for (final n in request.headers['range']!.substring(6).split('-'))
+            int.parse(n),
+        ];
+        if (from > 0 && to - from > 1000) await hold?.future;
+        return answer;
+      });
+      final reader = await PMTilesReader.open(
+        const PMTilesArchive.url(url),
+        client: client,
+      );
+      server
+        ..file = after
+        ..etag = '"2"';
+      hold = Completer();
+      final first = reader.tile(const TileId(1, 0, 0));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final second = reader.tile(const TileId(1, 1, 0));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      hold.complete();
+      expect(utf8.decode((await first)!), 'eeeeee');
+      expect(utf8.decode((await second)!), 'cccc');
+    });
+
+    test('a region much larger than the archive is done quickly, and can '
+        'be stopped', () async {
+      MapDownload download(List<double> bounds) {
+        final archive = writeArchive(
+          {
+            for (var i = 0; i < 2; i++)
+              TileId(13, 4096 + i, 4095): utf8.encode('tile $i'),
+          },
+          bounds: bounds,
+          minZoom: 13,
+          maxZoom: 13,
+        );
+        return MapCache(
+          store: MemoryCacheStore(),
+          httpClient: RangeServer(archive).client,
+        ).download(
+          'r',
+          const MapRegion(
+            bounds: LatLngBounds(
+              southwest: LatLng(-85, -180),
+              northeast: LatLng(85, 179.9),
+            ),
+            minZoom: 13,
+            maxZoom: 13,
+          ),
+          sources: const [VectorTileSource.pmtiles(PMTilesArchive.url(url))],
+        );
+      }
+
+      // Two tiles of 67 million.
+      final watch = Stopwatch()..start();
+      final done = await download([0.001, 0.001, 0.08, 0.04]).done;
+      expect(done.failed, 0);
+      expect(done.total, 3);
+      expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+
+      // A strip around the world: the download lets go of the thread.
+      final strip = download([-179, 0.001, 179, 0.04]);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      strip.cancel();
+      expect(
+        (await strip.done.timeout(const Duration(seconds: 2))).isCancelled,
+        isTrue,
+      );
     });
   });
 }

@@ -354,4 +354,26 @@ void main() {
       });
     });
   });
+
+  test('an address of a sheet is never shown with its key', () async {
+    const address = 'https://me:pw@example.com/sprite?key=SECRET';
+    for (final client in [
+      MockClient((_) async => http.Response('', 404)),
+      MockClient(
+        (request) async =>
+            throw http.ClientException('no way to ${request.url}', request.url),
+      ),
+    ]) {
+      Object? error;
+      try {
+        await SpriteSheet.load(address, httpClient: client);
+      } catch (e) {
+        error = e;
+      }
+      expect(error, isA<http.ClientException>());
+      expect('$error', contains('example.com/sprite'));
+      expect('$error', isNot(contains('SECRET')));
+      expect('$error', isNot(contains('pw')));
+    }
+  });
 }

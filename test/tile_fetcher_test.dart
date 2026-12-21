@@ -208,4 +208,37 @@ void main() {
       isNotEmpty,
     );
   });
+
+  test('a TileJSON that counts rows from the south', () async {
+    Future<Uri> asked(String scheme, String template) async {
+      final urls = <Uri>[];
+      final fetcher = TileFetcher(
+        client: MockClient((request) async {
+          urls.add(request.url);
+          return request.url.path.endsWith('planet.json')
+              ? http.Response(
+                  jsonEncode({
+                    'scheme': ?(scheme.isEmpty ? null : scheme),
+                    'tiles': [template],
+                  }),
+                  200,
+                )
+              : http.Response('', 404);
+        }),
+      );
+      final source = await fetcher.resolve(
+        const VectorTileSource.tileJson('https://example.com/planet.json'),
+      );
+      await fetcher.fetch(source, const TileId(2, 1, 0));
+      return urls.last;
+    }
+
+    const template = 'https://example.com/{z}/{x}/{y}.pbf';
+    expect((await asked('tms', template)).path, '/2/1/3.pbf');
+    expect((await asked('xyz', template)).path, '/2/1/0.pbf');
+    expect((await asked('', template)).path, '/2/1/0.pbf');
+    // Relative, and with the row turned around by the template already.
+    expect((await asked('tms', 't/{z}/{x}/{y}.pbf')).path, '/t/2/1/3.pbf');
+    expect((await asked('tms', 't/{z}/{x}/{-y}.pbf')).path, '/t/2/1/3.pbf');
+  });
 }
