@@ -7,6 +7,8 @@ import 'package:flutter/painting.dart' show MemoryImage;
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 import 'package:flutter_gpu_map/src/tiles/tile_fetcher.dart';
 import 'package:flutter_gpu_map/src/tiles3d/ecef.dart';
+import 'package:flutter_gpu_map/src/cache/cache_control.dart';
+import 'package:flutter_gpu_map/src/tiles3d/cesium_ion.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -136,6 +138,23 @@ void storeTests(String name, MapCacheStore Function({int maxBytes}) create) {
       await store.close();
     });
   });
+}
+
+/// A store on a disk that is full, or that cannot be read at all.
+class _FullStore extends MemoryCacheStore {
+  bool isFull = true, isBroken = false;
+
+  @override
+  Future<MapCacheEntry?> read(String key) async {
+    if (isBroken) throw const FileSystemException('cannot read');
+    return super.read(key);
+  }
+
+  @override
+  Future<void> write(String key, MapCacheEntry entry, {String? region}) async {
+    if (isFull) throw const FileSystemException('disk full');
+    return super.write(key, entry, region: region);
+  }
 }
 
 void main() {
@@ -309,6 +328,23 @@ void main() {
         'https://storage.googleapis.com/b/map.pmtiles'
         '?x-goog-algorithm=A&x-goog-signedheaders=host',
       );
+    });
+
+    test('leaves out a user with a password, and more names of keys', () {
+      for (final (address, key) in [
+        ('https://me:secret@example.com/1.png', 'https://example.com/1.png'),
+        (
+          'https://me:secret@example.com/1.png?v=2&key=a',
+          'https://example.com/1.png?v=2',
+        ),
+        (
+          'https://example.com/1?subscription-key=a&Policy=b&Key-Pair-Id=c'
+              '&Signature=d&Expires=5&appid=e&tilesetId=road',
+          'https://example.com/1?tilesetId=road',
+        ),
+      ]) {
+        expect(MapCache.defaultKey(Uri.parse(address)), key);
+      }
     });
 
     test('a name that is not UTF-8 is compared as it is written', () {
@@ -1278,5 +1314,412 @@ void main() {
         expect(paths, {'/city/nested/finest.b3dm'});
       },
     );
+  });
+
+  group('what the network and the store do wrong', () {
+    final tile = Uri.parse('https://tiles.example.com/1/2/3.pbf');
+
+    test('a download is not lost when the store cannot keep it', () async {
+      final server = Server();
+      final cache = MapCache(store: _FullStore(), httpClient: server.client);
+      expect((await cache.client.get(tile)).body, 'data of /1/2/3.pbf');
+      expect(server.requests, hasLength(1));
+      expect(cache.stats.downloads, 1);
+      expect(cache.stats.failures, 0);
+    });
+
+    test('an answer that is unchanged is used, kept or not', () async {
+      var now = DateTime(2026);
+      final server = Server();
+      final store = _FullStore()..isFull = false;
+      final cache = MapCache(
+        store: store,
+        httpClient: server.client,
+        maxAge: Duration.zero,
+        clock: () => now,
+      );
+      await cache.client.get(tile);
+      now = DateTime(2027);
+      store.isFull = true;
+      expect((await cache.client.get(tile)).body, 'data of /1/2/3.pbf');
+      expect(server.requests.last.headers, contains('If-None-Match'));
+      expect(cache.stats.failures, 0);
+    });
+
+    test('a store that cannot be read is an empty one', () async {
+      final server = Server();
+      final store = _FullStore()..isBroken = true;
+      final cache = MapCache(store: store, httpClient: server.client);
+      expect((await cache.client.get(tile)).body, 'data of /1/2/3.pbf');
+      cache.policy = MapCachePolicy.cacheOnly;
+      expect((await cache.client.get(tile)).statusCode, 504);
+    });
+
+    test('a region that cannot be kept counts as failed', () async {
+      final cache = MapCache(store: _FullStore(), httpClient: Server().client);
+      final done = await cache
+          .download(
+            'r',
+            const MapRegion(
+              bounds: LatLngBounds(
+                southwest: LatLng(0, 0),
+                northeast: LatLng(1, 1),
+              ),
+              maxZoom: 0,
+            ),
+            urls: [tile],
+          )
+          .done;
+      expect(done.failed, 1);
+      // Also what the store has already as a passing entry.
+      final store = _FullStore()..isFull = false;
+      final second = MapCache(store: store, httpClient: Server().client);
+      await second.client.get(tile);
+      store.isFull = true;
+      await expectLater(
+        second.clientFor('r').get(tile),
+        throwsA(isA<FileSystemException>()),
+      );
+    });
+
+    test('a folder that could not be opened is tried again', () async {
+      final parent = await Directory.systemTemp.createTemp('map_cache_retry');
+      addTearDown(() => parent.delete(recursive: true));
+      final path = '${parent.path}${Platform.pathSeparator}store';
+      // A file is in the place of the folder.
+      final block = await File(path).writeAsString('x');
+      final store = FileCacheStore(path);
+      await expectLater(store.read('a'), throwsA(isA<FileSystemException>()));
+      await block.delete();
+      await store.write('a', entry(3));
+      expect((await store.read('a'))!.bytes, [7, 7, 7]);
+      await store.close();
+    });
+
+    test('the page of a captive portal is not kept as a tile', () async {
+      const page = '<!DOCTYPE html>\n<html><body>Log in</body></html>';
+      final server = Server()
+        ..headers = const {'content-type': 'text/html'}
+        ..body = ((_) => page);
+      final cache = MapCache(
+        store: MemoryCacheStore(),
+        httpClient: server.client,
+      );
+      // It is handed on: what asked for it says what is wrong.
+      expect((await cache.client.get(tile)).body, page);
+      server.body = (_) => 'tile';
+      expect((await cache.client.get(tile)).body, 'tile');
+      // Better an old tile than the page.
+      final old = MapCache(
+        store: cache.store,
+        httpClient: server.client,
+        policy: MapCachePolicy.networkFirst,
+      );
+      server.body = (_) => page;
+      expect((await old.client.get(tile)).body, 'tile');
+    });
+
+    test('a page that an older version kept is asked for again', () async {
+      final store = MemoryCacheStore();
+      await store.write(
+        '$tile',
+        MapCacheEntry(
+          bytes: utf8.encode('<html>Log in</html>'),
+          storedAt: DateTime.now(),
+        ),
+      );
+      final cache = MapCache(store: store, httpClient: Server().client);
+      expect((await cache.client.get(tile)).body, 'data of /1/2/3.pbf');
+    });
+
+    test('pages that were meant are kept, and tiles named as pages', () async {
+      var body = '<html>help</html>';
+      final server = Server()
+        ..headers = const {'content-type': 'text/html'}
+        ..body = ((_) => body);
+      final cache = MapCache(
+        store: MemoryCacheStore(),
+        httpClient: server.client,
+      );
+      final page = Uri.parse('https://example.com/help.html');
+      final asked = Uri.parse('https://example.com/help');
+      const accept = {'accept': 'text/html,*/*'};
+      await cache.client.get(page);
+      await cache.client.get(asked, headers: accept);
+      // Scripts of tile servers often say text/html by mistake.
+      body = 'tile';
+      await cache.client.get(tile);
+      expect(server.requests, hasLength(3));
+      body = 'other';
+      expect((await cache.client.get(page)).body, '<html>help</html>');
+      expect(
+        (await cache.client.get(asked, headers: accept)).body,
+        '<html>help</html>',
+      );
+      expect((await cache.client.get(tile)).body, 'tile');
+      expect(server.requests, hasLength(3));
+    });
+
+    test('a page instead of a tile fails in a region download', () async {
+      final server = Server()..body = ((_) => '<html>Log in</html>');
+      final cache = MapCache(
+        store: MemoryCacheStore(),
+        httpClient: server.client,
+      );
+      final download = cache.download(
+        'r',
+        const MapRegion(
+          bounds: LatLngBounds(
+            southwest: LatLng(0, 0),
+            northeast: LatLng(1, 1),
+          ),
+          maxZoom: 0,
+        ),
+        urls: [tile],
+      );
+      expect((await download.done).failed, 1);
+      expect(download.errors.single, contains('web page'));
+    });
+
+    test('too many requests: an old entry is better than none', () async {
+      final server = Server();
+      final cache = MapCache(
+        store: MemoryCacheStore(),
+        httpClient: server.client,
+        policy: MapCachePolicy.networkFirst,
+      );
+      await cache.client.get(tile);
+      server.status = 429;
+      expect((await cache.client.get(tile)).body, 'data of /1/2/3.pbf');
+      // Whether a key or a session is good, the server alone knows.
+      server.status = 403;
+      expect((await cache.client.get(tile)).statusCode, 403);
+    });
+  });
+
+  group('asking the server again', () {
+    final root = Uri.parse('https://tiles.example.com/root.json');
+
+    test('goes past a fresh entry and replaces it', () async {
+      final server = Server()..body = ((_) => 'session 1');
+      final cache = MapCache(
+        store: MemoryCacheStore(),
+        httpClient: server.client,
+      );
+      await cache.client.get(root);
+      server.body = (_) => 'session 2';
+      expect((await cache.client.get(root)).body, 'session 1');
+      final headers = reloadHeadersFor(cache.client);
+      expect(headers, isNotEmpty);
+      expect(
+        (await cache.client.get(root, headers: headers)).body,
+        'session 2',
+      );
+      // The whole answer, not "unchanged", and nothing of ours in it.
+      expect(server.requests, hasLength(2));
+      expect(server.requests.last.headers, isNot(contains('If-None-Match')));
+      expect(server.requests.last.headers, isNot(contains(reloadHeader)));
+      expect((await cache.client.get(root)).body, 'session 2');
+      expect(server.requests, hasLength(2));
+    });
+
+    test('falls back to the entry without a network, and offline', () async {
+      final server = Server();
+      final cache = MapCache(
+        store: MemoryCacheStore(),
+        httpClient: server.client,
+      );
+      await cache.client.get(root);
+      server.down = true;
+      final headers = reloadHeadersFor(cache.client);
+      expect((await cache.client.get(root, headers: headers)).statusCode, 200);
+      cache.policy = MapCachePolicy.cacheOnly;
+      expect((await cache.client.get(root, headers: headers)).statusCode, 200);
+      expect(server.requests, hasLength(2));
+    });
+
+    test('never sends the header on', () async {
+      final server = Server();
+      final cache = MapCache(
+        store: MemoryCacheStore(),
+        httpClient: server.client,
+        shouldCache: (_) => false,
+      );
+      await cache.client.get(root, headers: reloadHeadersFor(cache.client));
+      expect(server.requests.single.headers, isNot(contains(reloadHeader)));
+      expect(reloadHeadersFor(server.client), isEmpty);
+    });
+  });
+
+  group('tokens in answers', () {
+    const answer =
+        '{"type": "3DTILES", "url": "https://assets.example.com/1/tileset.json",'
+        ' "accessToken": "SECRET", "attributions": []}';
+    final endpoint = Uri.parse(
+      'https://api.example.com/v1/assets/1/endpoint?access_token=MINE',
+    );
+
+    test('are not written to the store, and asked for anew', () async {
+      final server = Server()..body = ((_) => answer);
+      final store = MemoryCacheStore();
+      final cache = MapCache(store: store, httpClient: server.client);
+      expect((await cache.client.get(endpoint)).body, answer);
+      final key = MapCache.defaultKey(endpoint);
+      final kept = (await store.read(key))!;
+      expect(utf8.decode(kept.bytes), isNot(contains('SECRET')));
+      // Without the token the entry is of no use while there is a network.
+      expect((await cache.client.get(endpoint)).body, answer);
+      expect(server.requests, hasLength(2));
+      expect(server.requests.last.headers, isNot(contains('If-None-Match')));
+      // Offline it still says where the asset is.
+      cache.policy = MapCachePolicy.cacheOnly;
+      final offline = jsonDecode((await cache.client.get(endpoint)).body);
+      expect(offline['url'], 'https://assets.example.com/1/tileset.json');
+      expect(offline['accessToken'], '');
+    });
+
+    test('an entry of an older version is replaced', () async {
+      final store = MemoryCacheStore();
+      final key = MapCache.defaultKey(endpoint);
+      await store.write(
+        key,
+        MapCacheEntry(bytes: utf8.encode(answer), storedAt: DateTime.now()),
+      );
+      final server = Server()..body = ((_) => answer);
+      final cache = MapCache(store: store, httpClient: server.client);
+      await cache.client.get(endpoint);
+      expect(server.requests, hasLength(1));
+      expect(
+        utf8.decode((await store.read(key))!.bytes),
+        isNot(contains('SECRET')),
+      );
+    });
+
+    test('nor the key in the address of an asset kept elsewhere', () async {
+      const external =
+          '{"type": "3DTILES", "externalType": "3DTILES", "options": '
+          '{"url": "https://tile.example.com/root.json?key=SECRET"}}';
+      final server = Server()..body = ((_) => external);
+      final store = MemoryCacheStore();
+      final cache = MapCache(store: store, httpClient: server.client);
+      expect((await cache.client.get(endpoint)).body, external);
+      final kept = (await store.read(MapCache.defaultKey(endpoint)))!;
+      expect(utf8.decode(kept.bytes), isNot(contains('SECRET')));
+      expect(
+        jsonDecode(utf8.decode(kept.bytes))['options']['url'],
+        startsWith('https://tile.example.com/root.json'),
+      );
+    });
+
+    test('a region of an ion asset still works offline', () async {
+      final server = Server()
+        ..body = (uri) => uri.path.endsWith('/endpoint')
+            ? answer
+            : jsonEncode({
+                'asset': {'version': '1.0'},
+                'geometricError': 0,
+                'root': {
+                  'boundingVolume': {
+                    'region': [0, 0, 0.01, 0.01, 0, 10],
+                  },
+                  'geometricError': 0,
+                },
+              });
+      final cache = MapCache(
+        store: MemoryCacheStore(),
+        httpClient: server.client,
+      );
+      final done = await cache
+          .download(
+            'r',
+            const MapRegion(
+              bounds: LatLngBounds(
+                southwest: LatLng(0, 0),
+                northeast: LatLng(1, 1),
+              ),
+              maxZoom: 0,
+            ),
+            layers: const [Tiles3DLayer.ion(assetId: 1, accessToken: 'MINE')],
+          )
+          .done;
+      expect(done.failed, 0);
+      cache.policy = MapCachePolicy.cacheOnly;
+      final found = await resolveIonEndpoint(
+        cache.client,
+        assetId: 1,
+        accessToken: 'MINE',
+      );
+      final tileset = await cache.client.get(
+        Uri.parse(found.url),
+        headers: found.headers,
+      );
+      expect(tileset.statusCode, 200);
+    });
+  });
+
+  group('the sprites of a region', () {
+    const area = MapRegion(
+      bounds: LatLngBounds(southwest: LatLng(0, 0), northeast: LatLng(1, 1)),
+      maxZoom: 0,
+    );
+    VectorTileLayer layer(String sprite) => VectorTileLayer(
+      style: MapStyle(
+        source: const VectorTileSource.xyz(
+          'https://tiles.example.com/{z}/{x}/{y}.pbf',
+          headers: {'Authorization': 'Bearer abc'},
+        ),
+        layers: const [],
+        sprite: sprite,
+      ),
+    );
+
+    test('keep the key of their address and get the headers', () async {
+      final server = Server();
+      final cache = MapCache(
+        store: MemoryCacheStore(),
+        httpClient: server.client,
+      );
+      final done = await cache
+          .download(
+            'r',
+            area,
+            layers: [layer('https://example.com/sprite?key=k')],
+          )
+          .done;
+      expect(done.failed, 0);
+      final sprites = [
+        for (final request in server.requests)
+          if (request.url.host == 'example.com') request,
+      ];
+      expect(sprites.map((r) => '${r.url}'), {
+        'https://example.com/sprite.json?key=k',
+        'https://example.com/sprite.png?key=k',
+        'https://example.com/sprite@2x.json?key=k',
+        'https://example.com/sprite@2x.png?key=k',
+      });
+      for (final request in sprites) {
+        expect(request.headers['Authorization'], 'Bearer abc');
+      }
+    });
+
+    Future<MapDownloadProgress> without(bool Function(String path) missing) {
+      final client = MockClient(
+        (request) async => missing(request.url.path)
+            ? http.Response('not here', 404)
+            : http.Response('data', 200),
+      );
+      return MapCache(
+        store: MemoryCacheStore(),
+        httpClient: client,
+      ).download('r', area, layers: [layer('https://example.com/sprite')]).done;
+    }
+
+    test('one resolution is enough, none is a failure', () async {
+      expect((await without((path) => path.contains('@2x'))).failed, 0);
+      expect((await without((path) => path.startsWith('/sprite.'))).failed, 0);
+      expect((await without((path) => path.contains('sprite'))).failed, 1);
+      // An index without its picture is no sheet.
+      expect((await without((path) => path.endsWith('.png'))).failed, 1);
+    });
   });
 }

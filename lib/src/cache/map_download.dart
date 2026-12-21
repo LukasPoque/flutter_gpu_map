@@ -14,7 +14,6 @@ import '../layers/contour_layer.dart';
 import '../layers/heatmap_layer.dart';
 import '../layers/hillshade_layer.dart';
 import '../layers/image_overlay_layer.dart';
-import '../layers/map_event.dart' show withoutSecrets;
 import '../layers/map_layer.dart';
 import '../layers/model_layer.dart';
 import '../render/model_renderer.dart'
@@ -22,15 +21,18 @@ import '../render/model_renderer.dart'
 import '../layers/raster_tile_layer.dart';
 import '../layers/tiles3d_layer.dart';
 import '../layers/vector_tile_layer.dart';
+import '../style/sprite_sheet.dart';
 import '../terrain/map_terrain.dart';
 import '../tiles/ogc_services.dart';
 import '../tiles/pmtiles.dart';
 import '../tiles/tile_fetcher.dart';
 import '../tiles/tile_source.dart';
+import '../tiles/url_privacy.dart';
 import '../tiles3d/cesium_ion.dart';
 import '../tiles3d/ecef.dart';
 import '../tiles3d/implicit_tiling.dart';
 import '../tiles3d/tileset.dart';
+import 'cache_control.dart';
 import 'map_cache.dart';
 
 /// An area of the map and the zoom levels to have of it.
@@ -78,6 +80,31 @@ class MapRegion {
     var width = bounds.northeast.longitude - bounds.southwest.longitude;
     if (width < 0) width += 360;
     return (west: west, east: west + math.min(width, 360));
+  }
+
+  /// The part of the region in [area], the bounds of an archive, or null
+  /// when they lie apart. The region itself where that is not one
+  /// rectangle, or where [area] says nothing (empty, or across the
+  /// antimeridian).
+  MapRegion? _within(LatLngBounds area) {
+    final (:west, :east) = _span();
+    if (east > 180 || !(area.west < area.east && area.south < area.north)) {
+      return this;
+    }
+    // As far beyond as `pmtilesMayHold` counts tiles on the edge.
+    const margin = 1e-5;
+    final part = LatLngBounds(
+      southwest: LatLng(
+        math.max(bounds.south, area.south - margin),
+        math.max(west, area.west - margin),
+      ),
+      northeast: LatLng(
+        math.min(bounds.north, area.north + margin),
+        math.min(east, area.east + margin),
+      ),
+    );
+    if (part.west > part.east || part.south > part.north) return null;
+    return MapRegion(bounds: part, minZoom: minZoom, maxZoom: maxZoom);
   }
 
   /// The tiles of zoom [z] that touch the area.
@@ -263,11 +290,7 @@ extension MapCacheDownloads on MapCache {
           final style = layer.effectiveStyle;
           downloader.addSource(style.source);
           if (style.sprite case final sprite?) {
-            for (final suffix in const ['', '@2x']) {
-              downloader
-                ..addUrl(Uri.parse('$sprite$suffix.json'), optional: true)
-                ..addUrl(Uri.parse('$sprite$suffix.png'), optional: true);
-            }
+            downloader.addSprite(sprite, style.source.headers);
           }
         case RasterTileLayer():
           downloader.addSource(layer.source, tileSize: layer.source.tileSize);
@@ -413,21 +436,12 @@ class _Downloader implements MapDownload {
   /// What to note for [error]: never an address with its query, where keys
   /// and signatures are, whatever their names.
   static String _describe(Object error) => withoutSecrets(switch (error) {
-    http.ClientException() => '${error.message} (${_shown(error.uri)})',
-    TileFetchException() => '${error.message} (${_shown(error.uri)})',
+    http.ClientException(:final message, :final uri?) => '$message ($uri)',
+    http.ClientException() => error.message,
+    TileFetchException() => '${error.message} (${error.uri})',
     PMTilesException() => error.message,
     _ => '$error',
   });
-
-  /// [uri] without its query, its fragment and a user with a password.
-  static String _shown(Uri? uri) => uri == null
-      ? ''
-      : Uri(
-          scheme: uri.scheme,
-          host: uri.host,
-          port: uri.hasPort ? uri.port : null,
-          path: uri.path,
-        ).toString();
 
   /// Does [work], twice more when it fails.
   Future<T> _retry<T>(Future<T> Function() work) async {
@@ -448,6 +462,13 @@ class _Downloader implements MapDownload {
     Uri uri, {
     Map<String, String> headers = const {},
     bool optional = true,
+  }) async => await _find(uri, headers, optional: optional) ?? Uint8List(0);
+
+  /// Like [_get]; null for an [optional] file that is not there.
+  Future<Uint8List?> _find(
+    Uri uri,
+    Map<String, String> headers, {
+    bool optional = true,
   }) => _retry(() async {
     final response = await _client.get(uri, headers: headers);
     final status = response.statusCode;
@@ -456,22 +477,62 @@ class _Downloader implements MapDownload {
     // status 200.
     final report = isExceptionReport(bytes);
     final code = report ? exceptionCode(bytes) : null;
-    if (optional && code == 'TileOutOfRange') return Uint8List(0);
+    if (optional && code == 'TileOutOfRange') return null;
     if (report) {
       throw http.ClientException(
         'the server reports ${code ?? 'an error'}',
         uri,
       );
     }
+    // The login page of a network, which the cache does not keep.
+    if (status == 200 && isUnexpectedPage(uri, headers, bytes)) {
+      throw http.ClientException('a web page instead of the file', uri);
+    }
     if (status == 200 || (optional && (status == 204 || status == 404))) {
       _bytes += bytes.length;
-      return bytes;
+      return status == 200 ? bytes : null;
     }
     throw http.ClientException('HTTP $status', uri);
   });
 
   void addUrl(Uri uri, {bool optional = false}) =>
       _add(() => _get(uri, optional: optional));
+
+  /// The sprite sheet at [sprite] in both resolutions, with the [headers]
+  /// of the tiles, as the map asks for it. Many servers have one resolution
+  /// only; without any the map would have no icons, which counts as a
+  /// failure.
+  void addSprite(String sprite, Map<String, String> headers) {
+    final all = TileFetcher.withUserAgent(headers);
+    final there = <String>{};
+    var waiting = 4;
+    var failed = false;
+    for (final suffix in const ['', '@2x']) {
+      for (final type in const ['json', 'png']) {
+        final uri = spriteUri(sprite, '$suffix.$type');
+        _add(() async {
+          try {
+            if (await _find(uri, all) != null) there.add('$suffix.$type');
+          } on Object {
+            failed = true;
+            rethrow;
+          } finally {
+            waiting--;
+          }
+          final complete = const [
+            '',
+            '@2x',
+          ].any((s) => there.containsAll(['$s.json', '$s.png']));
+          if (waiting == 0 && !failed && !complete) {
+            throw http.ClientException(
+              'No sprite sheet at this address',
+              Uri.parse(sprite),
+            );
+          }
+        });
+      }
+    }
+  }
 
   /// The tiles of [source] over the region. [elevation] sources are asked
   /// for a level deeper than their images alone would need: terrain and
@@ -506,11 +567,24 @@ class _Downloader implements MapDownload {
       final first = elevation
           ? math.max(zooms.min - 1, resolved.minZoom)
           : zooms.min;
+      // An archive of a town is not looked through all over the world.
+      final region = reader == null
+          ? _region
+          : _region._within(reader.header.bounds);
+      if (region == null) return;
+      var passed = 0;
       for (var z = first; z <= zooms.max; z++) {
-        for (final tile in _region.tiles(z)) {
+        for (final tile in region.tiles(z)) {
           final bool added;
           if (reader case final archive?) {
-            if (!pmtilesMayHold(archive, tile)) continue;
+            if (!pmtilesMayHold(archive, tile)) {
+              // Frames, and [cancel], get their turn between them.
+              if (++passed % 2000 == 0) {
+                await Future<void>.delayed(Duration.zero);
+                if (_cancelled) return;
+              }
+              continue;
+            }
             added = _add(() async {
               _bytes += await _retry(() => fetchPMTile(archive, tile));
             });
@@ -649,7 +723,7 @@ class _Downloader implements MapDownload {
   static Map<String, Object?> _json(Uint8List bytes, Uri uri) {
     final Object? json = jsonDecode(utf8.decode(bytes));
     if (json is! Map<String, Object?>) {
-      throw FormatException('Not a tileset: ${_shown(uri)}');
+      throw FormatException('Not a tileset: ${shownUri(uri)}');
     }
     return json;
   }

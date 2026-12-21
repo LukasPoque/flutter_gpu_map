@@ -106,7 +106,21 @@ class FileCacheStore implements MapCacheStore {
     }
   }
 
-  Future<Map<String, _File>> _open() => _loading ??= () async {
+  Future<Map<String, _File>> _open() {
+    final known = _loading;
+    if (known != null) return known;
+    final loading = _loading = _index();
+    // What failed (a folder that cannot be made yet) is tried again.
+    loading.then<void>(
+      (_) {},
+      onError: (Object _) {
+        if (identical(_loading, loading)) _loading = null;
+      },
+    );
+    return loading;
+  }
+
+  Future<Map<String, _File>> _index() async {
     final index = <String, _File>{};
     final root = Directory(directory);
     await root.create(recursive: true);
@@ -152,7 +166,7 @@ class FileCacheStore implements MapCacheStore {
       if (file.regions.isEmpty) _passingBytes += file.bytes;
     }
     return index;
-  }();
+  }
 
   @override
   Future<MapCacheEntry?> read(String key) async {
@@ -206,12 +220,12 @@ class FileCacheStore implements MapCacheStore {
     // Written beside it and moved in place, so that a file is whole or
     // not there.
     final part = File('$path.part');
-    await part.writeAsBytes([
-      ..._magic,
-      ...length.buffer.asUint8List(),
-      ...header,
-      ...entry.bytes,
-    ], flush: false);
+    final body = BytesBuilder(copy: false)
+      ..add(_magic)
+      ..add(length.buffer.asUint8List())
+      ..add(header)
+      ..add(entry.bytes);
+    await part.writeAsBytes(body.takeBytes(), flush: false);
     await _onEntry(name, () => part.rename(path));
     return 9 + header.length + entry.bytes.length;
   }
