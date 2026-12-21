@@ -854,4 +854,127 @@ void main() {
       );
     });
   });
+
+  test('a point on the antimeridian is drawn once, on one side', () async {
+    Future<int> points(MapData data, TileId tile) async {
+      final bytes = await data.source.provider!(tile);
+      if (bytes == null) return 0;
+      return MvtTile.decode(bytes).layers['']!.features.length;
+    }
+
+    for (final longitude in [180.0, -180.0]) {
+      for (final cluster in [null, const MapClustering()]) {
+        final data = MapData([
+          MapFeature.point(LatLng(10, longitude)),
+        ], cluster: cluster);
+        expect(await points(data, const TileId(0, 0, 0)), 1);
+        expect(
+          await points(data, const TileId(1, 0, 0)) +
+              await points(data, const TileId(1, 1, 0)),
+          1,
+          reason: '$longitude',
+        );
+      }
+    }
+  });
+
+  test('a point without a place is left out', () async {
+    for (final cluster in [null, const MapClustering()]) {
+      final data = MapData([
+        MapFeature.points(const [LatLng(double.nan, 5), LatLng(10, 20)]),
+        MapFeature.point(const LatLng(0, double.infinity)),
+      ], cluster: cluster);
+      final bytes = await data.source.provider!(const TileId(0, 0, 0));
+      expect(MvtTile.decode(bytes!).layers['']!.features, hasLength(1));
+    }
+  });
+
+  group('many layers on a map keep their tiles when they are built again', () {
+    // Styles are told apart by identity: another one draws all tiles anew.
+    void expectSame(List<VectorTileLayer> Function() build) {
+      var layers = build();
+      final first = [for (final layer in layers) layer.effectiveStyle];
+      for (var i = 0; i < 3; i++) {
+        layers = build();
+        for (var k = 0; k < layers.length; k++) {
+          expect(layers[k].effectiveStyle, same(first[k]), reason: 'layer $k');
+        }
+      }
+    }
+
+    test('lines, areas and markers with clusters', () {
+      expectSame(
+        () => [
+          for (var i = 0; i < 12; i++)
+            PolylineLayer(
+              polylines: [
+                MapPolyline(points: [LatLng(0, i + 0.0), const LatLng(1, 1)]),
+              ],
+            ),
+        ],
+      );
+      expectSame(
+        () => [
+          for (var i = 0; i < 12; i++)
+            PolygonLayer(
+              polygons: [
+                MapPolygon(
+                  points: [
+                    LatLng(0, i + 0.0),
+                    const LatLng(20, 1),
+                    const LatLng(20, 30),
+                  ],
+                ),
+              ],
+            ),
+        ],
+      );
+    });
+
+    test('styles of one data', () {
+      final data = MapData([MapFeature.point(const LatLng(1, 2))]);
+      expectSame(
+        () => [
+          for (var i = 0; i < 12; i++)
+            DataLayer(
+              data: data,
+              styles: [CircleStyle(id: 'c$i')],
+            ),
+        ],
+      );
+    });
+
+    test('while one of them changes all the time', () {
+      PolylineLayer still(int i) => PolylineLayer(
+        polylines: [
+          MapPolyline(points: [LatLng(0, i + 0.0), const LatLng(5, 5)]),
+        ],
+      );
+      var layers = [for (var i = 0; i < 10; i++) still(i)];
+      final first = [for (final layer in layers) layer.effectiveStyle];
+      for (var frame = 0; frame < 200; frame++) {
+        PolylineLayer(
+          polylines: [
+            MapPolyline(points: [LatLng(9, frame / 10), const LatLng(6, 6)]),
+          ],
+        ).effectiveStyle;
+        layers = [for (var i = 0; i < 10; i++) still(i)];
+        for (var k = 0; k < layers.length; k++) {
+          expect(layers[k].effectiveStyle, same(first[k]));
+        }
+      }
+    });
+
+    test('a list changed in place is seen', () {
+      final lines = [
+        const MapPolyline(points: [LatLng(0, 0), LatLng(1, 1)]),
+      ];
+      final layer = PolylineLayer(polylines: lines);
+      final before = layer.effectiveStyle;
+      expect(layer.effectiveStyle, same(before));
+      lines.add(const MapPolyline(points: [LatLng(2, 0), LatLng(3, 1)]));
+      expect(layer.effectiveStyle, isNot(same(before)));
+      expect(layer.data.features, hasLength(2));
+    });
+  });
 }

@@ -132,7 +132,10 @@ const _point = 1,
 void _geometry(_Table geometry, int type, FeatureParts parts) {
   final xy = geometry.doubles(1) ?? Float64List(0);
   List<LatLng> points(int from, int to) => [
-    for (var i = from; i < to; i++) LatLng(xy[i * 2 + 1], xy[i * 2]),
+    for (var i = from; i < to; i++)
+      // An empty point is written as NaN.
+      if (xy[i * 2].isFinite && xy[i * 2 + 1].isFinite)
+        LatLng(xy[i * 2 + 1], xy[i * 2]),
   ];
   // The ends of the lines or rings, in points; none for a single one.
   List<List<LatLng>> pieces() {

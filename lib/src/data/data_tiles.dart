@@ -94,7 +94,20 @@ class ProjectedFeature {
 
     return ProjectedFeature(
       feature.type,
-      [for (final path in geometry) project(path)],
+      [
+        for (final path in geometry)
+          project(
+            // A point without a place cannot be put into a tile. The corners
+            // of lines go with their progress and colors, and stay.
+            feature.type == GeometryType.point
+                ? [
+                    for (final point in path)
+                      if (point.latitude.isFinite && point.longitude.isFinite)
+                        point,
+                  ]
+                : path,
+          ),
+      ],
       {
         // Style layers read texts, numbers and booleans. The rest (lists
         // of a value per point, dates) is for the app, which gets the
@@ -467,7 +480,11 @@ List<TileFeature> sliceFeatures(
     // A shape that runs on past the antimeridian (longitudes past ±180)
     // is drawn on the other side of the world too.
     slice(feature, 0);
-    if (feature.maxX > 1) slice(feature, -1);
+    // So is a point right on it, which belongs to the first tile there.
+    if (feature.maxX > 1 ||
+        (feature.maxX == 1 && feature.type == GeometryType.point)) {
+      slice(feature, -1);
+    }
     if (feature.minX < 0) slice(feature, 1);
   }
   return out;

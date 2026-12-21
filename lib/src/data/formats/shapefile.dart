@@ -145,7 +145,7 @@ void _rings(List<List<LatLng>> rings, FeatureParts parts) {
     var bestArea = double.infinity;
     for (var k = 0; k < outlines.length; k++) {
       final area = -_signedArea(outlines[k]);
-      if (area < bestArea && _contains(outlines[k], hole.first)) {
+      if (area < bestArea && _holds(outlines[k], hole)) {
         best = k;
         bestArea = area;
       }
@@ -168,6 +168,44 @@ double _signedArea(List<LatLng> ring) {
     sum += a.longitude * b.latitude - b.longitude * a.latitude;
   }
   return sum;
+}
+
+/// Whether [hole] lies in [outline]. A hole may touch its outline in a
+/// corner, about which rounding decides: the first corner that is clearly
+/// on one side counts, or the middle of an edge.
+bool _holds(List<LatLng> outline, List<LatLng> hole) {
+  for (final corner in hole) {
+    if (!_isOn(outline, corner)) return _contains(outline, corner);
+  }
+  for (var i = 0; i < hole.length; i++) {
+    final a = hole[i], b = hole[(i + 1) % hole.length];
+    final middle = LatLng(
+      (a.latitude + b.latitude) / 2,
+      (a.longitude + b.longitude) / 2,
+    );
+    if (!_isOn(outline, middle)) return _contains(outline, middle);
+  }
+  return _contains(outline, hole.first);
+}
+
+/// Whether [point] lies on [ring], to a tenth of a millimeter.
+bool _isOn(List<LatLng> ring, LatLng point) {
+  const near = 1e-9;
+  final x = point.longitude, y = point.latitude;
+  for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    final a = ring[i], b = ring[j];
+    final dx = b.longitude - a.longitude, dy = b.latitude - a.latitude;
+    final squared = dx * dx + dy * dy;
+    final t = squared == 0
+        ? 0.0
+        : (((x - a.longitude) * dx + (y - a.latitude) * dy) / squared).clamp(
+            0.0,
+            1.0,
+          );
+    final ex = a.longitude + t * dx - x, ey = a.latitude + t * dy - y;
+    if (ex * ex + ey * ey <= near * near) return true;
+  }
+  return false;
 }
 
 bool _contains(List<LatLng> ring, LatLng point) {

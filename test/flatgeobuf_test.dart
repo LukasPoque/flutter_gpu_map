@@ -730,4 +730,27 @@ void main() {
     expect(data.features.single.type, GeometryType.point);
     expect(data.maxZoom, 13);
   });
+
+  test('points without a place are left out', () async {
+    const nan = double.nan, far = double.infinity;
+    final features = MapFeature.fromFlatGeobuf(
+      fgb(
+        type: 0,
+        features: [
+          (geometry(type: point, xy: [nan, nan]), const <int>[]),
+          (geometry(type: point, xy: [13, 52]), const <int>[]),
+          (
+            geometry(type: lineString, xy: [13, 52, nan, 52, 14, far, 15, 53]),
+            const <int>[],
+          ),
+        ],
+      ),
+    );
+    expect(features, hasLength(2));
+    expect(features[0].geometry.single, const [LatLng(52, 13)]);
+    expect(features[1].paths.single, const [LatLng(52, 13), LatLng(53, 15)]);
+    // Clusters are found by the places.
+    final data = MapData(features, cluster: const MapClustering());
+    expect(await data.source.provider!(const TileId(0, 0, 0)), isNotNull);
+  });
 }
