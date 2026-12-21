@@ -5,6 +5,7 @@ import 'dart:ui' show Color;
 import '../geo/tile_id.dart';
 import '../geo/web_mercator.dart';
 import '../mvt/vector_tile.dart';
+import '../render/color_space.dart';
 import '../style/css_color.dart';
 import '../style/expression_eval.dart';
 import '../style/levels.dart';
@@ -130,13 +131,6 @@ typedef _CircleLook = ({
   bool hasStroke,
 });
 
-double _srgbToLinear(double c) =>
-    c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
-
-/// Decodes a vector tile and turns it into renderable meshes for one style.
-///
-/// Pure and synchronous: no GPU or Flutter binding involved, so it runs on
-/// any isolate.
 /// The id a feature's state is kept under: its id, or else its place in
 /// the data of the app.
 int? stateIdOf(MvtFeature feature) =>
@@ -169,6 +163,10 @@ void _applyStates(
   if (states.isNotEmpty) applyFeatureStates(tile, states);
 }
 
+/// Decodes a vector tile and turns it into renderable meshes for one style.
+///
+/// Pure and synchronous: no GPU or Flutter binding involved, so it runs on
+/// any isolate.
 TileMeshData buildTileMesh(TileBuildJob job) {
   final tile = MvtTile.decode(job.bytes);
   _applyStates(tile, job.states);
@@ -214,6 +212,23 @@ int globeTileCells(int zoom) => switch (zoom) {
   5 || 6 => 8,
   _ => 0,
 };
+
+/// The rank within its layer of a label whose feature has no value to sort
+/// by: after all others.
+const double _lastInLayer = 4.9e6;
+
+/// [sort] as a rank within a layer, between -4.9e6 and 4.9e6 so that it never
+/// reaches into the ranks of the next layer: values up to a million as they
+/// are, larger ones (areas in square meters) closer and closer together,
+/// but still in their order.
+double _withinLayer(double sort) {
+  const plain = 1e6;
+  final size = sort.abs();
+  if (size <= plain) return sort;
+  if (size.isInfinite) return sort.sign * _lastInLayer;
+  final beyond = math.log(size / plain);
+  return sort.sign * (plain + (_lastInLayer - plain) * beyond / (1 + beyond));
+}
 
 class _TileBuilder {
   _TileBuilder(this.job, this.tile, this.tileSize)
@@ -432,9 +447,9 @@ class _TileBuilder {
       final o = opacity.clamp(0.0, 1.0);
       if (pattern != null) return (1, 1, 1, o);
       return (
-        _srgbToLinear(color.r),
-        _srgbToLinear(color.g),
-        _srgbToLinear(color.b),
+        srgbToLinear(color.r),
+        srgbToLinear(color.g),
+        srgbToLinear(color.b),
         color.a * o,
       );
     }
@@ -640,9 +655,9 @@ class _TileBuilder {
     ) {
       final o = opacity.clamp(0.0, 1.0);
       return (
-        r: _srgbToLinear(color.r),
-        g: _srgbToLinear(color.g),
-        b: _srgbToLinear(color.b),
+        r: srgbToLinear(color.r),
+        g: srgbToLinear(color.g),
+        b: srgbToLinear(color.b),
         opacity: o,
         alpha: pattern == null ? color.a * o : o,
         w0: g0 == null ? w0 : g0 + 2 * w0,
@@ -856,9 +871,9 @@ class _TileBuilder {
               scene[1],
               width0: it.d0 + it.s0,
               width1: it.d1 + it.s1,
-              r: _srgbToLinear(it.stroke.r),
-              g: _srgbToLinear(it.stroke.g),
-              b: _srgbToLinear(it.stroke.b),
+              r: srgbToLinear(it.stroke.r),
+              g: srgbToLinear(it.stroke.g),
+              b: srgbToLinear(it.stroke.b),
               a: it.strokeAlpha,
             );
           }
@@ -868,9 +883,9 @@ class _TileBuilder {
               scene[1],
               width0: it.d0,
               width1: it.d1,
-              r: _srgbToLinear(it.fill.r),
-              g: _srgbToLinear(it.fill.g),
-              b: _srgbToLinear(it.fill.b),
+              r: srgbToLinear(it.fill.r),
+              g: srgbToLinear(it.fill.g),
+              b: srgbToLinear(it.fill.b),
               a: it.fillAlpha,
             );
           }
@@ -904,9 +919,9 @@ class _TileBuilder {
         final value = feature[colorKey];
         if (value is String) color = parseCssColor(value) ?? color;
       }
-      final r = _srgbToLinear(color.r);
-      final g = _srgbToLinear(color.g);
-      final b = _srgbToLinear(color.b);
+      final r = srgbToLinear(color.r);
+      final g = srgbToLinear(color.g);
+      final b = srgbToLinear(color.b);
       final a = color.a * opacity;
       final rings = feature.decodeGeometry();
       for (final polygon in classifyRings(rings)) {
@@ -1104,14 +1119,16 @@ class _TileBuilder {
           : fillTemplate(iconName, (key) => feature[key]);
       if (text == null && icon == null) continue;
       final label = text ?? '';
-      var sort = 0.0;
-      if (sortOf != null || sortProperty != null) {
-        sort = sortOf != null
-            ? sortOf.of(feature)
-            : _number(feature[sortProperty!]) ?? 1e6;
-        if (layer.sortDescending) sort = -sort;
-      }
-      final rank = layerRank + sort.clamp(-9e6, 9e6);
+      final sort = sortOf != null
+          ? sortOf.of(feature)
+          : sortProperty != null
+          ? _number(feature[sortProperty])
+          : 0.0;
+      final rank =
+          layerRank +
+          (sort == null || sort.isNaN
+              ? _lastInLayer
+              : _withinLayer(layer.sortDescending ? -sort : sort));
       final look = looksDiffer
           ? LabelLook(
               size: sizeOf.perFeature ? sizeOf.of(feature) : null,
@@ -1157,7 +1174,7 @@ class _TileBuilder {
         } else if (feature.type == GeometryType.polygon) {
           final rings = feature.decodeGeometry();
           if (rings.isEmpty) continue;
-          final c = _ringCentroid(rings.first);
+          final c = ringCentroid(rings.first);
           if (c == null) continue;
           if (c.$1 < 0 || c.$2 < 0 || c.$1 >= extent || c.$2 >= extent) {
             continue;
@@ -1262,23 +1279,6 @@ class _TileBuilder {
         ),
       );
     }
-  }
-
-  (double, double)? _ringCentroid(Int32List ring) {
-    var area = 0.0, cx = 0.0, cy = 0.0;
-    final n = ring.length ~/ 2;
-    if (n < 3) return null;
-    for (var i = 0; i < n; i++) {
-      final j = (i + 1) % n;
-      final x0 = ring[i * 2].toDouble(), y0 = ring[i * 2 + 1].toDouble();
-      final x1 = ring[j * 2].toDouble(), y1 = ring[j * 2 + 1].toDouble();
-      final cross = x0 * y1 - x1 * y0;
-      area += cross;
-      cx += (x0 + x1) * cross;
-      cy += (y0 + y1) * cross;
-    }
-    if (area.abs() < 1e-9) return null;
-    return (cx / (3 * area), cy / (3 * area));
   }
 
   void _placeAlongLine(

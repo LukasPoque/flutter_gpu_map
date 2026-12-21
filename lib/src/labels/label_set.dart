@@ -72,6 +72,29 @@ List<(double x, double z, double tx, double tz)> bendLetters(
   ];
 }
 
+/// How the quad of a letter of bending text is laid out: on the ground,
+/// turned as it is told. [bendLetters] chose the way the whole text reads;
+/// `LabelQuadKind.line` would turn every letter around by itself, some of a
+/// name that runs up the screen and bends one way, some the other.
+const LabelQuadKind bentLetterKind = LabelQuadKind.ground;
+
+/// Puts the quads from [firstQuad] on, one per letter and of
+/// [bentLetterKind], where [bendLetters] put the letters, at the height [y].
+void layLetters(
+  LabelQuads quads,
+  int firstQuad,
+  List<(double x, double z, double tx, double tz)> letters,
+  double y,
+) {
+  for (var k = 0; k < letters.length; k++) {
+    final (x, z, tx, tz) = letters[k];
+    quads
+      ..moveTo(firstQuad + k, x, y, z)
+      // The top of a letter is to the left of the way it reads.
+      ..pointTo(firstQuad + k, -tz, tx);
+  }
+}
+
 /// The vertex streams of quads of labels, as `label.fmat` reads them: four
 /// corners per quad that share the anchor of their label.
 class LabelQuads {
@@ -251,10 +274,7 @@ class LabelSet implements PlaceableLabels {
     }
     _firstQuad[sprites.length] = quads;
 
-    final streams = LabelQuads(quads);
-    _positions = streams.positions;
-    _directions = streams.directions;
-    _colors = streams.colors;
+    final streams = _quads = LabelQuads(quads);
 
     for (var i = 0; i < sprites.length; i++) {
       final s = sprites[i];
@@ -330,20 +350,20 @@ class LabelSet implements PlaceableLabels {
           v0: s.v0,
           u1: s.u0 + (s.u1 - s.u0) * x1 / s.width,
           v1: s.v1,
-          kind: kind,
-          directionX: dx,
-          directionY: dy,
+          kind: bentLetterKind,
+          directionX: -dy,
+          directionY: dx,
         );
       }
       _bent.add(_Bent(s, q, offsets, path));
     }
 
     geometry = MeshGeometry.fromArrays(
-      positions: _positions,
+      positions: streams.positions,
       normals: streams.corners,
       texCoords: streams.uvs,
-      tangents: _directions,
-      colors: _colors,
+      tangents: streams.directions,
+      colors: streams.colors,
       indices: LabelQuads.indicesOf(Iterable.generate(quads)),
       storage: GeometryStorage.updatable,
     );
@@ -375,9 +395,7 @@ class LabelSet implements PlaceableLabels {
 
   final Float32List _alpha;
   final Int32List _firstQuad;
-  late final Float32List _positions;
-  late final Float32List _directions;
-  late final Float32List _colors;
+  late final LabelQuads _quads;
   final _bent = <_Bent>[];
 
   // What the letters were last laid out for.
@@ -417,22 +435,11 @@ class LabelSet implements PlaceableLabels {
         rightX,
         rightZ,
       );
-      for (var k = 0; k < letters.length; k++) {
-        final (x, z, tx, tz) = letters[k];
-        final q = bent.firstQuad + k;
-        for (var v = 0; v < 4; v++) {
-          final p = (q * 4 + v) * 3;
-          _positions[p] = x;
-          _positions[p + 2] = z;
-          final d = (q * 4 + v) * 4;
-          _directions[d] = tx;
-          _directions[d + 1] = tz;
-        }
-      }
+      layLetters(_quads, bent.firstQuad, letters, bent.sprite.y);
     }
     geometry
-      ..updatePositions(_positions)
-      ..updateTangents(_directions);
+      ..updatePositions(_quads.positions)
+      ..updateTangents(_quads.directions);
     return true;
   }
 
@@ -453,10 +460,10 @@ class LabelSet implements PlaceableLabels {
       moved = true;
       // Every corner of every quad of the label.
       for (var p = _firstQuad[i] * 12 + 1; p < _firstQuad[i + 1] * 12; p += 3) {
-        _positions[p] = height;
+        _quads.positions[p] = height;
       }
     }
-    if (moved) geometry.updatePositions(_positions);
+    if (moved) geometry.updatePositions(_quads.positions);
     return moved;
   }
 
@@ -484,10 +491,10 @@ class LabelSet implements PlaceableLabels {
       changed = true;
       // The alpha of every corner of every quad of the label.
       for (var c = _firstQuad[i] * 16 + 3; c < _firstQuad[i + 1] * 16; c += 4) {
-        _colors[c] = next;
+        _quads.colors[c] = next;
       }
     }
-    if (changed) geometry.updateColors(_colors);
+    if (changed) geometry.updateColors(_quads.colors);
     return fading;
   }
 }

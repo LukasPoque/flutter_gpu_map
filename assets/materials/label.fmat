@@ -48,7 +48,6 @@ material {
   ],
 
   varyings: [
-    { type: vec2, name: atlas_uv },
     // x: positive where the globe faces the camera, y: how far east or west
     // of the camera's center the flat map is here, in half turns.
     { type: vec2, name: globe_side },
@@ -134,7 +133,6 @@ vertex {
            material_params.camera_up * turned.y) * scale;
     }
     vertex.world_normal = vec3(0.0, 1.0, 0.0);
-    atlas_uv = vertex.uv;
   }
 }
 
@@ -152,7 +150,9 @@ fragment {
       discard;
     }
     // The atlas holds premultiplied sRGB.
-    vec4 texel = texture(atlas, atlas_uv);
+    // Read through the engine's texture coordinates, which arrive in full
+    // floats: half floats are two pixels apart in an atlas of 4096.
+    vec4 texel = texture(atlas, GetUV0());
     vec4 vertex_color = GetVertexColor();
     float alpha = texel.a * vertex_color.a * vertex_color.r * material_params.opacity;
     if (alpha < 0.004) {

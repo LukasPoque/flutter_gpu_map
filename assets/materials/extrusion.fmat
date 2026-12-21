@@ -6,7 +6,8 @@
 //   normal    unit outward normal
 //   uv        t, height t is 0 at the foot of a wall and 1 at its top;
 //             height is how far the top is above the foot
-//   color     linear rgba
+//   color     linear rgb; a is not used: the blocks are solid (see
+//             ExtrusionStyle.opacity)
 material {
   name: "GpuMapExtrusion",
   shading_model: unlit,

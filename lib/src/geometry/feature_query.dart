@@ -81,8 +81,34 @@ double? _number(Object? value) => switch (value) {
   return (top: top, bottom: bottom);
 }
 
-/// Whether [layer] draws [feature] at all at [zoom]: its color or opacity
-/// may hide it.
+/// The width [layer] draws [feature] at, at [zoom]: with the gap of a
+/// casing.
+double _lineWidth(LineStyle layer, MvtFeature feature, double zoom) {
+  final width = layer.width.valueFor(feature, zoom);
+  final gap = layer.gapWidth;
+  return gap == null ? width : gap.valueFor(feature, zoom) + 2 * width;
+}
+
+/// The radius [layer] draws [feature] at, at [zoom], with its outline; 0
+/// where neither the fill nor the outline shows.
+double _circleRadius(CircleStyle layer, MvtFeature feature, double zoom) {
+  final radius = layer.radius.valueFor(feature, zoom);
+  final stroke = layer.strokeWidth.valueFor(feature, zoom);
+  if (stroke > 0 &&
+      layer.strokeColor.valueFor(feature, zoom).a *
+              layer.strokeOpacity.valueFor(feature, zoom) >
+          0) {
+    // The outline is a larger circle under the fill.
+    return radius + stroke;
+  }
+  final fill =
+      layer.color.valueFor(feature, zoom).a *
+      layer.opacity.valueFor(feature, zoom);
+  return fill > 0 ? radius : 0;
+}
+
+/// Whether [layer] draws [feature] at all at [zoom]: its color, opacity or
+/// size may hide it.
 bool _drawn(StyleLayer layer, MvtFeature feature, double zoom) =>
     switch (layer) {
       FillStyle() =>
@@ -93,20 +119,25 @@ bool _drawn(StyleLayer layer, MvtFeature feature, double zoom) =>
       // whatever its color.
       LineStyle() =>
         (layer.pattern == null && layer.gradient == null && !layer.pointColors
-                    ? layer.color.valueFor(feature, zoom).a
-                    : 1.0) *
-                layer.opacity.valueFor(feature, zoom) >
-            0,
+                        ? layer.color.valueFor(feature, zoom).a
+                        : 1.0) *
+                    layer.opacity.valueFor(feature, zoom) >
+                0 &&
+            _lineWidth(layer, feature, zoom) > 0,
       ExtrusionStyle() => layer.opacity.valueFor(feature, zoom) > 0,
-      CircleStyle() || SymbolStyle() => true,
+      CircleStyle() => _circleRadius(layer, feature, zoom) > 0,
+      SymbolStyle() => true,
     };
 
-bool _inRing(Int32List ring, double x, double y) {
+/// Whether ([x], [y]) is inside the ring [polygon], given as pairs of
+/// coordinates; its last point is joined to its first.
+bool pointInPolygon(List<num> polygon, double x, double y) {
   var inside = false;
-  final n = ring.length;
-  var px = ring[n - 2].toDouble(), py = ring[n - 1].toDouble();
+  final n = polygon.length;
+  if (n < 6) return false;
+  var px = polygon[n - 2].toDouble(), py = polygon[n - 1].toDouble();
   for (var i = 0; i < n; i += 2) {
-    final cx = ring[i].toDouble(), cy = ring[i + 1].toDouble();
+    final cx = polygon[i].toDouble(), cy = polygon[i + 1].toDouble();
     if ((cy > y) != (py > y) && x < (px - cx) * (y - cy) / (py - cy) + cx) {
       inside = !inside;
     }
@@ -116,14 +147,31 @@ bool _inRing(Int32List ring, double x, double y) {
   return inside;
 }
 
+/// The middle of the area of [ring] (pairs of coordinates), where the label
+/// of an area goes; null for a ring without an area.
+(double, double)? ringCentroid(Int32List ring) {
+  var area = 0.0, cx = 0.0, cy = 0.0;
+  final n = ring.length ~/ 2;
+  if (n < 3) return null;
+  for (var i = 0; i < n; i++) {
+    final j = (i + 1) % n;
+    final x0 = ring[i * 2].toDouble(), y0 = ring[i * 2 + 1].toDouble();
+    final x1 = ring[j * 2].toDouble(), y1 = ring[j * 2 + 1].toDouble();
+    final cross = x0 * y1 - x1 * y0;
+    area += cross;
+    cx += (x0 + x1) * cross;
+    cy += (y0 + y1) * cross;
+  }
+  if (area.abs() < 1e-9) return null;
+  return (cx / (3 * area), cy / (3 * area));
+}
+
 /// Whether ([x], [y]) is in the polygon [rings]: in its outline and in none
 /// of its holes.
 bool _inPolygon(List<Int32List> rings, double x, double y) {
-  if (rings.isEmpty || rings.first.length < 6 || !_inRing(rings.first, x, y)) {
-    return false;
-  }
+  if (rings.isEmpty || !pointInPolygon(rings.first, x, y)) return false;
   for (var i = 1; i < rings.length; i++) {
-    if (rings[i].length >= 6 && _inRing(rings[i], x, y)) return false;
+    if (pointInPolygon(rings[i], x, y)) return false;
   }
   return true;
 }
@@ -151,6 +199,17 @@ double _distanceSquared(List<num> path, double x, double y, bool closed) {
   }
   return best;
 }
+
+/// [path] where a line with an [offset] (in units of the tile) is drawn:
+/// beside its geometry. Tiles count rows to the south, so the right of the
+/// line is the other way than in the scene.
+List<num> _drawnPath(Int32List path, double offset, bool closed) => offset == 0
+    ? path
+    : offsetLine(
+        Float64List.fromList([for (final v in path) v.toDouble()]),
+        -offset,
+        closed: closed,
+      );
 
 /// How far along the way from ([x0], [y0]) to ([x1], [y1]) the polygon
 /// [rings] begins (0 at the start, 1 at the end), or null when the way
@@ -295,23 +354,12 @@ FoundFeature? findFeatureAt(
             continue;
           }
           if (!_drawn(layer, feature, zoom)) continue;
-          var width = layer.width.valueFor(feature, zoom);
-          final gap = layer.gapWidth;
-          if (gap != null) width = gap.valueFor(feature, zoom) + 2 * width;
+          final width = _lineWidth(layer, feature, zoom);
           final within = (math.max(width, 1) / 2 * pixel + reach) * extent;
-          // A line with an offset is where it is drawn, beside its
-          // geometry. Tiles count rows to the south, so its right is the
-          // other way.
-          final offset = -layer.offset.valueFor(feature, zoom) * pixel * extent;
+          final offset = layer.offset.valueFor(feature, zoom) * pixel * extent;
           for (final path in feature.decodeGeometry()) {
             if (path.length < 4) continue;
-            final List<num> drawn = offset == 0
-                ? path
-                : offsetLine(
-                    Float64List.fromList([for (final v in path) v.toDouble()]),
-                    offset,
-                    closed: closed,
-                  );
+            final drawn = _drawnPath(path, offset, closed);
             if (_distanceSquared(drawn, px, py, closed) <= within * within) {
               return FoundFeature(layer, feature);
             }
@@ -322,11 +370,8 @@ FoundFeature? findFeatureAt(
           if (filter != null && !filter.matches(feature, zoom: tileZoom)) {
             continue;
           }
-          final radius =
-              layer.radius.valueFor(feature, zoom) +
-              (layer.strokeOpacity.valueFor(feature, zoom) > 0
-                  ? layer.strokeWidth.valueFor(feature, zoom)
-                  : 0);
+          final radius = _circleRadius(layer, feature, zoom);
+          if (radius <= 0) continue;
           final within = (radius * pixel + reach) * extent;
           for (final path in feature.decodeGeometry()) {
             for (var i = 0; i + 1 < path.length; i += 2) {
@@ -346,7 +391,8 @@ FoundFeature? findFeatureAt(
 
 /// Finds the feature of [tile] that the symbol layer [layer] shows a label
 /// for at ([x], [y]), given as fractions of the tile, with the text [text]
-/// (empty for an icon alone).
+/// (empty for an icon alone): the feature whose label goes there, or else
+/// the first line or area with that text.
 ///
 /// [zoom] is the style zoom of the tile, for filters and texts that read
 /// it.
@@ -361,13 +407,30 @@ MvtFeature? findLabelFeature(
   final source = tile.layers[layer.sourceLayer];
   if (source == null) return null;
   final px = x * source.extent, py = y * source.extent;
+  // Whether the label of [feature], a line or an area, is anchored there.
+  bool anchored(MvtFeature feature) {
+    if (layer.placement == SymbolPlacement.point) {
+      if (feature.type != GeometryType.polygon) return false;
+      final rings = feature.decodeGeometry();
+      final middle = rings.isEmpty ? null : ringCentroid(rings.first);
+      return middle != null &&
+          (middle.$1 - px).abs() <= 1 &&
+          (middle.$2 - py).abs() <= 1;
+    }
+    return feature.type == GeometryType.lineString &&
+        feature.decodeGeometry().any(
+          (path) =>
+              path.length >= 4 && _distanceSquared(path, px, py, false) <= 1,
+        );
+  }
+
   MvtFeature? byText;
   for (final feature in source.features) {
     if (layer.filter?.matches(feature, zoom: zoom) == false) continue;
     final itsText = labelTextOf(layer, feature, zoom: zoom) ?? '';
     if (itsText != text) continue;
     if (feature.type != GeometryType.point) {
-      // The label of a line or an area: by its text.
+      if (anchored(feature)) return feature;
       if (text.isNotEmpty) byText ??= feature;
       continue;
     }
@@ -380,21 +443,6 @@ MvtFeature? findLabelFeature(
     }
   }
   return byText;
-}
-
-/// Whether ([x], [y]) is inside the polygon [area], given as pairs of
-/// coordinates.
-bool _inArea(List<double> area, double x, double y) {
-  var inside = false;
-  final n = area.length ~/ 2;
-  for (var i = 0, j = n - 1; i < n; j = i++) {
-    final xi = area[i * 2], yi = area[i * 2 + 1];
-    final xj = area[j * 2], yj = area[j * 2 + 1];
-    if ((yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) {
-      inside = !inside;
-    }
-  }
-  return inside;
 }
 
 /// Whether the segments from ([ax], [ay]) to ([bx], [by]) and from ([cx],
@@ -433,10 +481,14 @@ bool _crosses(
 
 /// Whether the path [path] (pairs of coordinates; with [closed] also the
 /// piece back to its start) has a point in [area] or crosses its edge.
-bool _pathMeetsArea(Int32List path, List<double> area, bool closed) {
+bool _pathMeetsArea(List<num> path, List<double> area, bool closed) {
   final points = path.length ~/ 2;
   for (var i = 0; i < points; i++) {
-    if (_inArea(area, path[i * 2].toDouble(), path[i * 2 + 1].toDouble())) {
+    if (pointInPolygon(
+      area,
+      path[i * 2].toDouble(),
+      path[i * 2 + 1].toDouble(),
+    )) {
       return true;
     }
   }
@@ -477,7 +529,10 @@ bool _polygonMeetsArea(List<Int32List> rings, List<double> area) {
 
 /// Finds everything that [style] draws of [tile] on the ground within
 /// [area]: a polygon given as pairs of coordinates, as fractions of the
-/// tile (0 to 1 from its west and north edges). [zoom] is the camera's.
+/// tile (0 to 1 from its west and north edges). [zoom] is the camera's, and
+/// [pixel] the size of a logical pixel at the middle of the map as a
+/// fraction of the tile, for lines with an offset: without it they are
+/// looked for at their geometry.
 ///
 /// A feature is found when any part of it lies in the area: an area that
 /// overlaps it, a line that has a point in it or crosses its edge, a point
@@ -489,6 +544,7 @@ List<FoundFeature> findFeaturesIn(
   MapStyle style, {
   required List<double> area,
   required double zoom,
+  double pixel = 0,
 }) {
   final styleZoom = zoom.floor();
   final found = <FoundFeature>[];
@@ -516,14 +572,22 @@ List<FoundFeature> findFeaturesIn(
                   feature.type == GeometryType.polygon) &&
               feature.decodeGeometry().any(
                 (path) => _pathMeetsArea(
-                  path,
+                  _drawnPath(
+                    path,
+                    layer.offset.valueFor(feature, zoom) * pixel * extent,
+                    feature.type == GeometryType.polygon,
+                  ),
                   scaled,
                   feature.type == GeometryType.polygon,
                 ),
               ),
         CircleStyle() => feature.decodeGeometry().any((path) {
           for (var i = 0; i + 1 < path.length; i += 2) {
-            if (_inArea(scaled, path[i].toDouble(), path[i + 1].toDouble())) {
+            if (pointInPolygon(
+              scaled,
+              path[i].toDouble(),
+              path[i + 1].toDouble(),
+            )) {
               return true;
             }
           }
@@ -549,7 +613,7 @@ List<FoundFeature> findFeaturesIn(
   for (final path in feature.decodeGeometry()) {
     for (var i = 0; i + 1 < path.length; i += 2) {
       final x = path[i].toDouble(), y = path[i + 1].toDouble();
-      if (_inArea(scaled, x, y)) return (x: x / extent, y: y / extent);
+      if (pointInPolygon(scaled, x, y)) return (x: x / extent, y: y / extent);
     }
   }
   var sx = 0.0, sy = 0.0;

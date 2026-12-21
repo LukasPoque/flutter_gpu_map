@@ -1,6 +1,10 @@
 // The bare ground of a map with terrain: one flat color, drawn first. It
 // fills the depth buffer, so that a mountain hides what lies behind it, and
 // shows wherever no layer covers the ground.
+//
+// Vertex streams (see buildTerrainMesh):
+//   position  x, y, z   in tiles from the middle of the tile, z north; y is
+//                       the height of the ground in scene units
 material {
   name: "GpuMapTerrain",
   shading_model: unlit,

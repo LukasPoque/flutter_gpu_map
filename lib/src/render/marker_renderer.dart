@@ -357,9 +357,9 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
     );
   }
 
-  /// Puts the markers on the ground: again when the ground is another one
-  /// or changed, and while the view moves or the terrain loads, at most
-  /// every 0.4 s.
+  /// Puts the markers on the ground: new ones and those that jumped at
+  /// once, all of them again when the ground is another one or changed, and
+  /// while the view moves or the terrain loads, at most every 0.4 s.
   void _followGround(MapViewport viewport) {
     final ground = viewport.terrain;
     if (ground == null) {
@@ -369,6 +369,9 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
       }
       return;
     }
+    double heightAt(double x, double z) =>
+        viewport.sceneHeightAt(_originX + x, _originZ + z);
+    _set.groundNew(heightAt);
     final change = switch (ground) {
       final ChangingGround changing => changing.groundChange,
       _ => null,
@@ -395,7 +398,7 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
     _heightsAt = _clock;
     _groundWasLoading = loading;
     _set.setHeights(
-      (x, z) => viewport.sceneHeightAt(_originX + x, _originZ + z),
+      heightAt,
       // A marker keeps its place over small changes of the ground.
       tolerance: viewport.unitsPerPixel * 0.5,
     );

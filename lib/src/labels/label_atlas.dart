@@ -6,6 +6,7 @@ import '../geometry/tile_mesh.dart';
 import '../style/map_style.dart';
 import '../style/sprite_sheet.dart';
 import '../style/style_layer.dart';
+import 'marker_atlas.dart';
 
 /// How a quad of a label is laid out by `label.fmat`: the `kind` of its
 /// vertices, in this order.
@@ -341,6 +342,41 @@ class _Laid {
   double cellX = 0, cellY = 0;
 }
 
+/// Places the cells of [laid] in rows and gives the size of the picture that
+/// holds them, in logical pixels, or null when a side is longer than
+/// [maxSide]. Tallest cells first, in rows of a width that makes the picture
+/// roughly square.
+ui.Size? _pack(List<_Laid> laid, double maxSide) {
+  var area = 0.0;
+  var widest = 0.0;
+  for (final l in laid) {
+    area += (l.cellWidth + 1) * (l.cellHeight + 1);
+    widest = math.max(widest, l.cellWidth);
+  }
+  final width = math.min(
+    math.max(widest + 2, math.sqrt(area * 1.25)).ceilToDouble(),
+    maxSide,
+  );
+  final byHeight = [...laid]
+    ..sort((a, b) => b.cellHeight.compareTo(a.cellHeight));
+  var x = 1.0, y = 1.0, rowHeight = 0.0;
+  for (final l in byHeight) {
+    if (l.cellWidth + 2 > width) return null;
+    if (x + l.cellWidth + 1 > width) {
+      x = 1;
+      y += rowHeight + 1;
+      rowHeight = 0;
+    }
+    l
+      ..cellX = x
+      ..cellY = y;
+    x += l.cellWidth + 1;
+    rowHeight = math.max(rowHeight, l.cellHeight);
+  }
+  final height = y + rowHeight + 1;
+  return height > maxSide ? null : ui.Size(width, height);
+}
+
 /// Renders the most important of [candidates] with Flutter's text engine
 /// into one atlas image, with their icons from [sprites].
 ///
@@ -352,6 +388,9 @@ class _Laid {
 /// [maxOverlapping] (by default as many) that show wherever they are
 /// (`SymbolStyle.allowOverlap`): markers, of which a tile may hold
 /// thousands, take nothing from the budget of the names beside them.
+///
+/// The picture is at most [maxSide] pixels wide and high. Where the labels
+/// do not all fit, the most important ones are drawn.
 Future<LabelAtlas?> buildLabelAtlas(
   List<LabelCandidate> candidates,
   MapStyle style,
@@ -360,6 +399,7 @@ Future<LabelAtlas?> buildLabelAtlas(
   SpriteSheet? sprites,
   int maxLabels = 72,
   int? maxOverlapping,
+  int maxSide = MarkerAtlas.maxSide,
 }) async {
   if (candidates.isEmpty) return null;
   final sorted = [...candidates]..sort((a, b) => a.rank.compareTo(b.rank));
@@ -367,7 +407,7 @@ Future<LabelAtlas?> buildLabelAtlas(
   final ratio = pixelRatio.clamp(1.0, 3.0);
   final overlapping = maxOverlapping ?? maxLabels;
 
-  final laid = <_Laid>[];
+  var laid = <_Laid>[];
   // Labels that look the same (a thousand pins) are drawn once; icons of
   // quads of their own also when they are turned or translucent in another
   // way.
@@ -501,41 +541,30 @@ Future<LabelAtlas?> buildLabelAtlas(
   }
   if (laid.isEmpty) return null;
 
-  // Shelf packing: tallest cells first, in rows of a width that makes the atlas
-  // roughly square.
-  var area = 0.0;
-  var widest = 0.0;
-  for (final l in laid) {
-    area += (l.cellWidth + 1) * (l.cellHeight + 1);
-    widest = math.max(widest, l.cellWidth);
-  }
-  final atlasWidth = math
-      .max(widest + 2, math.sqrt(area * 1.25))
-      .ceilToDouble();
-  final byHeight = [...laid]
-    ..sort((a, b) => b.cellHeight.compareTo(a.cellHeight));
-  var x = 1.0, y = 1.0, rowHeight = 0.0;
-  for (final l in byHeight) {
-    if (x + l.cellWidth + 1 > atlasWidth) {
-      x = 1;
-      y += rowHeight + 1;
-      rowHeight = 0;
+  final maxLogical = (maxSide / ratio).floorToDouble();
+  var size = _pack(laid, maxLogical);
+  if (size == null) {
+    // Too much for one picture: without the labels that are too large by
+    // themselves, and then the most important ones that fit.
+    bool fits(_Laid l) =>
+        l.cellWidth + 2 <= maxLogical && l.cellHeight + 2 <= maxLogical;
+    final fitting = laid.where(fits).toList();
+    var count = fitting.length;
+    while (count > 0) {
+      size = _pack(fitting.sublist(0, count), maxLogical);
+      if (size != null) break;
+      count = math.min(count - 1, (count * 0.9).floor());
     }
-    l
-      ..cellX = x
-      ..cellY = y;
-    x += l.cellWidth + 1;
-    rowHeight = math.max(rowHeight, l.cellHeight);
-  }
-  final atlasHeight = y + rowHeight + 1;
-  final pixelWidth = (atlasWidth * ratio).ceil();
-  final pixelHeight = (atlasHeight * ratio).ceil();
-  if (pixelWidth > 4096 || pixelHeight > 4096) {
+    final kept = fitting.sublist(0, count);
+    final keeps = kept.toSet();
     for (final l in laid) {
-      l.paragraph?.dispose();
+      if (!keeps.contains(l)) l.paragraph?.dispose();
     }
-    return null;
+    if (size == null) return null;
+    laid = kept;
   }
+  final pixelWidth = (size.width * ratio).ceil();
+  final pixelHeight = (size.height * ratio).ceil();
 
   final recorder = ui.PictureRecorder();
   final canvas = ui.Canvas(recorder)..scale(ratio);

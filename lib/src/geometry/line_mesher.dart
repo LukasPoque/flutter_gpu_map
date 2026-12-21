@@ -101,19 +101,46 @@ Float64List _offsetDirections(List<double> xs, List<double> zs, bool closed) {
 /// The line [points] (interleaved `x, z`, `+z` north) moved [offset] to its
 /// right, or to its left for a negative one, the way the flat material
 /// draws a line with an offset. With [closed] the last point turns back to
-/// the first.
+/// the first. Repeated points, which have no direction, are left out, as
+/// [LineMesher] does.
 Float64List offsetLine(
   Float64List points,
   double offset, {
   bool closed = false,
 }) {
-  final n = points.length ~/ 2;
-  final xs = [for (var i = 0; i < n; i++) points[i * 2]];
-  final zs = [for (var i = 0; i < n; i++) points[i * 2 + 1]];
+  final (:xs, :zs, source: _) = _distinct(points, closed);
   final directions = _offsetDirections(xs, zs, closed);
   return Float64List.fromList([
-    for (var i = 0; i < n * 2; i++) points[i] + directions[i] * offset,
+    for (var i = 0; i < xs.length; i++) ...[
+      xs[i] + directions[i * 2] * offset,
+      zs[i] + directions[i * 2 + 1] * offset,
+    ],
   ]);
+}
+
+/// The points of a line (interleaved `x, z`) without repeated ones, and
+/// which point of [points] each one is. With [closed] a last point that
+/// repeats the first is left out too.
+({List<double> xs, List<double> zs, List<int> source}) _distinct(
+  Float64List points,
+  bool closed,
+) {
+  final xs = <double>[];
+  final zs = <double>[];
+  final source = <int>[];
+  for (var i = 0; i + 1 < points.length; i += 2) {
+    final x = points[i], z = points[i + 1];
+    if (xs.isNotEmpty && xs.last == x && zs.last == z) continue;
+    xs.add(x);
+    zs.add(z);
+    source.add(i ~/ 2);
+  }
+  if (closed && xs.length > 1 && xs.first == xs.last && zs.first == zs.last) {
+    xs.removeLast();
+    zs.removeLast();
+    source.removeLast();
+  }
+  return (xs: xs, zs: zs, source: source);
 }
 
 /// Triangulates polylines into stroke geometry whose width is applied later,
@@ -281,22 +308,7 @@ class LineMesher {
     LinePattern? pattern,
   }) {
     // Drop repeated points; they have no direction.
-    final xs = <double>[];
-    final zs = <double>[];
-    // Which point of [points] each one is.
-    final source = <int>[];
-    for (var i = 0; i + 1 < points.length; i += 2) {
-      final x = points[i], z = points[i + 1];
-      if (xs.isNotEmpty && xs.last == x && zs.last == z) continue;
-      xs.add(x);
-      zs.add(z);
-      source.add(i ~/ 2);
-    }
-    if (closed && xs.length > 1 && xs.first == xs.last && zs.first == zs.last) {
-      xs.removeLast();
-      zs.removeLast();
-      source.removeLast();
-    }
+    final (:xs, :zs, :source) = _distinct(points, closed);
     final n = xs.length;
     if (n < 2 || (closed && n < 3)) return;
 
@@ -422,15 +434,6 @@ class LineMesher {
 
       // A join between segment [prev] and segment [next].
       final next = closed ? k % segments : k;
-      if (closed && k == 0) {
-        // The first vertex of a closed line: start from the outgoing normal;
-        // the join itself is built when the loop comes back around.
-        final nx = -dz[next], nz = dx[next];
-        left = firstLeft = _vertex(x, z, nx, nz, 1, 0);
-        right = firstRight = _vertex(x, z, -nx, -nz, -1, 0);
-        distance = 0;
-        continue;
-      }
       final n0x = -dz[prev], n0z = dx[prev];
       final n1x = -dz[next], n1z = dx[next];
       final dot = n0x * n1x + n0z * n1z;
@@ -450,7 +453,21 @@ class LineMesher {
           nearlyStraight ||
           (join == LineJoin.miter && miterLength <= miterLimit);
 
-      if (useMiter && !(closed && k == n)) {
+      if (closed && k == 0) {
+        distance = 0;
+        if (!useMiter) {
+          // The first corner of a closed line: start from the outgoing
+          // normal; the join itself is built when the loop comes back
+          // around.
+          left = firstLeft = _vertex(x, z, n1x, n1z, 1, 0);
+          right = firstRight = _vertex(x, z, -n1x, -n1z, -1, 0);
+          continue;
+        }
+      }
+
+      // A mitered first corner is built twice, at the start and at the end
+      // of the way around, which differ in their distance.
+      if (useMiter) {
         final l = _vertex(
           x,
           z,

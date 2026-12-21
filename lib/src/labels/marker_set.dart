@@ -38,6 +38,10 @@ class _Entry {
   /// The height of the ground under it, in scene units.
   double height = 0;
 
+  /// Whether [height] was read where it is now: not for a new marker and
+  /// for one that jumped.
+  bool grounded = false;
+
   /// How far it has faded in.
   double alpha = 0;
 
@@ -92,6 +96,9 @@ class MarkerSet implements PlaceableLabels {
   /// Whether markers changed, moved or turned since the placement of the
   /// labels last looked.
   bool placementChanged = false;
+
+  // Whether a marker is new or jumped since the heights were last read.
+  bool _ungrounded = false;
 
   /// Called when [advance] changed the fade of a marker.
   void Function()? onColorsChanged;
@@ -158,6 +165,7 @@ class MarkerSet implements PlaceableLabels {
       if (entry == null) {
         final p = WebMercator.project(pin.position);
         next.add(_Entry(pin, p.x, p.y));
+        _ungrounded = true;
         changed.add(i);
         continue;
       }
@@ -243,6 +251,10 @@ class MarkerSet implements PlaceableLabels {
         ..y = entry.fromY = entry.toY = toY
         ..rotation = entry.fromRotation = entry.toRotation = toRotation
         ..t = 1;
+      if (moves) {
+        entry.grounded = false;
+        _ungrounded = true;
+      }
     } else {
       entry
         ..fromX = entry.x
@@ -472,6 +484,30 @@ class MarkerSet implements PlaceableLabels {
       positionsDirty = true;
       placementChanged = true;
     }
+  }
+
+  /// Puts the markers that are new or jumped since the heights were last
+  /// read at the height [heightAt] gives for their place (scene position
+  /// relative to the origin). Returns whether there were any.
+  bool groundNew(double Function(double x, double z) heightAt) {
+    if (!_ungrounded) return false;
+    _ungrounded = false;
+    var any = false;
+    for (var i = 0; i < _entries.length; i++) {
+      final e = _entries[i];
+      if (e.grounded) continue;
+      final (x, z) = _sceneOf(e);
+      e
+        ..height = heightAt(x, z)
+        ..grounded = true;
+      _place(i);
+      any = true;
+    }
+    if (any) {
+      positionsDirty = true;
+      placementChanged = true;
+    }
+    return any;
   }
 
   /// Puts every marker at the height [heightAt] gives for its place (scene
