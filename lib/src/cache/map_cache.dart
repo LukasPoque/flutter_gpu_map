@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../tiles/ogc_services.dart';
+import '../tiles/url_privacy.dart';
+import 'cache_control.dart';
 import 'default_directory.dart';
 import 'file_cache_store.dart';
 import 'map_cache_store.dart';
@@ -172,43 +174,15 @@ class MapCache {
   http.Client clientFor(String region) => _CachingClient(this, region);
 
   /// The query parameters [defaultKey] leaves out: keys, tokens, sessions
-  /// and the signatures of presigned addresses (Amazon S3, Google Cloud
-  /// Storage), which change while the data behind them stays the same. In
+  /// and the signatures of presigned addresses (Amazon S3 and CloudFront,
+  /// Google Cloud Storage), which change while the data behind them stays the same. In
   /// lower case: names are compared in any case.
-  static const Set<String> volatileParameters = {
-    'key',
-    'api_key',
-    'apikey',
-    'access_token',
-    'token',
-    'session',
-    'sig',
-    'signature',
-    'x-amz-signature',
-    'x-amz-credential',
-    'x-amz-security-token',
-    'x-amz-date',
-    'x-amz-expires',
-    'x-goog-signature',
-    'x-goog-credential',
-    'x-goog-date',
-    'x-goog-expires',
-  };
+  static const Set<String> volatileParameters = secretParameters;
 
-  /// [uri] without its fragment and without [volatileParameters]: the name
-  /// its answer is stored under. So a tile is found again after a token
+  /// [uri] without its fragment, a user name with a password and the
+  /// [volatileParameters]: the name its answer is stored under. So a tile is found again after a token
   /// was renewed, and no secret is written to the store.
-  static String defaultKey(Uri uri) {
-    if (!uri.hasQuery) return uri.removeFragment().toString();
-    final kept = <String>[
-      for (final part in uri.query.split('&'))
-        if (part.isNotEmpty && !volatileParameters.contains(queryName(part)))
-          part,
-    ];
-    final base = uri.removeFragment().replace(query: '').toString();
-    final bare = base.endsWith('?') ? base.substring(0, base.length - 1) : base;
-    return kept.isEmpty ? bare : '$bare?${kept.join('&')}';
-  }
+  static String defaultKey(Uri uri) => withoutSecretParameters(uri);
 
   /// The regions downloaded for offline use, with their sizes.
   Future<List<MapCacheRegion>> regions() => store.regions();
@@ -275,11 +249,50 @@ class MapCache {
     );
   }
 
-  /// Asks the network. Returns the entry to use (stored already when it is
-  /// worth keeping), or the answer as it came when it is not one to keep.
-  Future<(MapCacheEntry?, http.Response?)> _download(
+  /// What is stored under [key] for [request], or null. A store that
+  /// cannot be read has nothing.
+  Future<MapCacheEntry?> _read(http.BaseRequest request, String key) async {
+    final MapCacheEntry? entry;
+    try {
+      entry = await store.read(key);
+    } on Object catch (error) {
+      _reportStore('read', error);
+      return null;
+    }
+    // The page of a captive portal that was kept before the cache told them
+    // apart.
+    return entry != null &&
+            entry.statusCode == 200 &&
+            isUnexpectedPage(request.url, request.headers, entry.bytes)
+        ? null
+        : entry;
+  }
+
+  /// Stores [entry]. A passing entry that cannot be kept (the disk is full)
+  /// is only not there the next time; a [region] with a hole in it would
+  /// fail offline, so there the error goes to the one who downloads it.
+  Future<void> _write(String key, MapCacheEntry entry, String? region) async {
+    try {
+      await store.write(key, entry.withoutTokens, region: region);
+    } on Object catch (error) {
+      if (region != null) rethrow;
+      _reportStore('written', error);
+    }
+  }
+
+  bool _storeReported = false;
+
+  // Said once: a full disk fails every time.
+  void _reportStore(String what, Object error) {
+    if (_storeReported) return;
+    _storeReported = true;
+    debugPrint('flutter_gpu_map: the map cache cannot be $what: $error');
+  }
+
+  /// Asks the network. Returns the entry to use and whether it is one to
+  /// store, or the answer as it came when it is not one to keep.
+  Future<(MapCacheEntry?, bool, http.Response?)> _download(
     http.BaseRequest request,
-    String key,
     MapCacheEntry? known,
     String? region,
   ) async {
@@ -291,13 +304,12 @@ class MapCache {
     if (etag != null) copy.headers['If-None-Match'] = etag;
     final response = await http.Response.fromStream(await _inner.send(copy));
     if (response.statusCode == 304 && known != null) {
-      final entry = known.at(_now());
-      await store.write(key, entry, region: region);
-      return (entry, null);
+      return (known.at(_now()), true, null);
     }
     // Worth keeping: data, a part of it when a part was asked for, and
     // "there is nothing here". Not an error that a WMS server reports with
-    // the status 200.
+    // the status 200, nor the page of a captive portal, which would stand in
+    // the place of the data for good.
     final partial =
         response.statusCode == 206 && request.headers.containsKey('range');
     final report = isExceptionReport(response.bodyBytes);
@@ -307,8 +319,9 @@ class MapCache {
         report && exceptionCode(response.bodyBytes) == 'TileOutOfRange';
     if (!outOfRange &&
         ((!partial && !const {200, 204, 404}.contains(response.statusCode)) ||
-            report)) {
-      return (null, response);
+            report ||
+            _isPage(request, response))) {
+      return (null, false, response);
     }
     final entry = MapCacheEntry(
       bytes: outOfRange ? Uint8List(0) : response.bodyBytes,
@@ -328,19 +341,24 @@ class MapCache {
         region == null &&
         honorServerExpiry &&
         (entry.headers['cache-control'] ?? '').contains('no-store');
-    if (!forbidden) await store.write(key, entry, region: region);
-    return (entry, null);
+    return (entry, !forbidden, null);
   }
+
+  static bool _isPage(http.BaseRequest request, http.Response response) =>
+      response.statusCode == 200 &&
+      isUnexpectedPage(request.url, request.headers, response.bodyBytes);
 
   Future<http.StreamedResponse> _send(
     http.BaseRequest request,
     String? region,
   ) async {
+    // Between the package and this cache: no server sees it.
+    final reload = request.headers.remove(reloadHeader) != null;
     if (request.method != 'GET' || !(shouldCache?.call(request.url) ?? true)) {
       return _inner.send(request);
     }
     final key = _keyOf(request);
-    final known = await store.read(key);
+    final known = await _read(request, key);
     // A download for a region fills the store, whatever the map does.
     final policy = region == null ? this.policy : MapCachePolicy.cacheFirst;
 
@@ -359,32 +377,24 @@ class MapCache {
     }
 
     if (policy == MapCachePolicy.cacheFirst &&
+        !reload &&
         known != null &&
+        !known.lacksTokens &&
         _isFresh(known)) {
       stats.hits++;
       // What a region asks for becomes part of it.
-      if (region != null) await store.write(key, known, region: region);
+      if (region != null) await _write(key, known, region);
       return _answer(request, known);
     }
 
+    final MapCacheEntry? entry;
+    final bool isKept;
+    final http.Response? other;
     try {
-      final (entry, other) = await _download(request, key, known, region);
-      if (entry != null) return _answer(request, entry);
-      // An error of the server: better an old answer than none.
-      if (known != null &&
-          (other!.statusCode >= 500 || isExceptionReport(other.bodyBytes))) {
-        stats.hits++;
-        return _answer(request, known);
-      }
-      stats.failures++;
-      return http.StreamedResponse(
-        Stream.value(other!.bodyBytes),
-        other.statusCode,
-        contentLength: other.bodyBytes.length,
-        request: request,
-        headers: other.headers,
-        reasonPhrase: other.reasonPhrase,
-      );
+      // "Unchanged" is no answer to who wants a new one, or who has the old
+      // one without its token.
+      final comparable = reload || (known?.lacksTokens ?? false) ? null : known;
+      (entry, isKept, other) = await _download(request, comparable, region);
     } on Exception {
       // No connection.
       if (known != null) {
@@ -394,10 +404,36 @@ class MapCache {
       stats.failures++;
       rethrow;
     }
+    // Outside of the part that waits for the network: what the store does
+    // wrong is not a missing connection.
+    if (entry != null) {
+      if (isKept) await _write(key, entry, region);
+      return _answer(request, entry);
+    }
+    // An error of the server, or too many requests: better an old answer
+    // than none. Not a refusal (401, 403): a session that has run out has to
+    // be seen to be renewed.
+    if (known != null &&
+        (other!.statusCode >= 500 ||
+            other.statusCode == 429 ||
+            isExceptionReport(other.bodyBytes) ||
+            _isPage(request, other))) {
+      stats.hits++;
+      return _answer(request, known);
+    }
+    stats.failures++;
+    return http.StreamedResponse(
+      Stream.value(other!.bodyBytes),
+      other.statusCode,
+      contentLength: other.bodyBytes.length,
+      request: request,
+      headers: other.headers,
+      reasonPhrase: other.reasonPhrase,
+    );
   }
 }
 
-class _CachingClient extends http.BaseClient {
+class _CachingClient extends http.BaseClient implements ReloadingClient {
   _CachingClient(this._cache, this._region);
 
   final MapCache _cache;
