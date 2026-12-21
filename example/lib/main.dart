@@ -1246,7 +1246,6 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     _cluster = query['cluster'] != '0';
     _ignorePlacement = query['ignore'] == '1';
     if (query['models'] == '1') _trucks = _fleet;
-    if (query['document'] case final document?) _loadDocument(document);
     // &probe=1 asks, once the map has loaded, what lies under the middle of
     // the screen, as a tap there would: for trying picking without a
     // finger. &probe=x,y asks about that point of the map instead.
@@ -1265,9 +1264,16 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         if (hit is MapFeatureHit) hit.layer.handleTap(hit, _controller);
       });
     }
-    _openCache(downloadView: query['download'] == '1');
+    // What the example downloads itself waits for the cache, so that it is
+    // there offline too.
+    final cacheReady = _openCache(downloadView: query['download'] == '1');
     // &style=https://tiles.openfreemap.org/styles/liberty
-    if (query['style'] case final url?) _loadStyle(url);
+    if (query['style'] case final url?) {
+      cacheReady.then((_) => _loadStyle(url));
+    }
+    if (query['document'] case final url?) {
+      cacheReady.then((_) => _loadDocument(url));
+    }
     final start = _indoor
         ? const MapCamera(center: _hauptbahnhof, zoom: 18)
         : _trucks.isNotEmpty
@@ -1329,9 +1335,11 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     }
     // &pmtiles=demo, or &pmtiles=https://example.com/map.pmtiles
     if (query['pmtiles'] case final url?) {
-      _loadArchive(
-        url == 'demo' ? _demoArchive : url,
-        fit: lat == null || lng == null,
+      cacheReady.then(
+        (_) => _loadArchive(
+          url == 'demo' ? _demoArchive : url,
+          fit: lat == null || lng == null,
+        ),
       );
     }
   }
@@ -1341,7 +1349,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   Future<void> _loadArchive(String url, {required bool fit}) async {
     final archive = PMTilesArchive.url(url);
     try {
-      final reader = await PMTilesReader.open(archive);
+      final reader = await PMTilesReader.open(archive, client: _cache?.client);
       final header = reader.header;
       final metadata = reader.metadata;
       await reader.close();
@@ -1552,7 +1560,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     final download = cache.download(
       'saved view',
       MapRegion(bounds: bounds, minZoom: zoom - 1, maxZoom: zoom + 3),
-      layers: _layers,
+      layers: _document?.layers ?? _layers,
       terrain: _terrain && !_photorealistic ? const MapTerrain() : null,
       // 3D Tiles as fine as the deepest zoom shows them: 16 pixels of
       // error there.
@@ -1587,7 +1595,11 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     try {
       final document = url == 'demo'
           ? MapStyleJson.parseDocument(_demoDocument, onWarning: warn)
-          : await MapStyleJson.loadDocument(url, onWarning: warn);
+          : await MapStyleJson.loadDocument(
+              url,
+              httpClient: _cache?.client,
+              onWarning: warn,
+            );
       if (mounted) setState(() => _document = document);
     } on Exception catch (error) {
       debugPrint('Could not load the style $url: $error');
@@ -1595,21 +1607,25 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   }
 
   /// The vector map with a dot on every point of interest.
-  static final _withCircles = MapStyles.openFreeMap().copyWith(
-    layers: [
-      for (final layer in MapStyles.openFreeMap().layers)
-        if (layer is! SymbolStyle || layer.sourceLayer != 'poi') layer,
-      const CircleStyle(
-        id: 'poi-dots',
-        sourceLayer: 'poi',
-        minZoom: 13,
-        radius: ZoomDouble.stops([(13, 2.5), (17, 6)]),
-        color: ZoomColor(Color(0xFFD7301F)),
-        strokeWidth: ZoomDouble(1.2),
-        strokeColor: ZoomColor(Color(0xFFFFFFFF)),
-      ),
-    ],
-  );
+  static final _withCircles = _dotted(MapTheme.light);
+  static final _withCirclesDark = _dotted(MapTheme.dark);
+
+  static MapStyle _dotted(MapTheme theme) =>
+      MapStyles.openFreeMap(theme: theme).copyWith(
+        layers: [
+          for (final layer in MapStyles.openFreeMap(theme: theme).layers)
+            if (layer is! SymbolStyle || layer.sourceLayer != 'poi') layer,
+          const CircleStyle(
+            id: 'poi-dots',
+            sourceLayer: 'poi',
+            minZoom: 13,
+            radius: ZoomDouble.stops([(13, 2.5), (17, 6)]),
+            color: ZoomColor(Color(0xFFD7301F)),
+            strokeWidth: ZoomDouble(1.2),
+            strokeColor: ZoomColor(Color(0xFFFFFFFF)),
+          ),
+        ],
+      );
 
   // The last style with computed values, and the style it was made from:
   // a layer compares styles by identity, so the same one is kept.
@@ -1943,6 +1959,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
       : Tiles3DLayer(
           url: tileset.url,
           onTap: _onModelTap,
+          replaceBelow: _replace,
           // The samples without a place on the globe are unit cubes: made
           // 60 m wide and put beside the tower.
           origin: tileset.local ? const LatLng(40.0420, -75.6131) : null,
@@ -2036,7 +2053,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         onHover: _hoverInfo ? _onFeatureHover : null,
         style: _underIndoor(
           _jsonStyle ??
-              (_circles ? _withCircles : null) ??
+              (_circles ? (_dark ? _withCirclesDark : _withCircles) : null) ??
               _computed(
                 _base == BaseMap.cyclingVector
                     ? MapStyles.cycling(
