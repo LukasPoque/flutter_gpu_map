@@ -996,6 +996,12 @@ GpuMap(
           IconButton(onPressed: zoom.canZoomIn ? zoom.zoomIn : null, icon: const Icon(Icons.add)),
           IconButton(onPressed: zoom.canZoomOut ? zoom.zoomOut : null, icon: const Icon(Icons.remove)),
         ]),
+      ),
+    ),
+  ],
+)
+```
+
 ### Indoor maps
 
 ```dart
@@ -1020,6 +1026,13 @@ GpuMap(
   ],
 )
 ```
+
+Get the API key at [indoorequal.com](https://indoorequal.com). The layer
+shows the rooms from zoom level 17. Use a base map without 3D buildings.
+
+For your data, use `Filter.onLevel('1')` in a style layer. Give the
+controller to the layer of your data. The controller then knows the levels
+of your data.
 
 ### Location of the user
 
@@ -1053,12 +1066,6 @@ it. Wait for `MapRendered` to get the image with all of the data.
 await controller.events.firstWhere((event) => event is MapRendered);
 final image = await controller.snapshot();
 ```
-Get the API key at [indoorequal.com](https://indoorequal.com). The layer
-shows the rooms from zoom level 17. Use a base map without 3D buildings.
-
-For your data, use `Filter.onLevel('1')` in a style layer. Give the
-controller to the layer of your data. The controller then knows the levels
-of your data.
 
 ### Camera limits and events
 
