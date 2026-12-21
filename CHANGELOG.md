@@ -3,6 +3,28 @@
 * Fixed: `MapController.fitBounds` threw an error on a map with a `minZoom`
   above 18, and so did a map whose `maxZoom` is below the zoom at which the
   world fills its height.
+* Fixed: connection errors of PMTiles archives and sprite sheets showed the
+  whole address, with its key or signature.
+* Fixed: a TileJSON document with `"scheme": "tms"` was drawn upside down.
+* Fixed: a PMTiles archive that was replaced on its server while it was read
+  could give wrong tiles.
+* Fixed: a download was lost when the cache could not be read or written. A
+  cache folder that could not be opened is tried again. In a region download
+  an answer that cannot be saved counts as a failure.
+* Fixed: the login page of a network could be kept in the cache in place of a
+  tile. Pages that are already there are asked for again.
+* An old entry of the cache is used when a server answers 429.
+* The cache keeps no answers with an access token in them (Cesium ion), and
+  its keys leave out user names, passwords, signatures of CloudFront,
+  `subscription-key` and `appid`.
+* Fixed: region downloads fetch the sprites of a style with their key and
+  headers and report a missing sheet. Regions of small PMTiles archives no
+  longer freeze the app and can be cancelled.
+* Fixed: points at longitude 180 were not drawn. Points without a place (NaN,
+  empty points of FlatGeobuf files) are left out.
+* Fixed: a hole that touches its outline in a shapefile was not cut out.
+* Fixed: maps with more than six line, area or marker layers drew all their
+  tiles again on every rebuild.
 
 ## 0.2.0
 

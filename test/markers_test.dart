@@ -658,4 +658,22 @@ void main() {
       expect(alphaAt(dot.x, dot.y), 0);
     });
   });
+
+  testWidgets('many layers with clusters keep their tiles', (tester) async {
+    List<MarkerLayer> build() => [
+      for (var i = 0; i < 9; i++)
+        MarkerLayer(
+          markers: [MapPin(position: LatLng(i + 0.0, 0))],
+          cluster: const MapClustering(),
+        ),
+    ];
+    var layers = build();
+    final first = [for (final layer in layers) layer.effectiveStyle];
+    for (var i = 0; i < 3; i++) {
+      layers = build();
+      for (var k = 0; k < layers.length; k++) {
+        expect(layers[k].effectiveStyle, same(first[k]), reason: 'layer $k');
+      }
+    }
+  });
 }

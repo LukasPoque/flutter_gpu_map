@@ -20,6 +20,7 @@ import '../camera/map_controller.dart';
 import '../widgets/widget_picture.dart';
 import 'map_hit.dart';
 import 'map_layer.dart';
+import 'shape_memo.dart';
 import 'vector_tile_layer.dart';
 
 /// How a marker of a [MarkerLayer] looks.
@@ -570,7 +571,7 @@ class MarkerLayer extends VectorTileLayer {
 
 /// What was made of the markers of the last few [MarkerLayer]s.
 class _MarkerCache {
-  final _known = <(List<MapPin>, List<Object?>, MapData, MapStyle)>[];
+  final _known = ShapeMemo<MadeOfShapes<MapPin>>(recent: 6);
 
   (MapData, MapStyle) of(MarkerLayer layer) {
     final look = [
@@ -583,17 +584,19 @@ class _MarkerCache {
       layer.fontFamily,
       layer.ignorePlacement,
     ];
-    for (var i = _known.length - 1; i >= 0; i--) {
-      final (markers, itsLook, data, style) = _known[i];
-      if (listEquals(itsLook, look) &&
-          (identical(markers, layer.markers) ||
-              listEquals(markers, layer.markers))) {
-        return (data, style);
-      }
-    }
+    final known = _known.find(
+      layer,
+      (entry) =>
+          listEquals(entry.look as List<Object?>, look) &&
+          listEquals(entry.shapes, layer.markers),
+    );
+    if (known != null) return (known.data, known.style);
     final built = _build(layer);
-    _known.add((List.unmodifiable(layer.markers), look, built.$1, built.$2));
-    if (_known.length > 6) _known.removeAt(0);
+    _known.add(
+      MadeOfShapes(layer.markers, look, built.$1, built.$2),
+      layer: layer,
+      style: built.$2,
+    );
     return built;
   }
 
