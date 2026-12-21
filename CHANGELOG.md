@@ -1,5 +1,9 @@
 ## Unreleased
 
+* Fixed: `MapController.fitBounds` threw an error on a map with a `minZoom`
+  above 18, and so did a map whose `maxZoom` is below the zoom at which the
+  world fills its height.
+
 ## 0.2.0
 
 More of what apps need around a map: markers that move, turn and come

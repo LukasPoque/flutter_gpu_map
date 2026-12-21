@@ -291,6 +291,26 @@ void main() {
       expect(controller.camera.zoom, greaterThan(4));
     });
 
+    test('fitBounds stays at a lowest zoom beyond 18', () {
+      const room = LatLng(52.52, 13.4);
+      final controller = MapController()
+        ..attach(const Size(800, 600), minZoom: 19, maxZoom: 22, maxPitch: 60);
+      controller.fitBounds(
+        const LatLngBounds(southwest: LatLng(52.51, 13.3), northeast: room),
+        duration: Duration.zero,
+      );
+      expect(controller.camera.zoom, 19);
+    });
+
+    test('a highest zoom at which the world is smaller than the map', () {
+      final controller = MapController()
+        ..attach(const Size(800, 1400), minZoom: 0, maxZoom: 1, maxPitch: 60);
+      expect(controller.camera.zoom, 1);
+      expect(controller.effectiveMinZoom, 1);
+      controller.zoomSmoothlyBy(-1);
+      expect(controller.camera.zoom, 1);
+    });
+
     test('a fling coasts and then stops', () {
       final controller = attached();
       final start = controller.camera.center;

@@ -493,7 +493,7 @@ class MapController extends ChangeNotifier {
     final zoomY = math.log(height / (spanY * WebMercator.tileSize)) / math.ln2;
     var zoom = math.min(zoomX, zoomY);
     if (!zoom.isFinite) zoom = _camera.zoom;
-    zoom = zoom.clamp(_minZoom, math.min(_maxZoom, 18.0));
+    zoom = zoom.clamp(_minZoom, math.max(_minZoom, math.min(_maxZoom, 18.0)));
     // Shift the center so the bounds sit in the middle of the padded area.
     // The camera center is already drawn in the middle of what the
     // controller's padding leaves free; only [padding] moves it from there.
@@ -696,13 +696,13 @@ class MapController extends ChangeNotifier {
   }
 
   // [minZoom], or higher where a lower zoom would show more than the
-  // height of the world.
+  // height of the world, but never above [maxZoom].
   double get _worldMinZoom {
     final size = _size;
     if (size == null) return _minZoom;
     // Never show more than one world's height.
     final fit = math.log(size.height / WebMercator.tileSize) / math.ln2;
-    return math.max(_minZoom, fit);
+    return math.min(math.max(_minZoom, fit), _maxZoom);
   }
 
   // [camera] within the limits: zoom, tilt, the area of [bounds] and the
