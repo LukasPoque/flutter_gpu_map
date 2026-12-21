@@ -521,4 +521,46 @@ void main() {
     expect(data.features.single.properties, {'NAME': 'One'});
     expect(data.maxZoom, 11);
   });
+
+  test('a hole that touches its outline belongs to it', () {
+    const outline = [
+      (0.0, 0.0),
+      (0.0, 10.0),
+      (10.0, 10.0),
+      (10.0, 0.0),
+      (0.0, 0.0),
+    ];
+    // Counterclockwise, each with its first corner on the outline: on every
+    // side and on a corner of it.
+    for (final hole in const [
+      [(5.0, 0.0), (6.0, 2.0), (4.0, 2.0), (5.0, 0.0)],
+      [(5.0, 10.0), (4.0, 8.0), (6.0, 8.0), (5.0, 10.0)],
+      [(0.0, 5.0), (2.0, 4.0), (2.0, 6.0), (0.0, 5.0)],
+      [(10.0, 5.0), (8.0, 6.0), (8.0, 4.0), (10.0, 5.0)],
+      [(10.0, 10.0), (8.0, 9.0), (9.0, 8.0), (10.0, 10.0)],
+    ]) {
+      final features = MapFeature.fromShapefile(
+        shp: shp(polygon, [
+          partsRecord(polygon, [outline, hole]),
+        ]),
+      );
+      expect(features.single.paths, hasLength(2), reason: '$hole');
+      expect(features.single.holes, {1}, reason: '$hole');
+    }
+  });
+
+  test('a hole that touches a neighbor belongs to the outline it is in', () {
+    final features = MapFeature.fromShapefile(
+      shp: shp(polygon, [
+        partsRecord(polygon, const [
+          // The smaller one shares an edge with the larger one.
+          [(10.0, 0.0), (10.0, 4.0), (14.0, 4.0), (14.0, 0.0), (10.0, 0.0)],
+          [(0.0, 0.0), (0.0, 10.0), (10.0, 10.0), (10.0, 0.0), (0.0, 0.0)],
+          [(10.0, 2.0), (8.0, 3.0), (8.0, 1.0), (10.0, 2.0)],
+        ]),
+      ]),
+    );
+    expect(features.single.paths, hasLength(3));
+    expect(features.single.holes, {2});
+  });
 }
