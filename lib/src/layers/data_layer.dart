@@ -12,26 +12,29 @@ import '../style/sprite_sheet.dart';
 import '../style/style_layer.dart';
 import '../style/zoom_value.dart';
 import 'map_hit.dart';
+import 'shape_memo.dart';
 import 'vector_tile_layer.dart';
 
 /// The styles made for [MapData]s, so that a layer built again with equal
 /// values keeps its style (styles are compared by identity).
-final _stylesOf = Expando<List<MapStyle>>('styles');
+final _stylesOf = Expando<ShapeMemo<MapStyle>>('styles');
 
 MapStyle _styleFor(
+  Object layer,
   MapData data,
   List<StyleLayer> styles,
   String? sprite, [
   SpriteSheet? images,
 ]) {
-  final known = _stylesOf[data] ??= [];
-  for (final style in known) {
-    if (style.sprite == sprite &&
+  final memo = _stylesOf[data] ??= ShapeMemo(recent: 4);
+  final known = memo.find(
+    layer,
+    (style) =>
+        style.sprite == sprite &&
         identical(style.images, images) &&
-        listEquals(style.layers, styles)) {
-      return style;
-    }
-  }
+        listEquals(style.layers, styles),
+  );
+  if (known != null) return known;
   final style = MapStyle(
     name: 'data',
     source: data.source,
@@ -41,8 +44,7 @@ MapStyle _styleFor(
     sprite: sprite,
     images: images,
   );
-  known.add(style);
-  if (known.length > 4) known.removeAt(0);
+  memo.add(style, layer: layer, style: style);
   return style;
 }
 
@@ -104,7 +106,7 @@ class DataLayer extends VectorTileLayer {
   MapData get mapData => data;
 
   @override
-  MapStyle get effectiveStyle => _styleFor(data, styles, sprite, images);
+  MapStyle get effectiveStyle => _styleFor(this, data, styles, sprite, images);
 }
 
 /// A line of a [PolylineLayer].
@@ -269,66 +271,64 @@ class MapPolygon {
 /// kept for the last few lists, so that a layer built again with equal
 /// shapes is not cut into tiles again.
 class _Shapes<T> {
-  final _known = <(List<T>, Object?, MapData, MapStyle)>[];
+  final _known = ShapeMemo<MadeOfShapes<T>>(recent: 6);
 
-  /// What [build] made of [shapes] and of the [look] of the layer as a
+  /// What [build] made of the [shapes] of [layer] and of its [look] as a
   /// whole, or makes now.
   ///
   /// Shapes that [sameData] finds to make the same data as those of an
   /// earlier list (they differ in their trims) keep that data, with the
   /// style layers [restyle] makes for them.
   (MapData, MapStyle) of(
+    Object layer,
     List<T> shapes,
     (MapData, List<StyleLayer>, SpriteSheet?) Function() build, {
     Object? look,
     bool Function(T a, T b)? sameData,
     (List<StyleLayer>, SpriteSheet?) Function()? restyle,
   }) {
-    for (var i = _known.length - 1; i >= 0; i--) {
-      final known = _known[i];
-      final (list, itsLook, data, style) = known;
-      if (itsLook == look &&
-          (identical(list, shapes) || listEquals(list, shapes))) {
-        // The most recently used last, so that it is the last to go.
-        _known
-          ..removeAt(i)
-          ..add(known);
-        return (data, style);
-      }
-    }
+    final known = _known.find(
+      layer,
+      (entry) => entry.look == look && listEquals(entry.shapes, shapes),
+    );
+    if (known != null) return (known.data, known.style);
     if (sameData != null && restyle != null) {
-      for (var i = _known.length - 1; i >= 0; i--) {
-        final (list, itsLook, data, _) = _known[i];
-        if (itsLook != look || list.length != shapes.length) continue;
-        var same = true;
-        for (var k = 0; same && k < list.length; k++) {
-          same = identical(list[k], shapes[k]) || sameData(list[k], shapes[k]);
+      final alike = _known.find(layer, (entry) {
+        final list = entry.shapes;
+        if (entry.look != look || list.length != shapes.length) return false;
+        for (var k = 0; k < list.length; k++) {
+          if (!identical(list[k], shapes[k]) && !sameData(list[k], shapes[k])) {
+            return false;
+          }
         }
-        if (!same) continue;
+        return true;
+      });
+      if (alike != null) {
         // In place of the shapes it was made for: a trim that moves every
         // frame does not push the shapes of other layers out.
-        _known.removeAt(i);
+        _known.remove(alike);
         final (styles, images) = restyle();
-        return _remember(
-          shapes,
-          look,
-          data,
-          _styleFor(data, styles, null, images),
-        );
+        return _remember(layer, shapes, look, alike.data, styles, images);
       }
     }
     final (data, styles, images) = build();
-    return _remember(shapes, look, data, _styleFor(data, styles, null, images));
+    return _remember(layer, shapes, look, data, styles, images);
   }
 
   (MapData, MapStyle) _remember(
+    Object layer,
     List<T> shapes,
     Object? look,
     MapData data,
-    MapStyle style,
+    List<StyleLayer> styles,
+    SpriteSheet? images,
   ) {
-    _known.add((List.unmodifiable(shapes), look, data, style));
-    if (_known.length > 6) _known.removeAt(0);
+    final style = _styleFor(layer, data, styles, null, images);
+    _known.add(
+      MadeOfShapes(shapes, look, data, style),
+      layer: layer,
+      style: style,
+    );
     return (data, style);
   }
 }
@@ -426,6 +426,7 @@ class PolylineLayer extends VectorTileLayer {
   ];
 
   (MapData, MapStyle) get _built => _shapes.of(
+    this,
     polylines,
     () {
       final (looks, first) = _looksOf(polylines);
@@ -494,7 +495,7 @@ class PolygonLayer extends VectorTileLayer {
 
   static final _shapes = _Shapes<MapPolygon>();
 
-  (MapData, MapStyle) get _built => _shapes.of(polygons, () {
+  (MapData, MapStyle) get _built => _shapes.of(this, polygons, () {
     final looks = <List<Object?>>[];
     final first = <MapPolygon>[];
     final features = <MapFeature>[];
