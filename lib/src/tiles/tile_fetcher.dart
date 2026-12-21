@@ -8,16 +8,7 @@ import 'gunzip.dart';
 import 'ogc_services.dart';
 import 'pmtiles.dart';
 import 'tile_source.dart';
-
-/// [headers] with a `User-Agent`, where the platform lets us set one: tile
-/// servers ask for one that is not a library default.
-Map<String, String> withUserAgent(Map<String, String> headers) {
-  if (kIsWeb) return headers;
-  for (final name in headers.keys) {
-    if (name.toLowerCase() == 'user-agent') return headers;
-  }
-  return {...headers, 'User-Agent': TileFetcher.defaultUserAgent};
-}
+import 'url_privacy.dart';
 
 /// A [TileSource] with its TileJSON document (if any) read: everything
 /// needed to request tiles.
@@ -94,15 +85,8 @@ class TileFetchException implements Exception {
   /// The text of the exception names [uri] without its query and user
   /// information, where keys and tokens are.
   @override
-  String toString() {
-    final shown = Uri(
-      scheme: uri.scheme,
-      host: uri.host,
-      port: uri.hasPort ? uri.port : null,
-      path: uri.path,
-    );
-    return 'TileFetchException: $message ($shown)';
-  }
+  String toString() =>
+      'TileFetchException: ${withoutSecrets(message)} (${shownUri(uri)})';
 }
 
 /// Downloads TileJSON documents and tiles.
@@ -127,7 +111,8 @@ class TileFetcher {
   // What was said about archives that cannot be shown: said once.
   static final _reported = <String>{};
 
-  /// [headers] with a `User-Agent`, where the platform lets us set one.
+  /// [headers] with a `User-Agent`, where the platform lets us set one: tile
+  /// servers ask for one that is not a library default.
   static Map<String, String> withUserAgent(Map<String, String> headers) {
     if (kIsWeb) return headers;
     for (final name in headers.keys) {
@@ -181,9 +166,11 @@ class TileFetcher {
     return ResolvedTileSource(
       urlTemplates: [
         // Templates may be relative to the document. Uri.resolve would
-        // percent-encode the braces, so only resolve when needed.
+        // percent-encode the braces, so only resolve when needed. Rows
+        // counted from the south (`tms`) are what `{-y}` stands for.
         for (final t in tiles.cast<String>())
-          t.contains('://') ? t : Uri.decodeFull(uri.resolve(t).toString()),
+          (t.contains('://') ? t : Uri.decodeFull(uri.resolve(t).toString()))
+              .replaceAll('{y}', json['scheme'] == 'tms' ? '{-y}' : '{y}'),
       ],
       minZoom: (json['minzoom'] as num?)?.toInt() ?? source.minZoom,
       maxZoom: (json['maxzoom'] as num?)?.toInt() ?? source.maxZoom,

@@ -4,6 +4,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import '../tiles/url_privacy.dart';
+
 /// Where one image sits in a sprite sheet.
 ///
 /// Plain data, so the index of a sheet can be handed to a background
@@ -186,10 +188,16 @@ class SpriteSheet {
       if (sheet == null) {
         throw http.ClientException(
           'No sprite sheet at this address',
-          Uri.parse(url),
+          shownUri(Uri.parse(url)),
         );
       }
       return sheet;
+    } on http.ClientException catch (error) {
+      // The text of the exception has the address, keys included.
+      throw http.ClientException(
+        withoutSecrets(error.message),
+        shownUri(error.uri ?? Uri.parse(url)),
+      );
     } finally {
       if (httpClient == null) client.close();
     }

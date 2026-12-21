@@ -3,8 +3,11 @@ import 'package:http/http.dart' as http;
 
 import '../camera/map_camera.dart';
 import '../tiles/tile_fetcher.dart';
+import '../tiles/url_privacy.dart';
 import '../tiles3d/tiles3d_renderer.dart' show TileRequestException;
 import 'map_layer.dart';
+
+export '../tiles/url_privacy.dart' show withoutSecrets;
 
 /// Something that happened while a map loads its data: what
 /// `MapController.events` reports.
@@ -95,7 +98,7 @@ final class MapLoadError extends MapEvent {
     return MapLoadError(
       message: withoutSecrets(message),
       layer: layer,
-      uri: uri == null ? null : _shown(uri),
+      uri: uri == null ? null : shownUri(uri),
       statusCode: status,
     );
   }
@@ -118,27 +121,6 @@ final class MapLoadError extends MapEvent {
       'MapLoadError($message${uri == null ? '' : ', $uri'}'
       '${layer == null ? '' : ', ${layer.runtimeType}'})';
 }
-
-// The address without what may hold a secret: the query, the fragment and
-// a user name with a password.
-Uri _shown(Uri uri) => Uri(
-  scheme: uri.scheme,
-  host: uri.host,
-  port: uri.hasPort ? uri.port : null,
-  path: uri.path,
-);
-
-// An address inside a message: its scheme, a user part, the rest up to
-// the query, and the query or fragment.
-final _address = RegExp(
-  r'([a-zA-Z][a-zA-Z0-9+.-]*://)(?:[^\s/?#@]*@)?([^\s?#]*)(?:[?#][^\s,)]*)?',
-);
-
-/// [text] with every address in it cut short of its user part, its query
-/// and its fragment, where keys and tokens are.
-@internal
-String withoutSecrets(String text) =>
-    text.replaceAllMapped(_address, (m) => '${m.group(1)}${m.group(2)}');
 
 // The status of an answer, as the fetcher writes it: "HTTP 404".
 int? _statusIn(String message) => int.tryParse(
