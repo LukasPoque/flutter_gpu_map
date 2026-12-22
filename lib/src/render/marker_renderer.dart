@@ -110,6 +110,9 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
   );
 
   @override
+  bool get hasHardEdges => false;
+
+  @override
   bool get isLoading =>
       (_material == null && !_materialFailed) || waitsForMarkers;
 

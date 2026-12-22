@@ -23,6 +23,7 @@ import '../layers/map_layer.dart';
 import '../layers/marker_layer.dart';
 import '../layers/vector_tile_layer.dart';
 import '../mvt/vector_tile.dart';
+import '../style/hard_edges.dart';
 import '../style/line_trims.dart';
 import '../style/map_style.dart';
 import '../style/sprite_sheet.dart';
@@ -67,6 +68,9 @@ class _TileMesh {
   MeshGeometry? extrusion;
   double tileSize = 1;
   int lastUsedFrame = 0;
+
+  /// The size of the meshes on the GPU in bytes.
+  int bytes = 0;
 
   /// 0..1: how far the buildings have risen out of the ground.
   double rise = 0;
@@ -129,6 +133,10 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   static const int _maxConcurrentFetches = 8;
   static final int _maxConcurrentBuilds = kIsWeb ? 1 : 3;
   static const int _maxMeshes = 160;
+
+  /// How much memory the meshes of tiles that are not drawn may take, in
+  /// bytes: dense data of the app has a few tiles of many megabytes each.
+  static const int _maxIdleBytes = 128 << 20;
   static const int _maxOverzoom = 22;
 
   late TileFetcher _fetcher;
@@ -425,6 +433,20 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   }
 
   bool _loading = true;
+
+  // For the style [_edgesOf]; there may be a style layer for every shape.
+  MapStyle? _edgesOf;
+  bool _hardEdges = true;
+
+  @override
+  bool get hasHardEdges {
+    if (layer.labelsOnly) return false;
+    if (!identical(_edgesOf, _style)) {
+      _edgesOf = _style;
+      _hardEdges = showHardEdges(_style.layers);
+    }
+    return _hardEdges;
+  }
 
   @override
   bool get isLoading => _loading;
@@ -910,9 +932,12 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         ),
         retainCpuData: false,
       );
+      mesh.bytes += flat.vertexCount * 72 + flat.indices.lengthInBytes;
     }
     final extrusion = data.extrusion;
     if (!extrusion.isEmpty) {
+      mesh.bytes +=
+          extrusion.vertexCount * 72 + extrusion.indices.lengthInBytes;
       mesh.extrusion = MeshGeometry.fromArrays(
         positions: extrusion.positions,
         normals: extrusion.normals,
@@ -1086,7 +1111,11 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       if (unused) _forget(old);
       return unused;
     });
-    if (_meshes.length <= _maxMeshes) {
+    var idleBytes = 0;
+    for (final mesh in _meshes.values) {
+      if (mesh.lastUsedFrame < _frame - 2) idleBytes += mesh.bytes;
+    }
+    if (_meshes.length <= _maxMeshes && idleBytes <= _maxIdleBytes) {
       // Still drop meshes of styles that are no longer current once their
       // replacements are on screen.
       _meshes.removeWhere((key, mesh) {
@@ -1103,8 +1132,13 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
       for (final mesh in _meshes.values)
         if (mesh.ready && mesh.lastUsedFrame < _frame - 2) mesh,
     ]..sort((a, b) => a.lastUsedFrame.compareTo(b.lastUsedFrame));
-    final excess = _meshes.length - _maxMeshes * 3 ~/ 4;
-    for (final mesh in candidates.take(excess)) {
+    var excess = _meshes.length <= _maxMeshes
+        ? 0
+        : _meshes.length - _maxMeshes * 3 ~/ 4;
+    for (final mesh in candidates) {
+      if (excess <= 0 && idleBytes <= _maxIdleBytes) break;
+      excess--;
+      idleBytes -= mesh.bytes;
       _meshes.remove((mesh.id, mesh.styleZoom, mesh.generation));
       _forget(mesh);
     }

@@ -31,6 +31,7 @@ import '../layers/vector_tile_layer.dart';
 import '../terrain/map_terrain.dart';
 import '../terrain/terrain_provider.dart';
 import '../tiles3d/cutout.dart';
+import 'edge_smoothing.dart';
 import 'map_attribution.dart';
 import 'hover_tracker.dart';
 import 'map_gestures.dart';
@@ -581,6 +582,9 @@ class _GpuMapState extends State<GpuMap>
   /// Finds the places of the labels of all layers together.
   final _labels = LabelPlacement();
 
+  /// Whether the scene is drawn with multisampling.
+  final _smoothing = EdgeSmoothing();
+
   @override
   void report(MapEvent event) {
     if (mounted) _controller.emit(event);
@@ -743,6 +747,19 @@ class _GpuMapState extends State<GpuMap>
       deltaSeconds,
     );
     if (labelsBusy) _frameRequested = true;
+    _smoothing.frame(
+      viewport,
+      _renderers,
+      deltaSeconds,
+      hasTerrain: terrain != null,
+    );
+    final antiAliasing = _smoothing.isOn
+        ? AntiAliasingMode.auto
+        : AntiAliasingMode.none;
+    if (_scene!.antiAliasingMode != antiAliasing) {
+      _scene!.antiAliasingMode = antiAliasing;
+    }
+    if (_smoothing.isSettling) _frameRequested = true;
     _updateHover(viewport);
     final busy =
         labelsBusy ||

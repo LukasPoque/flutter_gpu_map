@@ -209,6 +209,9 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
   bool _loading = true;
 
   @override
+  bool get hasHardEdges => false;
+
+  @override
   bool get isLoading => _loading;
 
   // The tile source that was last reported ready.
