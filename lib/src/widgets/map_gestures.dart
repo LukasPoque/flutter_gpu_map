@@ -315,6 +315,12 @@ class _MapGesturesState extends State<MapGestures> {
         ((_buttons & kSecondaryMouseButton) != 0 || keyboard.isControlPressed);
   }
 
+  /// [angle] in radians as the turn of at most half a circle it stands for.
+  /// Flutter reports the angle between two fingers as a difference that is
+  /// off by a full turn when the first finger is the left one.
+  static double _halfTurn(double angle) =>
+      angle - (angle / (2 * math.pi)).roundToDouble() * 2 * math.pi;
+
   void _onScaleUpdate(ScaleUpdateDetails details) {
     final focal = details.localFocalPoint;
     final itemDrag = _itemDrag;
@@ -339,6 +345,8 @@ class _MapGesturesState extends State<MapGestures> {
       return;
     }
 
+    final rotation = _halfTurn(details.rotation);
+
     // Two fingers moving straight up or down without spreading tilt the
     // camera; anything else pans, zooms and rotates.
     if (_mode == _TwoFingerMode.undecided) {
@@ -347,7 +355,7 @@ class _MapGesturesState extends State<MapGestures> {
       } else {
         final travel = focal - _startFocal;
         final spread = (details.scale - 1).abs();
-        final twist = details.rotation.abs();
+        final twist = rotation.abs();
         if (spread > 0.06 || twist > 0.12 || travel.dx.abs() > 14) {
           _mode = _TwoFingerMode.zoomRotate;
         } else if (travel.dy.abs() > 14) {
@@ -371,14 +379,14 @@ class _MapGesturesState extends State<MapGestures> {
       if (zoom != 0) _controller.zoomBy(zoom, focal: focal);
     }
     // Ignore the small twist that comes with every pinch.
-    if (_on.rotate && !_rotating && details.rotation.abs() > 0.14) {
+    if (_on.rotate && !_rotating && rotation.abs() > 0.14) {
       _rotating = true;
-      _lastRotation = details.rotation;
+      _lastRotation = rotation;
     }
     if (_rotating) {
-      final turn = details.rotation - _lastRotation;
+      final turn = _halfTurn(rotation - _lastRotation);
       _controller.rotateBy(-turn * 180 / math.pi, focal: focal);
-      _lastRotation = details.rotation;
+      _lastRotation = rotation;
     }
     _lastScale = details.scale;
     _lastFocal = focal;
