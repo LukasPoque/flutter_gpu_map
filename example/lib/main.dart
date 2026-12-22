@@ -563,6 +563,60 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     ];
   }
 
+  /// `&dots=200000`: that many small markers in made-up places around the
+  /// cities of Europe, colored by how far from the city they are.
+  List<MapPin> _dots = const [];
+
+  static List<MapPin> _cityDots(int count) {
+    const cities = [
+      (52.52, 13.40, 9), (53.55, 9.99, 5), (48.14, 11.58, 5), //
+      (50.94, 6.96, 6), (50.11, 8.68, 4), (48.86, 2.35, 12),
+      (45.76, 4.84, 4), (43.30, 5.37, 4), (44.84, -0.58, 3),
+      (51.51, -0.13, 12), (53.48, -2.24, 6), (55.86, -4.25, 3),
+      (53.35, -6.26, 3), (52.37, 4.90, 6), (50.85, 4.35, 5),
+      (47.38, 8.54, 3), (48.21, 16.37, 5), (50.08, 14.44, 4),
+      (52.23, 21.01, 5), (50.06, 19.94, 4), (47.50, 19.04, 4),
+      (45.46, 9.19, 7), (41.90, 12.50, 6), (40.85, 14.27, 5),
+      (40.42, -3.70, 8), (41.39, 2.17, 6), (38.72, -9.14, 5),
+      (55.68, 12.57, 4), (59.33, 18.07, 4), (59.91, 10.75, 3),
+      (44.43, 26.10, 4), (42.70, 23.32, 3), (37.98, 23.73, 5),
+      (44.79, 20.45, 3), (45.81, 15.98, 2), (54.69, 25.28, 2),
+    ];
+    const colors = [
+      MarkerIcon.dot(color: Color(0xFFFFF3B0), size: 9, borderWidth: 0),
+      MarkerIcon.dot(color: Color(0xFFFFC145), size: 8, borderWidth: 0),
+      MarkerIcon.dot(color: Color(0xFFFF6B35), size: 7, borderWidth: 0),
+      MarkerIcon.dot(color: Color(0xFFD7316B), size: 6, borderWidth: 0),
+      MarkerIcon.dot(color: Color(0xFF7B4BDB), size: 5, borderWidth: 0),
+    ];
+    final random = math.Random(3);
+    final drawn = [
+      for (final city in cities)
+        for (var i = 0; i < city.$3; i++) city,
+    ];
+    return [
+      for (var i = 0; i < count; i++)
+        () {
+          final (latitude, longitude, size) = drawn[i % drawn.length];
+          // Dense in the middle, thinner outside.
+          final far = -math.log(1 - random.nextDouble() * 0.998) / 6.2;
+          final distance = far * (0.7 + size * 0.09);
+          final angle = random.nextDouble() * 2 * math.pi;
+          return MapPin(
+            position: LatLng(
+              latitude + distance * math.sin(angle),
+              longitude +
+                  distance *
+                      math.cos(angle) /
+                      math.cos(latitude * math.pi / 180),
+            ),
+            icon: colors[math.min(4, (far * 9).floor())],
+            data: i,
+          );
+        }(),
+    ];
+  }
+
   /// `&bounds=1` keeps the whole view over Berlin, `&bounds=center` only
   /// the center of the camera; `&gestures=flat` leaves out turning and
   /// tilting, `&events=1` prints when the camera comes to rest.
@@ -1318,6 +1372,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
       int.tryParse(query['markers'] ?? '') ?? 0,
       draggable: _drag,
     );
+    _dots = _cityDots(int.tryParse(query['dots'] ?? '') ?? 0);
     _cluster = query['cluster'] != '0';
     _ignorePlacement = query['ignore'] == '1';
     if (query['models'] == '1') {
@@ -2420,6 +2475,12 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
           });
         },
         onClusterTap: _onClusterTap,
+      ),
+    if (_dots.isNotEmpty && !_photorealistic)
+      MarkerLayer(
+        markers: _dots,
+        onMarkerTap: (dot) =>
+            setState(() => _cacheStatus = 'Marker ${dot.data}'),
       ),
     if (_badges.isNotEmpty && !_photorealistic)
       MarkerLayer(
