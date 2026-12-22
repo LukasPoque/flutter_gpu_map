@@ -40,6 +40,10 @@ The app itself takes the same words (`map=gpu scene=lines n=1000`), and
 `picture=file.png` for a picture of the last frame, `still=1` for a camera
 that rests.
 
+On a computer with two graphics chips Windows gives the app the one in the
+processor; `card=fast` (for the app and for `tool/run.dart`) takes the
+graphics card.
+
 `dart tool/profile.dart map=gpu scene=markers n=10000` lists the functions
 that take the time of the UI thread; `at=setup` looks at the first seconds,
 `under=name` shows who calls a function.
@@ -91,6 +95,15 @@ Everything in view, same computer:
 | splats | 500 000 | 97 |
 | splats | 1 000 000 | 78 |
 | splats | 2 000 000 | 53 (1 GB) |
+
+Splats on the graphics card of the same computer (`card=fast`), an NVIDIA
+RTX 3070 Laptop held at 780 of its 2100 MHz by its power and heat limits:
+
+| Scene | Count | fps |
+| --- | --: | --: |
+| splats | 1 000 000 | 162 |
+| splats | 2 000 000 | 152 |
+| splats | 4 000 000 | 130 (1 GB) |
 
 * The graphics chip is the limit, not the UI thread, which needs about a
   millisecond per frame.

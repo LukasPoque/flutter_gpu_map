@@ -42,6 +42,7 @@ Future<void> main(List<String> args) async {
         'seconds=${options['seconds'] ?? 4}',
         'out=${out.path}',
         if (options['cluster'] case final value?) 'cluster=$value',
+        if (options['card'] case final value?) 'card=$value',
       ]);
       process
         ..stdout.drain<void>()

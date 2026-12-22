@@ -20,6 +20,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   flutter::DartProject project(L"data");
   // flutter_gpu_map renders with flutter_scene, which needs Flutter GPU.
   project.set_enable_flutter_gpu(true);
+  // On a computer with two graphics chips, use the fast one.
+  project.set_gpu_preference(flutter::GpuPreference::HighPerformancePreference);
 
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
