@@ -202,6 +202,19 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   /// say), replacing what is under it.
   int? _ionAsset;
 
+  /// `&cut=7`: the asset takes the place of everything within that many
+  /// meters of its middle, also when it is a scan as Gaussian splats, which
+  /// has no outline of its own.
+  double? _cut;
+  List<LatLng>? _cutOutline;
+
+  /// Whether Google's model comes through Cesium ion, which serves it also
+  /// where Google itself does not (the European Economic Area). With a token
+  /// of ion, unless `&google=key` asks for Google's own server.
+  bool _googleThroughIon = _ionToken.isNotEmpty;
+
+  bool get _hasGoogle => _googleKey.isNotEmpty || _ionToken.isNotEmpty;
+
   /// Whether the tilesets on top replace what is under them (`&replace=0`
   /// turns that off, to compare).
   bool _replace = true;
@@ -1211,7 +1224,10 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     // &tiles=quadtree&overlay=dragon
     // &tiles=google&asset=<Cesium ion asset id>
     _tileset = Tileset.values.asNameMap()[query['tiles']] ?? Tileset.city;
-    if (_tileset == Tileset.google && _googleKey.isEmpty) {
+    if (_googleKey.isNotEmpty && query['google'] == 'key') {
+      _googleThroughIon = false;
+    }
+    if (_tileset == Tileset.google && !_hasGoogle) {
       _tileset = Tileset.city;
     }
     _overlay = Tileset.values.asNameMap()[query['overlay']];
@@ -1219,6 +1235,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     _tilesetUrl = query['tileset'];
     if (_ionToken.isNotEmpty) _ionAsset = int.tryParse(query['asset'] ?? '');
     _replace = query['replace'] != '0';
+    _cut = number('cut');
     _offline = query['offline'] == '1';
     // &flat=1 keeps the map flat when zoomed out, instead of a globe.
     _flat = query['flat'] == '1';
@@ -1885,9 +1902,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
       _demo = demo;
       // Google's model is everywhere, so it is what shows this place in
       // 3D; the samples stand in one spot only.
-      if (demo == Demo.tiles3d &&
-          _googleKey.isNotEmpty &&
-          !_atSamples(camera.center)) {
+      if (demo == Demo.tiles3d && _hasGoogle && !_atSamples(camera.center)) {
         _tileset = Tileset.google;
       }
     });
@@ -2038,23 +2053,32 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     });
   }
 
-  Tiles3DLayer _tilesLayer(Tileset tileset) => tileset == Tileset.google
-      // Google's model has no features to tell apart.
-      ? Tiles3DLayer.google(
-          apiKey: _googleKey,
-          onTap: _onModelTap,
-          features: false,
-        )
-      : Tiles3DLayer(
-          url: tileset.url,
-          onTap: _onModelTap,
-          replaceBelow: _replace,
-          // The samples without a place on the globe are unit cubes: made
-          // 60 m wide and put beside the tower.
-          origin: tileset.local ? const LatLng(40.0420, -75.6131) : null,
-          scale: tileset.local ? 60 : 1,
-          heightOffset: tileset.heightOffset,
-        );
+  Tiles3DLayer _tilesLayer(Tileset tileset) => switch (tileset) {
+    // Google's model has no features to tell apart.
+    Tileset.google when _googleThroughIon => Tiles3DLayer.ion(
+      assetId: 2275207,
+      accessToken: _ionToken,
+      isGround: true,
+      maxLoadedTiles: 400,
+      onTap: _onModelTap,
+      features: false,
+    ),
+    Tileset.google => Tiles3DLayer.google(
+      apiKey: _googleKey,
+      onTap: _onModelTap,
+      features: false,
+    ),
+    _ => Tiles3DLayer(
+      url: tileset.url,
+      onTap: _onModelTap,
+      replaceBelow: _replace,
+      // The samples without a place on the globe are unit cubes: made
+      // 60 m wide and put beside the tower.
+      origin: tileset.local ? const LatLng(40.0420, -75.6131) : null,
+      scale: tileset.local ? 60 : 1,
+      heightOffset: tileset.heightOffset,
+    ),
+  };
 
   /// Whether the map is Google's model of the Earth, which needs no other
   /// ground under it.
@@ -2118,7 +2142,24 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
 
   bool _flyToAsset = false;
 
+  /// A circle on the ground, [radius] meters around [center].
+  static List<LatLng> _circle(LatLng center, double radius) {
+    final north = radius / 111320;
+    final east = north / math.cos(center.latitude * math.pi / 180);
+    return [
+      for (var a = 0.0; a < 2 * math.pi - 0.01; a += math.pi / 24)
+        LatLng(
+          center.latitude + north * math.sin(a),
+          center.longitude + east * math.cos(a),
+        ),
+    ];
+  }
+
   void _onAssetLoaded(Tileset3DInfo info) {
+    debugPrint('Asset: ${info.center}, ${info.height} m, ${info.radius} m');
+    if (_cut case final radius? when _cutOutline == null) {
+      setState(() => _cutOutline = _circle(info.center, radius));
+    }
     if (!_flyToAsset) return;
     _flyToAsset = false;
     _controller.flyTo(
@@ -2437,6 +2478,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
           assetId: asset,
           accessToken: _ionToken,
           replaceBelow: _replace,
+          footprint: _cutOutline,
           onLoaded: _onAssetLoaded,
           onTap: _onModelTap,
         ),
@@ -2613,6 +2655,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
                               onTileset: _pickTileset,
                               onOverlay: (value) =>
                                   setState(() => _overlay = value),
+                              hasGoogle: _hasGoogle,
                               onIonAsset: _ionToken.isEmpty
                                   ? null
                                   : _pickIonAsset,
@@ -3074,12 +3117,16 @@ class _TilesetButton extends StatelessWidget {
     required this.onTileset,
     required this.onOverlay,
     required this.onIonAsset,
+    required this.hasGoogle,
   });
 
   final Tileset tileset;
   final Tileset? overlay;
   final ValueChanged<Tileset> onTileset;
   final ValueChanged<Tileset?> onOverlay;
+
+  /// Whether there is a key for Google's model.
+  final bool hasGoogle;
 
   /// Opens the choice of a Cesium ion asset; null without an ion token.
   final VoidCallback? onIonAsset;
@@ -3089,7 +3136,7 @@ class _TilesetButton extends StatelessWidget {
     return MenuAnchor(
       menuChildren: [
         for (final value in Tileset.values)
-          if (value != Tileset.google || _googleKey.isNotEmpty)
+          if (value != Tileset.google || hasGoogle)
             RadioMenuButton<Tileset>(
               value: value,
               groupValue: tileset,
