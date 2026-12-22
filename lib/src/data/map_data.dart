@@ -175,10 +175,22 @@ class MapData {
     attribution: attribution,
   );
 
-  late final List<ProjectedFeature> _projected = [
-    for (var i = 0; i < features.length; i++)
-      ProjectedFeature.of(features[i], i),
-  ];
+  // The features laid out on the flat map, as far as that was done yet.
+  final _layout = <ProjectedFeature>[];
+
+  // Lays out the next features, until [turn] is over.
+  bool _project(Stopwatch? turn) {
+    for (var i = _layout.length; i < features.length; i++) {
+      if (turn != null && i % 64 == 63 && _isOver(turn)) return false;
+      _layout.add(ProjectedFeature.of(features[i], i));
+    }
+    return true;
+  }
+
+  List<ProjectedFeature> get _projected {
+    _project(null);
+    return _layout;
+  }
 
   // Everything but the points, which are clustered.
   late final List<ProjectedFeature> _shapes = [
@@ -215,17 +227,17 @@ class MapData {
     );
   }();
 
-  final _byZoom = <int, List<ProjectedFeature>>{};
+  final _byZoom = <int, ProjectedFeatures>{};
 
   /// What the tiles of zoom [zoom] are cut from.
-  Iterable<ProjectedFeature> featuresAt(int zoom) {
+  ProjectedFeatures featuresAt(int zoom) {
     final clusters = _clusters;
-    if (clusters == null) return _projected;
+    if (clusters == null) return _byZoom[0] ??= ProjectedFeatures(_projected);
     final level = zoom.clamp(0, clusters.options.maxZoom + 1);
-    return _byZoom[level] ??= [
+    return _byZoom[level] ??= ProjectedFeatures([
       ..._shapes,
       ...clusterFeatures(clusters, level, _projected, _owner),
-    ];
+    ]);
   }
 
   /// The zoom at which the cluster with the property `cluster_id` of
@@ -243,10 +255,40 @@ class MapData {
   }
 
   /// The vector tile [id] of the data, or null when nothing of it is there.
-  Future<Uint8List?> tile(TileId id) async {
-    // Tiles are asked for in bursts: let frames through between them.
+  Future<Uint8List?> tile(TileId id) {
+    final tile = _last.then((_) => _cut(id));
+    // The next one waits for this one, however it ends.
+    _last = tile.then((_) {}, onError: (_) {});
+    return tile;
+  }
+
+  // The tiles are cut one after the other, in turns of two milliseconds:
+  // they are asked for in bursts, and frames have to get through between the
+  // turns.
+  Future<void> _last = Future.value();
+  static const _turn = 2000;
+
+  static bool _isOver(Stopwatch turn) => turn.elapsedMicroseconds >= _turn;
+
+  static Future<void> _nextTurn(Stopwatch turn) async {
     await Future<void>.delayed(Duration.zero);
-    return encodeVectorTile(sliceFeatures(featuresAt(id.z), id));
+    turn.reset();
+  }
+
+  Future<Uint8List?> _cut(TileId id) async {
+    final turn = Stopwatch()..start();
+    await _nextTurn(turn);
+    while (!_project(turn)) {
+      await _nextTurn(turn);
+    }
+    final near = featuresAt(id.z).near(id);
+    final writer = VectorTileWriter();
+    for (var i = 0; i < near.length; i++) {
+      if (i % 16 == 15 && _isOver(turn)) await _nextTurn(turn);
+      sliceFeature(near[i], id, writer.add);
+    }
+    if (_isOver(turn)) await _nextTurn(turn);
+    return writer.finish();
   }
 
   /// The feature a feature of a tile of this data was cut from, by its

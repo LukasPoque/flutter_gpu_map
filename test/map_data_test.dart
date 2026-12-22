@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/painting.dart' show Color;
@@ -366,6 +367,102 @@ void main() {
       expect(around.toSet(), {0.0, 10.0});
       expect(clipRing([20, 20, 30, 20, 30, 30], 0, 10), isEmpty);
       expect(clipRing([1, 1, 2, 1, 2, 2], 0, 10), [1, 1, 2, 1, 2, 2]);
+    });
+  });
+
+  group('cutting in turns', () {
+    test('a long line is cut the same with and without its stretches', () {
+      final random = math.Random(4);
+      final points = <double>[];
+      var x = 5.0, y = 5.0;
+      for (var i = 0; i < 5000; i++) {
+        points
+          ..add(x += random.nextDouble() * 2 - 1)
+          ..add(y += random.nextDouble() * 2 - 1);
+      }
+      final along = [for (var i = 0; i < 5000; i++) i / 4999];
+      final line = ProjectedFeature(GeometryType.lineString, [
+        Float64List.fromList(points),
+      ], const {});
+      final whole = clipLineAlong(points, along, 0, 10);
+      final quick = clipLineAlong(
+        points,
+        along,
+        0,
+        10,
+        stretches: line.stretchesOf(0),
+      );
+      expect(whole, isNotEmpty);
+      expect(quick, hasLength(whole.length));
+      for (var i = 0; i < whole.length; i++) {
+        expect(quick[i].points, whole[i].points);
+        expect(quick[i].start, whole[i].start);
+        expect(quick[i].end, whole[i].end);
+      }
+    });
+
+    test('a corner without a place ends a line, and the rest is drawn', () {
+      expect(clipLine([1, 1, 2, 2, double.nan, 3, 4, 4, 5, 5], 0, 10), [
+        [1, 1, 2, 2],
+        [4, 4, 5, 5],
+      ]);
+    });
+
+    test('only what is near a tile is looked at, in its order', () {
+      final data = MapData([
+        MapFeature.point(const LatLng(50, 10)),
+        MapFeature.point(const LatLng(-50, -10)),
+        MapFeature.point(const LatLng(51, 11)),
+        // On past the antimeridian, and right on it.
+        MapFeature.line(const [LatLng(-10, 170), LatLng(-10, 190)]),
+        MapFeature.line(const [LatLng(-10, -190), LatLng(-10, -170)]),
+        MapFeature.point(const LatLng(-20, 180)),
+      ]);
+      List<Object?> near(TileId id) => [
+        for (final feature in data.featuresAt(id.z).near(id))
+          feature.properties[ProjectedFeature.indexProperty],
+      ];
+      expect(near(const TileId(1, 1, 0)), [0, 2]);
+      expect(near(const TileId(4, 0, 8)), [3, 4, 5]);
+      expect(near(const TileId(4, 15, 8)), [3, 4, 5]);
+      expect(near(const TileId(4, 8, 8)), isEmpty);
+    });
+
+    test('tiles asked for at once are those asked for one by one', () async {
+      List<MapFeature> features() => [
+        for (var i = 0; i < 3000; i++)
+          MapFeature.point(
+            LatLng(-60 + i % 120, -170 + i / 9),
+            properties: {'n': i, 'half': i / 2, 'even': i.isEven},
+          ),
+      ];
+      final ids = [
+        for (var x = 0; x < 4; x++)
+          for (var y = 0; y < 4; y++) TileId(2, x, y),
+      ];
+      final data = MapData(features());
+      final together = await Future.wait(ids.map(data.tile));
+      final other = MapData(features());
+      for (var i = 0; i < ids.length; i++) {
+        expect(together[i], await other.tile(ids[i]), reason: '${ids[i]}');
+      }
+    });
+
+    test('frames get through while a tile is cut', () async {
+      final data = MapData([
+        for (var i = 0; i < 40000; i++)
+          MapFeature.point(LatLng(i % 80, i % 170), properties: {'n': i}),
+      ]);
+      var turns = 0, done = false;
+      final tile = data.tile(const TileId(0, 0, 0)).whenComplete(() {
+        done = true;
+      });
+      while (!done) {
+        await Future<void>.delayed(Duration.zero);
+        turns++;
+      }
+      expect(await tile, isNotNull);
+      expect(turns, greaterThan(5));
     });
   });
 

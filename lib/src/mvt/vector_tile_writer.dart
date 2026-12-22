@@ -25,17 +25,34 @@ class TileFeature {
   final int? id;
 }
 
+/// Bytes that grow, written as protobuf. Written to directly: a tile of
+/// own data may have tens of thousands of features.
 class _Pbf {
-  final BytesBuilder _out = BytesBuilder(copy: false);
+  Uint8List _bytes = Uint8List(256);
+  int length = 0;
+
+  void clear() => length = 0;
+
+  void _room(int more) {
+    final needed = length + more;
+    if (needed <= _bytes.length) return;
+    var size = _bytes.length * 2;
+    while (size < needed) {
+      size *= 2;
+    }
+    _bytes = Uint8List(size)..setRange(0, length, _bytes);
+  }
 
   // By division, so that it holds on the web too, where shifts are 32 bits.
   void varint(int value) {
+    // A number of 64 bits takes ten bytes.
+    _room(10);
     var v = value;
     while (v >= 0x80) {
-      _out.addByte((v % 0x80) | 0x80);
+      _bytes[length++] = (v % 0x80) | 0x80;
       v = v ~/ 0x80;
     }
-    _out.addByte(v);
+    _bytes[length++] = v;
   }
 
   void intField(int field, int value) {
@@ -46,17 +63,28 @@ class _Pbf {
   void bytesField(int field, List<int> bytes) {
     varint((field << 3) | 2);
     varint(bytes.length);
-    _out.add(bytes);
+    _room(bytes.length);
+    _bytes.setRange(length, length + bytes.length, bytes);
+    length += bytes.length;
+  }
+
+  void field(int field, _Pbf message) {
+    varint((field << 3) | 2);
+    varint(message.length);
+    _room(message.length);
+    _bytes.setRange(length, length + message.length, message._bytes);
+    length += message.length;
   }
 
   void doubleField(int field, double value) {
     varint((field << 3) | 1);
-    _out.add(
-      (ByteData(8)..setFloat64(0, value, Endian.little)).buffer.asUint8List(),
-    );
+    _room(8);
+    ByteData.sublistView(_bytes).setFloat64(length, value, Endian.little);
+    length += 8;
   }
 
-  Uint8List take() => _out.toBytes();
+  /// A copy of what was written.
+  Uint8List take() => _bytes.sublist(0, length);
 }
 
 int _zigzag(int n) => n < 0 ? -2 * n - 1 : 2 * n;
@@ -79,8 +107,7 @@ Uint8List _value(Object value) {
   return out.take();
 }
 
-List<int> _geometry(TileFeature feature) {
-  final out = _Pbf();
+void _geometry(TileFeature feature, _Pbf out) {
   var cx = 0, cy = 0;
   void point(Int32List path, int i) {
     final x = path[i], y = path[i + 1];
@@ -113,7 +140,6 @@ List<int> _geometry(TileFeature feature) {
     // Rings are closed by a command of their own.
     if (feature.type == GeometryType.polygon) out.varint(7 | (1 << 3));
   }
-  return out.take();
 }
 
 /// Writes [features] as a vector tile (Mapbox Vector Tile format) with one
@@ -123,43 +149,80 @@ Uint8List? encodeVectorTile(
   String layer = '',
   int extent = 4096,
 }) {
-  if (features.isEmpty) return null;
-  final body = _Pbf()
-    ..intField(15, 2)
-    ..bytesField(1, utf8.encode(layer));
-  final keys = <String, int>{};
-  final values = <Object, int>{};
-  final valueBytes = <Uint8List>[];
-  for (final feature in features) {
-    final tags = _Pbf();
+  final tile = VectorTileWriter(layer: layer, extent: extent);
+  features.forEach(tile.add);
+  return tile.finish();
+}
+
+/// Writes a vector tile with one layer, a feature at a time.
+class VectorTileWriter {
+  /// Creates a writer of a tile whose layer is named [layer].
+  VectorTileWriter({String layer = '', this.extent = 4096}) {
+    _body
+      ..intField(15, 2)
+      ..bytesField(1, utf8.encode(layer));
+  }
+
+  /// The size of the tile in its own units.
+  final int extent;
+
+  final _body = _Pbf();
+  final _keys = <String, int>{};
+  // 1 and 1.0 are different values of a tile, and equal keys of a map.
+  final _integers = <int, int>{};
+  final _others = <Object, int>{};
+  final _values = <Uint8List>[];
+  // Used again for every feature.
+  final _message = _Pbf(), _tags = _Pbf(), _path = _Pbf();
+  bool _empty = true;
+
+  int _indexOf(Object value) {
+    final (Map<Object, int> known, Object key) = switch (value) {
+      // On the web 1.0 is an int as well, and written as one.
+      final int number => (_integers, number),
+      final String text => (_others, text),
+      _ => (_others, (value.runtimeType, value)),
+    };
+    final index = known[key];
+    if (index != null) return index;
+    _values.add(_value(value));
+    return known[key] = _values.length - 1;
+  }
+
+  /// Adds [feature] to the tile.
+  void add(TileFeature feature) {
+    _empty = false;
+    _tags.clear();
     for (final entry in feature.properties.entries) {
       final value = entry.value;
       if (value == null) continue;
-      tags.varint(keys[entry.key] ??= keys.length);
-      // 1 and 1.0 are different values of a tile, and equal keys of a map.
-      final key = (value.runtimeType, value);
-      var index = values[key];
-      if (index == null) {
-        index = values[key] = valueBytes.length;
-        valueBytes.add(_value(value));
-      }
-      tags.varint(index);
+      _tags
+        ..varint(_keys[entry.key] ??= _keys.length)
+        ..varint(_indexOf(value));
     }
-    final message = _Pbf();
+    _path.clear();
+    _geometry(feature, _path);
+    _message.clear();
     final id = feature.id;
-    if (id != null && id >= 0) message.intField(1, id);
-    message
-      ..bytesField(2, tags.take())
+    if (id != null && id >= 0) _message.intField(1, id);
+    _message
+      ..field(2, _tags)
       ..intField(3, feature.type.index)
-      ..bytesField(4, _geometry(feature));
-    body.bytesField(2, message.take());
+      ..field(4, _path);
+    _body.field(2, _message);
   }
-  for (final key in keys.keys) {
-    body.bytesField(3, utf8.encode(key));
+
+  /// The bytes of the tile, or null when nothing was added. The writer is
+  /// done then.
+  Uint8List? finish() {
+    if (_empty) return null;
+    for (final key in _keys.keys) {
+      _body.bytesField(3, utf8.encode(key));
+    }
+    for (final value in _values) {
+      _body.bytesField(4, value);
+    }
+    _body.intField(5, extent);
+    return (_Pbf()..field(3, _body)).take();
   }
-  for (final value in valueBytes) {
-    body.bytesField(4, value);
-  }
-  body.intField(5, extent);
-  return (_Pbf()..bytesField(3, body.take())).take();
 }
