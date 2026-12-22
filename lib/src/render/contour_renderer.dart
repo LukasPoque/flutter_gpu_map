@@ -198,6 +198,9 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
   bool _loading = true;
 
   @override
+  bool get hasHardEdges => false;
+
+  @override
   bool get isLoading => _loading;
 
   // The elevation source that was last reported ready.

@@ -79,6 +79,11 @@
   `CircleStyle` on the points of a line needs.
 * Circles are one square each, cut round by the graphics chip, and round
   corners of thin lines take fewer triangles.
+* Flat maps of image tiles, lines, circles and markers are drawn without
+  multisampling, which they do not need. Maps with buildings, terrain, the
+  globe, the horizon or areas without an outline still use it. A custom layer
+  that does not need it says so with `MapLayerRenderer.hasHardEdges`.
+* The map keeps at most 128 MB of tiles that are not in view.
 
 ## 0.2.0
 

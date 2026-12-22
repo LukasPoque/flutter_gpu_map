@@ -231,6 +231,13 @@ abstract class MapLayerRenderer<T extends MapLayer> {
   /// failed to load is not waited for. False by default.
   bool get isLoading => false;
 
+  /// Whether edges of triangles show in what this layer draws, so that the
+  /// map has to smooth them (multisampling, which costs much on a graphics
+  /// chip without memory of its own). True by default. A layer that draws
+  /// only pictures without visible edges, or fades its edges out in its
+  /// material, answers false: a flat map of such layers is drawn faster.
+  bool get hasHardEdges => true;
+
   /// The credit line this layer's data requires, if any.
   String? get attribution => null;
 
