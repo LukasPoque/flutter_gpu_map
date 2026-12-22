@@ -22,7 +22,8 @@ Pose poseAt(double seconds) => (
 class SceneData {
   SceneData._(this.scene, this.count, this.spread, this.tiles, this.icon);
 
-  /// `tiles`, `markers`, `circles`, `moving`, `lines`, `track`, `polygons`.
+  /// `tiles`, `markers`, `circles`, `moving`, `lines`, `track`, `polygons`,
+  /// `splats`.
   final String scene;
   final int count;
   final double spread;
@@ -99,6 +100,38 @@ class SceneData {
           ),
       ],
   ];
+
+  /// A hill of [count] Gaussian splats in the `.splat` format, 6 km wide,
+  /// about twelve of them over each other everywhere, as in a scan.
+  late final Uint8List splats = () {
+    const radius = 3000.0, bytes = 32;
+    final random = math.Random(7);
+    final out = ByteData(count * bytes);
+    final size = 1.4 * radius / math.sqrt(count);
+    for (var i = 0; i < count; i++) {
+      final far = radius * math.sqrt(random.nextDouble());
+      final turn = random.nextDouble() * 2 * math.pi;
+      final numbers = [
+        far * math.cos(turn),
+        // The format has its y axis down.
+        -600 * math.exp(-far * far / 1e6) - 100,
+        far * math.sin(turn),
+        size,
+        size * 0.3,
+        size * (0.5 + random.nextDouble()),
+      ];
+      for (final (n, value) in numbers.indexed) {
+        out.setFloat32(i * bytes + n * 4, value, Endian.little);
+      }
+      out
+        ..setUint8(i * bytes + 24, random.nextInt(120))
+        ..setUint8(i * bytes + 25, 90 + random.nextInt(120))
+        ..setUint8(i * bytes + 26, random.nextInt(90))
+        ..setUint8(i * bytes + 27, 120 + random.nextInt(135))
+        ..setUint32(i * bytes + 28, 0x808080ff, Endian.little);
+    }
+    return Uint8List.sublistView(out);
+  }();
 
   static double _reach(int corner) => corner.isEven ? 1 : 0.7;
 
