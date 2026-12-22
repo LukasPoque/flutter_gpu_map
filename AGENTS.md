@@ -4093,7 +4093,9 @@ with its tiles loaded. The bridge is the Stillwater Lift Bridge in Minnesota:
 Gaussian splats trained from the photo set of Matt1Up (CC BY 4.0, credited in
 the README and in the picture), without its water and haze, moved by 2 m to
 Google's model, tiled by Cesium ion and shown on top of Google's 3D Tiles. The
-scene before it is the same place without the scan. `doc/social_preview.png` (1280 × 640) is the picture of the
+scene before it is the same place without the scan.
+`doc/images/splats_replace.webp` has the frames of these two scenes alone, for
+the section about splats. `doc/social_preview.png` (1280 × 640) is the picture of the
 repository in link previews: it is uploaded by hand in the settings of the
 repository on GitHub.
 
