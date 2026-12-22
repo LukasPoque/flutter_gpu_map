@@ -1197,6 +1197,49 @@ void main() {
       expect(renderer.isLoading, isFalse);
     });
 
+    test('lowers the layers below to its ground, or cuts them', () async {
+      final host = _HostOverMeshes({
+        '/tileset.json': utf8.encode(_tileset('0.glb')),
+        '/0.glb': _splatGlb([
+          for (var x = -5.0; x <= 5; x += 0.25)
+            for (var z = -5.0; z <= 5; z += 0.25)
+              _Splat([x, 2, z], scale: const [0.2, 0.2, 0.2]),
+        ]),
+      });
+      final renderer = Tiles3DRenderer(
+        const Tiles3DLayer(url: 'https://city.test/tileset.json'),
+      )..attach(host);
+      addTearDown(renderer.dispose);
+      await drawUntil(renderer, host, () => renderer.debugCutouts.isNotEmpty);
+      final stretch = 1 / math.cos(_munich.latitude * math.pi / 180);
+      final cutout = renderer.debugCutouts.single;
+      final x = WebMercator.xFromLng(_munich.longitude);
+      final y = WebMercator.yFromLat(_munich.latitude);
+      expect(cutout.floor!.at(x, y) / stretch, closeTo(1.8, 0.1));
+      expect(
+        (cutout.maxX - cutout.minX) * WebMercator.worldSize / stretch,
+        closeTo(10, 0.7),
+      );
+
+      renderer.updateLayer(
+        const Tiles3DLayer(
+          url: 'https://city.test/tileset.json',
+          cutBelow: true,
+        ),
+      );
+      await drawUntil(renderer, host, () => renderer.debugCutouts.isNotEmpty);
+      expect(renderer.debugCutouts.single.floor, isNull);
+
+      renderer.updateLayer(
+        const Tiles3DLayer(
+          url: 'https://city.test/tileset.json',
+          replaceBelow: false,
+        ),
+      );
+      host.draw(renderer);
+      expect(renderer.debugCutouts, isEmpty);
+    });
+
     test('reports broken splats once', () async {
       final asked = <String>[];
       final spz = _packed(_spz(const []))..[0] = 0;
@@ -1221,6 +1264,24 @@ void main() {
       expect(asked.where((path) => path == '/0.glb'), hasLength(1));
     });
   });
+}
+
+/// A map with a mesh tileset under the layer.
+class _HostOverMeshes extends LoadingHost {
+  _HostOverMeshes(Map<String, Uint8List> files)
+    : super(
+        MockClient(
+          (request) async =>
+              http.Response.bytes(files[request.url.path] ?? const [], 200),
+        ),
+      ) {
+    controller
+      ..attach(const Size(800, 600), minZoom: 0, maxZoom: 22, maxPitch: 60)
+      ..jumpTo(const MapCamera(center: _munich, zoom: 19));
+  }
+
+  @override
+  bool hasCuttableBelow(_) => true;
 }
 
 List<Node> _splatNodes(Node node) => [

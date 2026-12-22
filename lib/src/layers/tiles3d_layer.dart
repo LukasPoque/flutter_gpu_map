@@ -98,6 +98,7 @@ class Tiles3DLayer extends MapLayer {
     this.moveCameraOnLoad = false,
     this.isGround = false,
     this.replaceBelow = true,
+    this.cutBelow = false,
     this.footprint,
     this.footprintInset = 0,
     this.pointSize = 3,
@@ -130,6 +131,7 @@ class Tiles3DLayer extends MapLayer {
     this.moveCameraOnLoad = false,
     this.isGround = false,
     this.replaceBelow = true,
+    this.cutBelow = false,
     this.footprint,
     this.footprintInset = 0,
     this.pointSize = 3,
@@ -166,6 +168,7 @@ class Tiles3DLayer extends MapLayer {
     this.moveCameraOnLoad = false,
     this.isGround = true,
     this.replaceBelow = true,
+    this.cutBelow = false,
     this.footprint,
     this.footprintInset = 0,
     this.pointSize = 3,
@@ -209,10 +212,20 @@ class Tiles3DLayer extends MapLayer {
   /// under them. What lies lower already stays, and shows through holes.
   final bool replaceBelow;
 
+  /// With [replaceBelow]: cuts a hole into the layers below, instead of
+  /// lowering them to just under this tileset. Nothing of them is left inside
+  /// the outline then, whatever its height, and the background of the map
+  /// shows through holes and thin places of this tileset. For a pit, say,
+  /// whose survey has gaps: where nothing was surveyed, the ground from
+  /// before the digging would lie over it.
+  final bool cutBelow;
+
   /// The outline of the area [replaceBelow] works in. Null (the default)
   /// takes the ground that the models of the tileset cover, read from its
   /// coarsest tiles once they are loaded; point clouds and instanced models
-  /// (trees) do not count, they stand on the ground.
+  /// (trees) do not count, they stand on the ground. Of Gaussian splats the
+  /// dense ones count, and what stands on their ground (a statue, a car) does
+  /// not hold up the ground of the layers below it.
   final List<LatLng>? footprint;
 
   /// With the outline taken from the models: how many meters to draw it in,

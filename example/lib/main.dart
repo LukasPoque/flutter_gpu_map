@@ -202,9 +202,9 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   /// say), replacing what is under it.
   int? _ionAsset;
 
-  /// `&cut=7`: the asset takes the place of everything within that many
-  /// meters of its middle, also when it is a scan as Gaussian splats, which
-  /// has no outline of its own.
+  /// `&cut=7`: cuts a hole into what is under the asset, that many meters
+  /// around its middle, instead of lowering it; with 0 along the outline of
+  /// the asset.
   double? _cut;
   List<LatLng>? _cutOutline;
 
@@ -2157,7 +2157,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
 
   void _onAssetLoaded(Tileset3DInfo info) {
     debugPrint('Asset: ${info.center}, ${info.height} m, ${info.radius} m');
-    if (_cut case final radius? when _cutOutline == null) {
+    if (_cut case final radius? when radius > 0 && _cutOutline == null) {
       setState(() => _cutOutline = _circle(info.center, radius));
     }
     if (!_flyToAsset) return;
@@ -2479,6 +2479,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
           accessToken: _ionToken,
           replaceBelow: _replace,
           footprint: _cutOutline,
+          cutBelow: _cut != null,
           onLoaded: _onAssetLoaded,
           onTap: _onModelTap,
         ),

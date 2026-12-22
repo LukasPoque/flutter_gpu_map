@@ -127,7 +127,7 @@ flutter run -d macos --dart-define-from-file=../.env \
 
 `tiles=google` starts on Google's tiles, `asset=<id>` puts a Cesium ion
 asset on top (a mesh, a point cloud or Gaussian splats), `cut=<meters>` cuts
-what is under it away in a circle of that radius, and `replace=0` leaves
+a hole of that radius into what is under it instead of lowering it, and `replace=0` leaves
 what is under that asset in place, to compare. Without the keys the menu entries are left
 out.
 
