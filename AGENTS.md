@@ -48,6 +48,7 @@ What it draws:
 | Terrain | Real ground heights from elevation tiles; every layer follows the ground |
 | Hillshade, contours | Shaded relief and contour lines with their heights, traced from elevation tiles |
 | 3D Tiles | OGC 3D Tiles 1.0 and 1.1, Cesium ion assets, Google's Photorealistic 3D Tiles, point clouds; a later tileset replaces the earlier ones where it stands |
+| Gaussian splats | Photo-realistic scans, streamed from 3D Tiles (glTF with `KHR_gaussian_splatting`, plain or as SPZ), or one file as a 3D model (`.spz`, `.ply`, `.splat`, glTF) |
 | Globe | Zoomed out, the same map on a sphere |
 | Sky | A sky above the horizon of a tilted map: built in, or any sky of flutter_scene |
 | Circles, heatmap | Points as circles, and the density of points as a heatmap |
@@ -78,7 +79,7 @@ State: version 0.2.0.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 1286 tests, no GPU and no network needed |
+| Tests | `test/`, 1322 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 | Performance | `benchmark/`: the map measured beside flutter_map (6.12) |
@@ -138,6 +139,8 @@ lib/src/
                               the markers drawn without tiles and their atlas
   terrain/                    elevation tiles, terrain provider and mesh,
                               hillshade, contour tracing
+  splats/                     Gaussian splats: SPZ, PLY and glTF readers, their
+                              place on the map, hits, the wait for sorting
   tiles3d/                    3D Tiles: tile tree, implicit tiling, content
                               decoders, Draco point clouds, selection,
                               renderer, footprints and cutouts, ECEF math, ion
@@ -209,6 +212,9 @@ Where things are, by task:
 | 3D Tiles tree and placement | `lib/src/tiles3d/tileset.dart` |
 | 3D Tiles: what to load and draw | `lib/src/tiles3d/tile_selection.dart` |
 | 3D Tiles file formats | `lib/src/tiles3d/tile_content.dart`, `draco_points.dart` |
+| Gaussian splats: files, glTF extensions | `lib/src/splats/splat_files.dart`, `spz.dart`, `gltf_splats.dart` |
+| Gaussian splats: placement, view-dependent color, hits | `lib/src/splats/splat_placement.dart`, `splat_hit.dart` |
+| Gaussian splats: what is given to the engine | `lib/src/splats/packed_splats.dart` |
 | 3D Tiles drawing, Google sessions, credits | `lib/src/tiles3d/tiles3d_renderer.dart` |
 | Addresses of the files of a tileset or model, which server gets a key | `lib/src/tiles3d/tile_uri.dart` |
 | Trying failed downloads again | `lib/src/render/retry.dart` |
@@ -920,6 +926,7 @@ What is read of 3D Tiles 1.0 and 1.1:
 | Tile trees | explicit, nested tilesets, and implicit quadtrees and octrees with `.subtree` files |
 | Content | `.b3dm`, `.i3dm` (instanced models), `.pnts` (point clouds, also Draco-compressed as Cesium ion writes them), `.cmpt`, `.glb`, `.gltf`; several contents per tile |
 | glTF | Draco and meshopt compression, KTX2 / Basis textures, WebP, quantized meshes, unlit materials, `CESIUM_RTC`, models placed in Earth coordinates (kept exact to the millimeter) |
+| Gaussian splats | glTF with `KHR_gaussian_splatting`: plain attributes, or compressed with `KHR_gaussian_splatting_compression_spz_2` (SPZ versions 1 to 3), beside or without meshes |
 | Bounding volumes | box, region, sphere; viewer request volumes |
 | Refinement | `ADD` and `REPLACE`, by screen space error |
 
@@ -928,6 +935,19 @@ What is read of 3D Tiles 1.0 and 1.1:
 ```dart
 const Tiles3DLayer.ion(assetId: 96188, accessToken: '...')
 ```
+
+**Gaussian splats.** A scan made of soft, colored ellipsoids that look like
+a photograph from every side. Splats in 3D Tiles are streamed like every
+other tileset, by level of detail and only where the user looks, so this is
+the way to show a large scan. Cesium ion makes such tilesets. Nothing has to
+be set:
+
+```dart
+Tiles3DLayer(url: 'https://example.com/scan/tileset.json', onTap: print)
+```
+
+One small scan in a file of its own is shown with a `ModelLayer` (4.25). A
+tap hits a splat where it is mostly opaque.
 
 **Google's Photorealistic 3D Tiles.** Needs a Google Maps Platform key with
 the [Map Tiles API](https://developers.google.com/maps/documentation/tile/3d-tiles)
@@ -2421,7 +2441,7 @@ ModelLayer(
 
 | `MapModel` | Default | |
 | --- | --- | --- |
-| `source` | | The file: `ModelSource.url(url, headers:)`, `.asset(name, bundle:)` or `.bytes(bytes)` (compared by identity). A `.glb` file, or a `.gltf` file and the files it names: next to it (on the server, among the assets), or at an absolute address (the source's `headers` go to the model's own server only). |
+| `source` | | The file: `ModelSource.url(url, headers:)`, `.asset(name, bundle:)` or `.bytes(bytes)` (compared by identity). A `.glb` file, or a `.gltf` file and the files it names: next to it (on the server, among the assets), or at an absolute address (the source's `headers` go to the model's own server only). Or a file of Gaussian splats: `.spz`, `.ply`, `.splat` (see below). |
 | `position` | | Where the origin of the model stands. |
 | `altitude`, `altitudeMode` | 0, `ground` | Meters above the ground (terrain, a 3D Tiles ground such as Google's, or the flat map), or with `AltitudeMode.sea` above sea level (on a 3D Tiles ground: above the ellipsoid, which its heights are). Exaggerated with `MapTerrain.exaggeration`, as the terrain is. |
 | `heading` | 0 | The direction its front faces, degrees clockwise from north. The front is glTF's `+z`; a model made facing another way needs that turn added. |
@@ -2457,6 +2477,28 @@ growing delay. A file that a `.gltf` file names and that cannot be read
 fails the model the same way, also a picture, for which the importer would
 draw a placeholder. A file no model uses any more is kept for a while,
 four of them, for models that come back.
+
+**Gaussian splats.** A source can be a scan as Gaussian splats:
+
+```dart
+MapModel(
+  source: const ModelSource.url('https://example.com/statue.spz'),
+  position: const LatLng(52.4750, 13.4030),
+  altitude: 6,      // the origin of a scan often lies above its ground
+  scale: 6,         // and its unit is often no meter
+)
+```
+
+The bytes tell the kind of the file: `.spz` (versions 1 to 3), the `.ply`
+that 3D Gaussian Splatting writes, or glTF with `KHR_gaussian_splatting`.
+A `.splat` file has no mark, so its address or asset name has to end in
+`.splat`. `.spz` files are read with `y` up, `.ply` and `.splat` files with
+`y` down, as their tools write them; `pitch` and `roll` correct a scan that
+lies otherwise. The whole file is loaded and drawn, the surroundings that a
+scan caught too. Taps, dragging, `minPixelSize`, the cache and region
+downloads work as for other models. The copies of a scan share its data, but
+every copy is sorted and drawn by itself. A large scan is better streamed as
+3D Tiles (4.8).
 
 **Where they show.** Models stand on the terrain and on a 3D Tiles layer
 that is the ground of the map. They are lit by the map's light (an even
@@ -2932,6 +2974,8 @@ bounds are those of the flat map.
 * `tile_uri.dart`: resolves the files a tileset or a `.gltf` file names,
   and passes the query of the base on to the same server only.
 * `surface.dart`, `cutout.dart`: footprints and floors for replacing layers.
+* Gaussian splats of a tile (`separateSplats` in `tile_content.dart`) take a
+  way of their own, see 5.23.
 
 **Placing a round-Earth model on a flat map.** A tile up to 2.5 km in
 radius is placed as a rigid model: rotated to the local east-north-up frame
@@ -3625,6 +3669,48 @@ over the exaggeration: the ground and the `altitude`, as exaggerated as
 the terrain) plus the height of the point above the origin in scene
 units, which the exaggeration does not stretch.
 
+### 5.23 Gaussian splats
+
+flutter_scene draws the splats (`SplatComponent`, `GaussianSplats`): it
+projects each to an ellipse on the screen, sorts them from back to front in
+an isolate (above 4096 splats; on the web on the main thread) and blends
+them after the opaque geometry, with the depth test against it. The code in
+`lib/src/splats/` gets files into it and puts them on the map:
+
+* `gltf_splats.dart` reads the splats of a glTF file. The importer of the
+  engine does not know the extension and would draw them as points, so
+  `separateSplats` and `importModel` take the splat primitives out of the
+  file and give the rest to the importer. `GltfSplats` holds positions,
+  scales, rotations, opacities, colors and spherical harmonics in the
+  coordinates of the file, with the transforms of its nodes applied.
+* `spz.dart` decodes SPZ, versions 1 to 3, from the format's reference
+  implementation (MIT, credited in `LICENSE`). `splat_files.dart` tells the
+  kinds of files apart (`SplatFile.of`) and reads them in an isolate;
+  `.ply` and `.splat` files go through the parsers of the engine.
+* `splat_placement.dart` (`placeSplats`) puts the splats of a tile on the
+  flat map. A splat is an ellipsoid, not a corner of a triangle: its center
+  is projected like a vertex, and its axes are turned and stretched by the
+  linear part of the projection there. Its colors that depend on the
+  direction of the view (`splatHarmonics`) are turned with it.
+* `packed_splats.dart` is the only file that uses internals of the engine:
+  it packs the numbers for the GPU, drops splats that are NaN or infinite,
+  and cuts the harmonics to what a texture holds, at most degree 2.
+* `splat_hit.dart` (`hitSplats`) casts a line of sight through the
+  ellipsoids and adds up their opacity from the front; the hit is where it
+  is mostly opaque.
+* `splat_sort_wait.dart` (`SplatSortWait`): the map draws only while
+  something changes, but the sorted order comes from the isolate some frames
+  later. After every change of the view the renderers ask for frames for
+  half a second more, and are `isLoading` until then, so that a map at rest
+  shows the last order and `MapRendered` waits for it.
+
+In a tileset the splats of a tile are one node each, under the selection,
+stand-ins and eviction of 5.9; tiles out of view are dropped earlier when
+they hold more than 2 000 000 splats together. A model layer has a node per
+copy, which share one `GaussianSplats`. Models turn, and the engine does not
+turn the harmonics with a node, so their splats are read without them
+(degree 0).
+
 ## 6. Developing
 
 ### 6.1 Setup
@@ -3726,7 +3812,10 @@ context, waiting for an asset image and giving up on one that never
 comes, errors, the widget unmounted, the picture sharp in the pictures of
 markers), and 3D models (placement, the turn, sizes on the screen, the
 globe, ray tests on shapes built in the test, loading once with a fake
-loader, events, dragging, region downloads; `model_layer_test.dart`).
+loader, events, dragging, region downloads; `model_layer_test.dart`), and
+Gaussian splats (SPZ, PLY and glTF files built in the test, files changed at
+random, their place on the map, harmonics that turn with them, hits, and the
+two layers with fake servers; `splats_test.dart`).
 `tooling_test.dart` tests the scripts in `tool/`.
 
 Also: retries (`retry_test.dart`), what the renderers load and when they try
@@ -3796,6 +3885,8 @@ command line at every `&`.
 | `drag` | `1`: the red widget marker and, with `markers`, the violet GPU marker on the Brandenburg Gate can be dragged |
 | `popup` | `1`: a tap on the vector map opens a popup with what was tapped (`MapPopup`) |
 | `models` | `1`: the Cesium Milk Truck (glTF sample model, © Cesium, CC BY 4.0) six times on Pariser Platz: facing different ways, one 25 m up leaning into a turn, one twice as large 60 m above sea level; the one in front of the Brandenburg Gate can be dragged; a tap prints the hit. The camera goes there without `lat` and `lng` |
+| `splats` | `1`: a scan of a statue as Gaussian splats (18 MB, a sample of the SPZ format, © Niantic, MIT) on the field of Berlin's old airport; it can be dragged |
+| `model` | Addresses of 3D models or splat files, separated by commas, shown side by side where the map starts; `up` lifts them (meters), `scale` sizes them |
 | `location` | `1`: a made-up walk around the Tiergarten as the location of the user, with a locate button |
 | `snapshot` | `1`: prints the size of a picture of the first view that is completely drawn |
 | `features` | `1`: prints how many features of each style layer are drawn, whenever a view is drawn (`renderedFeatures`) |
@@ -3806,7 +3897,8 @@ command line at every `&`.
 | `theme` | `dark` |
 | `terrain`, `hillshade`, `contours` | `1` |
 | `style` | URL of a MapLibre style document |
-| `tiles` | `google`, `city`, `dragon`, `trees`, `quadtree`, `octree`, `contents` |
+| `tiles` | `google`, `city`, `dragon`, `trees`, `quadtree`, `octree`, `contents`, `splats` (a radio mast as Gaussian splats, a test file of CesiumJS, Apache 2.0) |
+| `tileset` | With `demo=tiles3d`: the address of the `tileset.json` of another tileset |
 | `overlay` | A second sample tileset on top, same names |
 | `asset` | A Cesium ion asset id, put on top |
 | `replace` | `0`: tilesets on top do not replace what is under them |
@@ -4265,6 +4357,23 @@ shortest complete example, and the store tests in
   the zero of the elevation data; on a 3D Tiles ground it is the
   ellipsoid. A region download takes every file of a layer that comes
   from an address, whether or not a model stands in the region.
+* **Gaussian splats:** SPZ version 4, compressed `.ply` files (of
+  PlayCanvas), `.sog`, `.ksplat` and splat extensions of glTF other than the
+  two in 4.8 are not read. `KHR_gaussian_splatting_compression_spz_2` is a
+  draft and may change. Colors depend on the direction of the view up to
+  degree 2 (3 in the file) in 3D Tiles, and not at all in a `ModelLayer`.
+  The engine blends splats as light, not in sRGB as the tools that train
+  them do: thin splats look brighter in front of a bright map. Splats are
+  sorted within a tile or a copy; tiles and copies among each other by their
+  distance as a whole, so where two overlap the order can be wrong. They
+  write no depth: labels and other translucent things do not hide behind
+  them. They are not cut or lowered by the tilesets above them, have no
+  outline for `replaceBelow`, are no ground for `isGround`, do not fade into
+  the haze and do not bend with the globe. On the web they are decoded and
+  sorted on the main thread, which stutters with large scans. On the web and
+  on other platforms than Windows they have not been looked at. An Intel UHD
+  chip draws a million splats in view at 78 frames per second and two
+  million at 53, with about 1 GB of memory (`benchmark/`).
 * **Image overlays:** one picture per layer, held whole in GPU memory up
   to `maxSize`, not cut into a pyramid of tiles: a scan larger than that is
   scaled down. Its edges are not smoothed. The corners must make a convex

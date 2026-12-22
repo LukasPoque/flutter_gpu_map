@@ -92,6 +92,13 @@ This code shows a full interactive map. The map data comes from
 | --- | --- | --- |
 | ![Google Photorealistic 3D Tiles of Berlin](doc/images/tiles3d_google.jpg) | ![A blue sample tileset that replaces a part of the white tileset below it](doc/images/tiles3d_replace.jpg) | ![A point cloud of Melbourne on the vector map](doc/images/tiles3d_points.jpg) |
 
+| Gaussian splats | | |
+| --- | --- | --- |
+| ![The scan of a lizard statue as Gaussian splats on the map](doc/images/splats.jpg) | | |
+
+The scan in the picture is from the [SPZ samples](https://github.com/nianticlabs/spz)
+of Niantic (MIT License).
+
 | Names on a 3D model | Names from a large distance | Properties of a feature |
 | --- | --- | --- |
 | ![Street names and place names on the Google 3D model of Berlin](doc/images/tiles3d_labels.jpg) | ![District names on the Google 3D model of Berlin](doc/images/tiles3d_labels_far.jpg) | ![The position and the properties of a building that the user tapped](doc/images/tiles3d_pick.jpg) |
@@ -100,6 +107,8 @@ This code shows a full interactive map. The map data comes from
   Photorealistic 3D Tiles.
 - When 3D Tiles layers overlap, the top layer replaces the layers below it.
 - The widget shows point clouds, also with Draco compression.
+- The widget streams Gaussian splats, which show photo-realistic scans of real
+  places.
 - Place names and street names can stand on the surface of a 3D model.
 - A tap on a 3D model gives the position and the properties of the feature
   at that position.
@@ -567,6 +576,10 @@ GpuMap(
 
 Use `Tiles3DLayer(url: ...)` for a tileset on your server.
 
+A tileset can contain Gaussian splats (glTF with `KHR_gaussian_splatting`).
+Use a tileset for a large scan: the layer downloads only the parts that the
+user sees.
+
 Get the feature that the user taps, for example an element of a BIM model:
 
 ```dart
@@ -618,6 +631,8 @@ ModelLayer(
   3D Tiles, or on the flat map.
 - The layer downloads the files through the cache of the map. A region
   download also gets the files.
+- The layer also shows Gaussian splats from `.spz`, `.ply`, and `.splat`
+  files. Use this for one small scan. Use 3D Tiles for a large scan.
 
 To let the user move a model, set `draggable`. Store the new position in
 `onModelDragEnd`:
