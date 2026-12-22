@@ -1,7 +1,10 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter_scene/scene.dart' show GaussianSplats;
 import 'package:vector_math/vector_math_64.dart' as v64;
+
+import '../splats/splat_hit.dart';
 
 /// One mesh of a model, for finding what a line of sight hits: its
 /// triangles in its own coordinates and where it sits in the model.
@@ -54,11 +57,11 @@ class ModelShapePart {
   }();
 }
 
-/// The triangles of a model, for finding what a line of sight hits: the
-/// meshes the model is drawn with, at rest.
+/// The triangles and splats of a model, for finding what a line of sight
+/// hits: the meshes the model is drawn with, at rest.
 class ModelShape {
-  /// Creates the shape of a model made of [parts].
-  ModelShape(this.parts) {
+  /// Creates the shape of a model made of [parts] and [splats].
+  ModelShape(this.parts, {this.splats}) {
     var low = v64.Vector3.all(double.infinity);
     var high = v64.Vector3.all(double.negativeInfinity);
     for (final part in parts) {
@@ -83,6 +86,18 @@ class ModelShape {
         );
       }
     }
+    if (splats?.bounds case final bounds?) {
+      low = v64.Vector3(
+        math.min(low.x, bounds.min.x),
+        math.min(low.y, bounds.min.y),
+        math.min(low.z, bounds.min.z),
+      );
+      high = v64.Vector3(
+        math.max(high.x, bounds.max.x),
+        math.max(high.y, bounds.max.y),
+        math.max(high.z, bounds.max.z),
+      );
+    }
     min = low;
     max = high;
   }
@@ -93,10 +108,13 @@ class ModelShape {
   /// The meshes of the model.
   final List<ModelShapePart> parts;
 
+  /// The Gaussian splats of the model, in its own coordinates.
+  final GaussianSplats? splats;
+
   /// The box of the model, in its own coordinates.
   late final v64.Vector3 min, max;
 
-  /// Whether the shape has no triangles.
+  /// Whether the shape has neither triangles nor splats.
   bool get isEmpty => !(min.x <= max.x);
 
   /// The longest side of the model's box, in its own units (meters).
@@ -145,6 +163,19 @@ class ModelShape {
       if (entry == null || (nearest != null && entry > nearest)) continue;
       final t = _triangles(part, partOrigin, partDirection, nearest);
       if (t != null) nearest = t;
+    }
+    if (splats case final splats?) {
+      final t = hitSplats(
+        splats.data,
+        modelOrigin.x,
+        modelOrigin.y,
+        modelOrigin.z,
+        modelDirection.x,
+        modelDirection.y,
+        modelDirection.z,
+        bounds: splats.bounds,
+      );
+      if (t != null && (nearest == null || t < nearest)) nearest = t;
     }
     return nearest;
   }

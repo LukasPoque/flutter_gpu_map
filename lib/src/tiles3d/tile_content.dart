@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import '../splats/gltf_splats.dart';
 import 'draco_points.dart';
 import 'ecef.dart';
 import 'tile_features.dart';
@@ -117,6 +118,24 @@ class PointCloud {
   int get length => positions.length ~/ 3;
 }
 
+/// The Gaussian splats of a glTF model.
+class SplatModel {
+  /// Creates the splats of a model.
+  SplatModel(this.splats, {this.rtcCenter, this.gltfOffset, this.copyright});
+
+  /// The document and the buffers that hold them.
+  final GltfSplats splats;
+
+  /// See [TileModel.rtcCenter].
+  final List<double>? rtcCenter;
+
+  /// See [TileModel.gltfOffset].
+  final List<double>? gltfOffset;
+
+  /// See [TileModel.copyright].
+  final String? copyright;
+}
+
 /// Everything found in a 3D Tiles content file.
 class TileContents {
   /// The batched models and plain glTF models.
@@ -128,8 +147,12 @@ class TileContents {
   /// The point clouds.
   final points = <PointCloud>[];
 
+  /// The Gaussian splats.
+  final splats = <SplatModel>[];
+
   /// Whether the file held nothing that can be drawn.
-  bool get isEmpty => models.isEmpty && instances.isEmpty && points.isEmpty;
+  bool get isEmpty =>
+      models.isEmpty && instances.isEmpty && points.isEmpty && splats.isEmpty;
 }
 
 /// Reads a 3D Tiles content file: `.b3dm` (batched 3D model), `.i3dm`
@@ -139,6 +162,53 @@ TileContents decodeTile(Uint8List bytes) {
   final contents = TileContents();
   _decode(bytes, contents);
   return contents;
+}
+
+/// Takes the Gaussian splats out of [model]: they are drawn another way than
+/// its triangles. The model is what is left without them, null when that is
+/// nothing.
+({TileModel? model, SplatModel? splats}) separateSplats(TileModel model) {
+  final chunk = _jsonChunk(model.glb);
+  if (chunk == null || !_contains(chunk, '"KHR_gaussian_splatting"')) {
+    return (model: model, splats: null);
+  }
+  final Object? json;
+  try {
+    json = jsonDecode(utf8.decode(chunk));
+  } on FormatException {
+    // The importer says what is wrong with the file.
+    return (model: model, splats: null);
+  }
+  if (json is! Map<String, Object?> || !hasGltfSplats(json)) {
+    return (model: model, splats: null);
+  }
+  final splats = GltfSplats(json, [_binaryChunk(model.glb)]);
+  return (
+    model: splats.hasMeshes
+        ? TileModel(
+            _withJson(model.glb, splats.withoutSplats),
+            rtcCenter: model.rtcCenter,
+            gltfOffset: model.gltfOffset,
+            copyright: model.copyright,
+          )
+        : null,
+    splats: SplatModel(
+      splats,
+      rtcCenter: model.rtcCenter,
+      gltfOffset: model.gltfOffset,
+      copyright: model.copyright,
+    ),
+  );
+}
+
+/// The binary chunk of a GLB; empty when it has none.
+Uint8List _binaryChunk(Uint8List glb) {
+  final data = ByteData.sublistView(glb);
+  final start = 20 + data.getUint32(12, Endian.little);
+  if (start + 8 > glb.length) return Uint8List(0);
+  final end = start + 8 + data.getUint32(start, Endian.little);
+  if (end > glb.length) throw const FormatException('A GLB ends too early');
+  return Uint8List.sublistView(glb, start + 8, end);
 }
 
 /// The glTF models of a 3D Tiles content file; see [decodeTile] for
@@ -491,7 +561,9 @@ void _decode(Uint8List bytes, TileContents out) {
       final cloud = _pointCloud(bytes);
       if (cloud != null) out.points.add(cloud);
     case 'glTF':
-      out.models.add(prepareGlb(bytes));
+      final (:model, :splats) = separateSplats(prepareGlb(bytes));
+      if (model != null) out.models.add(model);
+      if (splats != null) out.splats.add(splats);
     case 'b3dm':
       if (bytes.length < 28) return;
       final featureJson = data.getUint32(12, Endian.little);
@@ -518,7 +590,11 @@ void _decode(Uint8List bytes, TileContents out) {
       final start = tables + batchJson + batchBinary;
       if (start >= bytes.length) return;
       // A copy, so the model owns bytes that start at offset zero.
-      final model = prepareGlb(bytes.sublist(start), rtcCenter: rtc);
+      final (:model, :splats) = separateSplats(
+        prepareGlb(bytes.sublist(start), rtcCenter: rtc),
+      );
+      if (splats != null) out.splats.add(splats);
+      if (model == null) return;
       out.models.add(
         batchJson > 0 && batchLength > 0
             ? model.withBatch(

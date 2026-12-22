@@ -1,5 +1,10 @@
 ## Unreleased
 
+* New: Gaussian splats. A `Tiles3DLayer` streams them from 3D Tiles whose glTF
+  files use `KHR_gaussian_splatting`, also compressed as SPZ
+  (`KHR_gaussian_splatting_compression_spz_2`), as Cesium ion makes them. A
+  `ModelLayer` shows a single scan from an `.spz`, `.ply`, `.splat` or glTF
+  file. Both can be tapped.
 * Fixed: `MapController.fitBounds` threw an error on a map with a `minZoom`
   above 18, and so did a map whose `maxZoom` is below the zoom at which the
   world fills its height.
