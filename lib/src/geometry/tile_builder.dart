@@ -732,11 +732,15 @@ class _TileBuilder {
               .ceil();
       // Where along the whole line this piece runs, and its colors.
       double? start, end;
+      ({Float64List shares, Float64List values})? known;
       ColorStops? stops;
       Float64List? breaks;
       if ((colorsAlong || trimSlot >= 0) && !isPolygon) {
         start = _number(feature[lineStartProperty]);
         end = _number(feature[lineEndProperty]);
+        if (feature[lineAlongProperty] case final String code) {
+          known = decodeProgress(code);
+        }
         if (start != null && end != null && colorsAlong) {
           if (layer.pointColors) {
             final code = feature[lineColorsProperty];
@@ -758,7 +762,7 @@ class _TileBuilder {
         Float32List? pointColors;
         Float64List? progress;
         if (start != null && end != null) {
-          progress = progressAlong(line, start, end);
+          progress = progressAlong(line, start, end, known: known);
           if (stops != null) {
             final split = splitAt(line, progress, breaks!);
             line = split.line;

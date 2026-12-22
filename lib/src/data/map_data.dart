@@ -40,14 +40,21 @@ class MapData {
   /// tiles are magnified, which keeps the positions exact to a hand's
   /// width at the default of 16.
   ///
+  /// Zoomed out, lines and areas are drawn without the points that nobody
+  /// would miss: they stay within [tolerance] logical pixels of the shape
+  /// that was given. With 0 every point is kept, which a `CircleStyle` that
+  /// marks the points of a line needs.
+  ///
   /// With [cluster], points that come close together on screen are shown
   /// as one cluster; see [MapClustering].
   MapData(
     this.features, {
     this.maxZoom = 16,
+    this.tolerance = 0.25,
     this.attribution,
     MapClustering? cluster,
   }) : assert(maxZoom >= 0 && maxZoom <= 22),
+       assert(tolerance >= 0),
        cluster = cluster == null ? null : fitClustering(cluster, maxZoom);
 
   /// Creates data from [GeoJSON](https://geojson.org), as text or already
@@ -55,11 +62,13 @@ class MapData {
   factory MapData.geoJson(
     Object geoJson, {
     int maxZoom = 16,
+    double tolerance = 0.25,
     String? attribution,
     MapClustering? cluster,
   }) => MapData(
     MapFeature.fromGeoJson(geoJson),
     maxZoom: maxZoom,
+    tolerance: tolerance,
     attribution: attribution,
     cluster: cluster,
   );
@@ -69,11 +78,13 @@ class MapData {
   factory MapData.kml(
     Object kml, {
     int maxZoom = 16,
+    double tolerance = 0.25,
     String? attribution,
     MapClustering? cluster,
   }) => MapData(
     MapFeature.fromKml(kml),
     maxZoom: maxZoom,
+    tolerance: tolerance,
     attribution: attribution,
     cluster: cluster,
   );
@@ -83,11 +94,13 @@ class MapData {
   factory MapData.kmz(
     Uint8List kmz, {
     int maxZoom = 16,
+    double tolerance = 0.25,
     String? attribution,
     MapClustering? cluster,
   }) => MapData(
     MapFeature.fromKmz(kmz),
     maxZoom: maxZoom,
+    tolerance: tolerance,
     attribution: attribution,
     cluster: cluster,
   );
@@ -97,11 +110,13 @@ class MapData {
   factory MapData.gpx(
     Object gpx, {
     int maxZoom = 16,
+    double tolerance = 0.25,
     String? attribution,
     MapClustering? cluster,
   }) => MapData(
     MapFeature.fromGpx(gpx),
     maxZoom: maxZoom,
+    tolerance: tolerance,
     attribution: attribution,
     cluster: cluster,
   );
@@ -113,11 +128,13 @@ class MapData {
     Object topoJson, {
     String? object,
     int maxZoom = 16,
+    double tolerance = 0.25,
     String? attribution,
     MapClustering? cluster,
   }) => MapData(
     MapFeature.fromTopoJson(topoJson, object: object),
     maxZoom: maxZoom,
+    tolerance: tolerance,
     attribution: attribution,
     cluster: cluster,
   );
@@ -127,11 +144,13 @@ class MapData {
   factory MapData.flatGeobuf(
     Uint8List bytes, {
     int maxZoom = 16,
+    double tolerance = 0.25,
     String? attribution,
     MapClustering? cluster,
   }) => MapData(
     MapFeature.fromFlatGeobuf(bytes),
     maxZoom: maxZoom,
+    tolerance: tolerance,
     attribution: attribution,
     cluster: cluster,
   );
@@ -145,11 +164,13 @@ class MapData {
     String? prj,
     String? cpg,
     int maxZoom = 16,
+    double tolerance = 0.25,
     String? attribution,
     MapClustering? cluster,
   }) => MapData(
     MapFeature.fromShapefile(shp: shp, dbf: dbf, prj: prj, cpg: cpg),
     maxZoom: maxZoom,
+    tolerance: tolerance,
     attribution: attribution,
     cluster: cluster,
   );
@@ -159,6 +180,11 @@ class MapData {
 
   /// The deepest zoom tiles are cut for.
   final int maxZoom;
+
+  /// How far, in logical pixels, a line or the edge of an area may be drawn
+  /// from where it is, zoomed out further than [maxZoom]; 0 keeps every
+  /// point.
+  final double tolerance;
 
   /// The credit line the data needs on the map, if any.
   final String? attribution;
@@ -227,17 +253,49 @@ class MapData {
     );
   }();
 
-  final _byZoom = <int, ProjectedFeatures>{};
+  // The clusters and lone points of each of their zooms.
+  final _points = <int, List<ProjectedFeature>>{};
+
+  // What the tiles of each zoom are cut from, as far as it is made.
+  final _levels = <int, _Level>{};
+
+  // All features as they are, for every zoom that simplifies none.
+  late final ProjectedFeatures _whole = ProjectedFeatures(_projected);
 
   /// What the tiles of zoom [zoom] are cut from.
-  ProjectedFeatures featuresAt(int zoom) {
+  ProjectedFeatures featuresAt(int zoom) => _prepare(zoom, null)!;
+
+  // Makes what the tiles of [zoom] are cut from, until [turn] is over; null
+  // when it needs more turns.
+  ProjectedFeatures? _prepare(int zoom, Stopwatch? turn) {
+    final level = _levels[zoom] ??= _Level(_featuresFor(zoom));
+    final done = level.done;
+    if (done != null) return done;
+    final from = level.from, features = level.features;
+    // The deepest tiles are magnified: they keep every point.
+    final least = zoom < maxZoom ? tolerance / (512 * (1 << zoom)) : 0.0;
+    for (var i = features.length; i < from.length; i++) {
+      if (turn != null && i % 16 == 15 && _isOver(turn)) return null;
+      final feature = from[i];
+      final simple = least > 0 ? feature.simplified(least) : feature;
+      if (!identical(simple, feature)) level.simplified = true;
+      features.add(simple);
+    }
+    return level.done = level.simplified || _clusters != null
+        ? ProjectedFeatures(features)
+        : _whole;
+  }
+
+  List<ProjectedFeature> _featuresFor(int zoom) {
     final clusters = _clusters;
-    if (clusters == null) return _byZoom[0] ??= ProjectedFeatures(_projected);
+    if (clusters == null) return _projected;
     final level = zoom.clamp(0, clusters.options.maxZoom + 1);
-    return _byZoom[level] ??= ProjectedFeatures([
+    return [
       ..._shapes,
-      ...clusterFeatures(clusters, level, _projected, _owner),
-    ]);
+      ..._points[level] ??= [
+        ...clusterFeatures(clusters, level, _projected, _owner),
+      ],
+    ];
   }
 
   /// The zoom at which the cluster with the property `cluster_id` of
@@ -281,7 +339,11 @@ class MapData {
     while (!_project(turn)) {
       await _nextTurn(turn);
     }
-    final near = featuresAt(id.z).near(id);
+    ProjectedFeatures? features;
+    while ((features = _prepare(id.z, turn)) == null) {
+      await _nextTurn(turn);
+    }
+    final near = features!.near(id);
     final writer = VectorTileWriter();
     for (var i = 0; i < near.length; i++) {
       if (i % 16 == 15 && _isOver(turn)) await _nextTurn(turn);
@@ -317,4 +379,19 @@ class MapData {
     final northeast = WebMercator.unproject(x1, y0);
     return LatLngBounds(southwest: southwest, northeast: northeast);
   }();
+}
+
+/// What the tiles of one zoom are cut from, while it is made.
+class _Level {
+  _Level(this.from);
+
+  /// The features as they are.
+  final List<ProjectedFeature> from;
+
+  /// Those done so far, as simple as the zoom allows, and whether any of
+  /// them lost a point.
+  final features = <ProjectedFeature>[];
+  bool simplified = false;
+
+  ProjectedFeatures? done;
 }

@@ -73,6 +73,10 @@
   takes half the vertices, markers that did not change cost nothing when the
   layer is built again, and markers over an image map are placed without
   measuring each one.
+* Lines and areas of the app's own data are drawn with fewer points when the
+  map is zoomed out, at most a quarter of a pixel from where they are.
+  `MapData.tolerance` sets that distance; 0 keeps every point, which a
+  `CircleStyle` on the points of a line needs.
 
 ## 0.2.0
 

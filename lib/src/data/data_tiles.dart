@@ -25,7 +25,8 @@ class ProjectedFeature {
     this.id,
     this.progress,
     this.colors,
-  }) {
+    ProjectedFeature? whole,
+  }) : _whole = whole {
     var x0 = double.infinity, y0 = double.infinity;
     var x1 = double.negativeInfinity, y1 = double.negativeInfinity;
     for (final path in paths) {
@@ -127,6 +128,89 @@ class ProjectedFeature {
     );
   }
 
+  // The feature this one is a simplified form of: it has the colors of all
+  // points.
+  final ProjectedFeature? _whole;
+
+  // For every point of every path how much the shape changes without it, as
+  // the square of a distance.
+  late final List<Float32List> _weights = [
+    for (final path in paths)
+      weighPoints(path, ring: type == GeometryType.polygon),
+  ];
+
+  /// The feature without the points that lie closer than [tolerance] to the
+  /// line between those that stay (Douglas-Peucker), or this one when every
+  /// point counts. Points keep their progress along the line.
+  ProjectedFeature simplified(double tolerance) {
+    if (type != GeometryType.lineString && type != GeometryType.polygon) {
+      return this;
+    }
+    final least = tolerance * tolerance;
+    final fewest = type == GeometryType.polygon ? 3 : 2;
+    var any = false;
+    final kept = <List<int>?>[];
+    for (var p = 0; p < paths.length; p++) {
+      final weights = _weights[p];
+      final n = weights.length;
+      var count = 0;
+      for (var i = 0; i < n; i++) {
+        if (weights[i] > least) count++;
+      }
+      if (count == n || n <= fewest) {
+        kept.add(null);
+        continue;
+      }
+      any = true;
+      if (count >= fewest) {
+        kept.add([
+          for (var i = 0; i < n; i++)
+            if (weights[i] > least) i,
+        ]);
+        continue;
+      }
+      // An area too small to see its shape: its three corners furthest
+      // apart.
+      final order = List.generate(n, (i) => i)
+        ..sort((a, b) {
+          final byWeight = weights[b].compareTo(weights[a]);
+          return byWeight != 0 ? byWeight : a.compareTo(b);
+        });
+      kept.add(order.sublist(0, fewest)..sort());
+    }
+    if (!any) return this;
+    Float64List pick(List<double> values, List<int> at, int per) {
+      final out = Float64List(at.length * per);
+      for (var i = 0; i < at.length; i++) {
+        for (var c = 0; c < per; c++) {
+          out[i * per + c] = values[at[i] * per + c];
+        }
+      }
+      return out;
+    }
+
+    return ProjectedFeature(
+      type,
+      [
+        for (var p = 0; p < paths.length; p++)
+          if (kept[p] case final at?) pick(paths[p], at, 2) else paths[p],
+      ],
+      properties,
+      hole: hole,
+      id: id,
+      progress: progress == null
+          ? null
+          : [
+              for (var p = 0; p < paths.length; p++)
+                if ((progress![p], kept[p]) case (final along?, final at?))
+                  pick(along, at, 1)
+                else
+                  progress![p],
+            ],
+      whole: _whole ?? this,
+    );
+  }
+
   /// The property of a feature in a tile that holds its place among the
   /// features of the data it was cut from.
   static const String indexProperty = r'$index';
@@ -171,6 +255,8 @@ class ProjectedFeature {
   /// in units of the tile: of points that lie closer together than a unit
   /// the first is kept.
   String? colorsOfPiece(int path, double scale, double start, double end) {
+    final whole = _whole;
+    if (whole != null) return whole.colorsOfPiece(path, scale, start, end);
     final stops = _stops[path];
     if (stops == null) return null;
     final along = progress![path]!;
@@ -249,6 +335,83 @@ class ProjectedFeature {
   }
 }
 
+/// For every point of [points] (interleaved `x, y`) how much the shape of
+/// the line changes without it, as the square of a distance: the weights of
+/// Douglas and Peucker's way to simplify a line, for all tolerances at once.
+/// The ends of a line, and the first point of a [ring] (not closed), weigh
+/// infinitely much.
+Float32List weighPoints(Float64List points, {bool ring = false}) {
+  final n = points.length ~/ 2;
+  final weights = Float32List(n);
+  if (n == 0) return weights;
+  for (var i = 0; i < points.length; i++) {
+    // A corner without a place ends the line there: nothing is left out.
+    if (!points[i].isFinite) {
+      return weights..fillRange(0, n, double.infinity);
+    }
+  }
+  weights[0] = double.infinity;
+  final last = ring ? n : n - 1;
+  if (!ring) weights[last] = double.infinity;
+  // From one fixed point to the next. A long line gets some on its way, so
+  // that a tangled one takes no longer than a straight one.
+  const chunk = 2048;
+  final open = <int>[];
+  for (var from = 0; from < last; from += chunk) {
+    final to = math.min(from + chunk, last);
+    if (to < n) weights[to] = double.infinity;
+    open
+      ..add(from)
+      ..add(to);
+    while (open.isNotEmpty) {
+      final b = open.removeLast(), a = open.removeLast();
+      if (b - a < 2) continue;
+      final ax = points[a * 2], ay = points[a * 2 + 1];
+      final end = b == n ? 0 : b;
+      final ex = points[end * 2] - ax, ey = points[end * 2 + 1] - ay;
+      final length = ex * ex + ey * ey;
+      final middle = (a + b) >> 1;
+      var furthest = _leastWeight, at = -1;
+      for (var i = a + 1; i < b; i++) {
+        var dx = points[i * 2] - ax, dy = points[i * 2 + 1] - ay;
+        if (length > 0) {
+          final t = (dx * ex + dy * ey) / length;
+          if (t >= 1) {
+            dx -= ex;
+            dy -= ey;
+          } else if (t > 0) {
+            dx -= ex * t;
+            dy -= ey * t;
+          }
+        }
+        final distance = dx * dx + dy * dy;
+        // Of points equally far the one in the middle, which splits the
+        // line best.
+        if (distance > furthest ||
+            (distance == furthest &&
+                at >= 0 &&
+                (i - middle).abs() < (at - middle).abs())) {
+          furthest = distance;
+          at = i;
+        }
+      }
+      if (at < 0) continue;
+      // No more than the point that split the line here: left out together
+      // with it, a point is as close to the line as it was then.
+      weights[at] = math.min(furthest, math.min(weights[a], weights[end]));
+      open
+        ..add(a)
+        ..add(at)
+        ..add(at)
+        ..add(b);
+    }
+  }
+  return weights;
+}
+
+// Points closer than some millimeters to the line weigh nothing.
+const _leastWeight = 1e-20;
+
 /// A run of features with their bounds side by side, so that the few that
 /// lie in a tile are found quickly among many.
 class ProjectedFeatures {
@@ -299,11 +462,13 @@ List<List<double>> clipLine(List<double> points, double low, double high) => [
 
 /// The parts of the line [points] (interleaved `x, y`) inside the square
 /// from [low] to [high] on both axes, each with the value [values] (one
-/// per point, or none) has where the part starts and where it ends.
+/// per point, or none) has at every point, where the part starts and where
+/// it ends.
 ///
 /// Every point is taken times [scale], plus [dx] and [dy]. [stretches] are
 /// the boxes of [ProjectedFeature.stretchesOf], if there are any.
-List<({List<double> points, double start, double end})> clipLineAlong(
+List<({List<double> points, double start, double end, List<double>? values})>
+clipLineAlong(
   List<double> points,
   List<double>? values,
   double low,
@@ -313,12 +478,17 @@ List<({List<double> points, double start, double end})> clipLineAlong(
   double dy = 0,
   Float64List? stretches,
 }) {
-  final pieces = <({List<double> points, double start, double end})>[];
-  List<double>? piece;
+  final pieces =
+      <
+        ({List<double> points, double start, double end, List<double>? values})
+      >[];
+  List<double>? piece, along;
   var start = 0.0, end = 0.0;
   void finish() {
     final done = piece;
-    if (done != null) pieces.add((points: done, start: start, end: end));
+    if (done != null) {
+      pieces.add((points: done, start: start, end: end, values: along));
+    }
     piece = null;
   }
 
@@ -362,12 +532,14 @@ List<({List<double> points, double start, double end})> clipLineAlong(
         if (open == null) {
           piece = [x0, y0, x1, y1];
           start = valueAt(i, 0);
+          along = values == null ? null : [start];
         } else {
           open
             ..add(x1)
             ..add(y1);
         }
         end = valueAt(i, 1);
+        along?.add(end);
         continue;
       }
       // Where along the edge it comes into the square, and where it leaves:
@@ -405,11 +577,13 @@ List<({List<double> points, double start, double end})> clipLineAlong(
         finish();
         piece = [x0 + ex * t0, y0 + ey * t0];
         start = valueAt(i, t0);
+        along = values == null ? null : [start];
       }
       piece!
         ..add(x0 + ex * t1)
         ..add(y0 + ey * t1);
       end = valueAt(i, t1);
+      along?.add(end);
       if (t1 < 1) finish();
     }
   }
@@ -601,6 +775,7 @@ void _slice(
                 ...feature.properties,
                 lineStartProperty: piece.start,
                 lineEndProperty: piece.end,
+                lineAlongProperty: ?encodeProgress(piece.points, piece.values!),
                 lineColorsProperty: ?colors,
               },
               id: feature.id,
