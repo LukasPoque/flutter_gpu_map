@@ -9,6 +9,8 @@ analyzer:
     - windows/**
     - macos/**
     - linux/**
+    # A package of its own, which has to be fetched first.
+    - benchmark/**
 
 # Additional information about this file can be found at
 # https://dart.dev/guides/language/analysis-options

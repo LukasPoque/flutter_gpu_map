@@ -1,0 +1,20 @@
+name: map_benchmark
+description: "Measures flutter_gpu_map beside flutter_map."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_gpu_map:
+    path: ..
+  flutter_map: ^8.4.0
+  latlong2: ^0.10.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0

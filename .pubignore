@@ -44,3 +44,6 @@ migrate_working_dir/
 # Not part of the package: the images of the README, which pub.dev loads
 # from the repository.
 /doc/
+
+# Not part of the package: the app that measures the map.
+/benchmark/
