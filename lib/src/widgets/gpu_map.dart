@@ -960,10 +960,7 @@ class _GpuMapState extends State<GpuMap>
     final image = await boundary.toImage(pixelRatio: ratio);
     if (withChildren) return image;
     // The credits of the data belong in every picture of the map.
-    final credits = {
-      for (final renderer in _renderers) ?renderer.attribution,
-      ?_terrain?.attribution,
-    }.join(' · ');
+    final credits = _attributions().join(' · ');
     if (credits.isEmpty || !widget.showAttribution) return image;
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder)
@@ -1061,14 +1058,17 @@ class _GpuMapState extends State<GpuMap>
     );
   }
 
+  /// The credits of everything on the map.
+  Set<String> _attributions() => uniqueCredits([
+    for (final renderer in _renderers) renderer.attribution,
+    _terrain?.attribution,
+  ]);
+
   Widget _map(BuildContext context) {
     final onTap = widget.onTap;
     final layersTakeTaps = widget.layers.any((layer) => layer.handlesTaps);
     final onLongPress = widget.onLongPress;
-    final attributions = <String>{
-      for (final renderer in _renderers) ?renderer.attribution,
-      ?_terrain?.attribution,
-    };
+    final attributions = _attributions();
     final scene = _scene;
     return LayoutBuilder(
       builder: (context, constraints) {

@@ -48,11 +48,7 @@ Future<IonEndpoint> resolveIonEndpoint(
   }
   final attributions = <String>{
     for (final a in (json['attributions'] as List? ?? const []))
-      if (a is Map && a['html'] is String)
-        (a['html'] as String)
-            .replaceAll(RegExp('<[^>]*>'), ' ')
-            .replaceAll(RegExp(r'\s+'), ' ')
-            .trim(),
+      if (a is Map && a['html'] is String) _plainText(a['html'] as String),
   }..remove('');
   final attribution = attributions.isEmpty ? null : attributions.join(' · ');
 
@@ -81,3 +77,20 @@ Future<IonEndpoint> resolveIonEndpoint(
     attribution: attribution,
   );
 }
+
+/// The text of a credit in HTML. Logos count with their name: ion credits
+/// itself and Google with pictures alone.
+String _plainText(String html) => html
+    .replaceAllMapped(
+      RegExp(
+        r'''<img\b[^>]*?\salt\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>''',
+        caseSensitive: false,
+      ),
+      (image) => ' ${image[1] ?? image[2]} ',
+    )
+    .replaceAll(RegExp('<[^>]*>'), ' ')
+    .replaceAll('&nbsp;', ' ')
+    .replaceAll('&copy;', '©')
+    .replaceAll('&amp;', '&')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();

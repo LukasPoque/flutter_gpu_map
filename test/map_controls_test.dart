@@ -221,6 +221,18 @@ void main() {
       expect(find.byKey(MapAttribution.buttonKey), findsNothing);
     });
 
+    test('names what several layers share once', () {
+      expect(
+        uniqueCredits([
+          'Cesium ion · Google · Google, Airbus',
+          null,
+          '',
+          'Cesium ion · Scan: Someone',
+        ]),
+        {'Cesium ion', 'Google', 'Google, Airbus', 'Scan: Someone'},
+      );
+    });
+
     testWidgets('an app can draw the credits itself', (tester) async {
       final controller = controllerAt(const MapCamera(center: berlin, zoom: 3));
       List<String>? credits;
