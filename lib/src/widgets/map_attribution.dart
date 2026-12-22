@@ -128,3 +128,11 @@ class _MapAttributionState extends State<MapAttribution> {
     );
   }
 }
+
+/// The single credits in the credit lines of all layers, each once: two
+/// assets of Cesium ion, say, share a part of theirs.
+Set<String> uniqueCredits(Iterable<String?> lines) => {
+  for (final line in lines)
+    for (final credit in (line ?? '').split(' · '))
+      if (credit.trim().isNotEmpty) credit.trim(),
+};

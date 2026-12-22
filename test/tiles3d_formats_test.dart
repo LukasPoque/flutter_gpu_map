@@ -399,6 +399,34 @@ void main() {
       expect(endpoint.attribution, 'Cesium ion · Data © Example');
     });
 
+    test('a credit that is a picture is read by its name', () async {
+      final client = MockClient(
+        (_) async => http.Response(
+          jsonEncode({
+            'type': '3DTILES',
+            'url': 'https://assets.ion.cesium.com/1/tileset.json',
+            'attributions': [
+              {
+                'html':
+                    '<span><a href="https://cesium.com"><img '
+                    'src="https://a.com/ion.png" alt="Cesium ion"></a></span>',
+              },
+              {'html': "<IMG alt='Tom &amp; Co' src='x.png'> Data"},
+              {'html': '<img src="nameless.png">'},
+              {'html': '<img alt="" src="empty.png">'},
+            ],
+          }),
+          200,
+        ),
+      );
+      final endpoint = await resolveIonEndpoint(
+        client,
+        assetId: 1,
+        accessToken: 'my-token',
+      );
+      expect(endpoint.attribution, 'Cesium ion · Tom & Co Data');
+    });
+
     test('an asset hosted elsewhere keeps its own address', () async {
       final client = MockClient(
         (_) async => http.Response(
