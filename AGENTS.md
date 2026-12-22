@@ -253,6 +253,12 @@ on macOS.
 The shaders are compiled by a build hook when the app is built; there is
 nothing to configure.
 
+A Windows computer with two graphics chips gives an app the slower one, the
+one in the processor. To take the graphics card, as the example does, add
+`project.set_gpu_preference(flutter::GpuPreference::HighPerformancePreference);`
+after `set_enable_flutter_gpu` in `windows/runner/main.cpp`. It uses more of
+the battery of a laptop.
+
 Where Flutter GPU is not available, `GpuMap` does not throw. It shows its
 background color, its `children` and a short note, and the controller and
 gestures keep working. That is the case in `flutter test`, so screens that
@@ -4357,7 +4363,10 @@ shortest complete example, and the store tests in
   the zero of the elevation data; on a 3D Tiles ground it is the
   ellipsoid. A region download takes every file of a layer that comes
   from an address, whether or not a model stands in the region.
-* **Gaussian splats:** SPZ version 4, compressed `.ply` files (of
+* **Gaussian splats:** a file or a tile holds at most 4 194 304 splats (one
+  texture of the engine); a larger one fails with a `MapLoadError`. Flutter
+  GPU has no compute shaders, so splats are sorted on the CPU, and their order
+  follows a turning view some frames late. SPZ version 4, compressed `.ply` files (of
   PlayCanvas), `.sog`, `.ksplat` and splat extensions of glTF other than the
   two in 4.8 are not read. `KHR_gaussian_splatting_compression_spz_2` is a
   draft and may change. Colors depend on the direction of the view up to
@@ -4373,7 +4382,8 @@ shortest complete example, and the store tests in
   sorted on the main thread, which stutters with large scans. On the web and
   on other platforms than Windows they have not been looked at. An Intel UHD
   chip draws a million splats in view at 78 frames per second and two
-  million at 53, with about 1 GB of memory (`benchmark/`).
+  million at 53, with about 1 GB of memory; an RTX 3070 of a laptop draws
+  four million at 130 (`benchmark/`).
 * **Image overlays:** one picture per layer, held whole in GPU memory up
   to `maxSize`, not cut into a pyramid of tiles: a scan larger than that is
   scaled down. Its edges are not smoothed. The corners must make a convex
