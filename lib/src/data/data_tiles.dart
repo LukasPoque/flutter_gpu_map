@@ -167,27 +167,33 @@ class ProjectedFeature {
 
   /// The colors of the points of path [path] that a piece of it from
   /// progress [start] to [end] needs, as [lineColorsProperty] holds them;
-  /// null when the path has no colors. [local] is the path in the
-  /// coordinates of the tile: of points that lie closer together than a
-  /// unit of the tile the first is kept.
-  String? colorsOfPiece(
-    int path,
-    List<double> local,
-    double start,
-    double end,
-  ) {
+  /// null when the path has no colors. [scale] is the length of the world
+  /// in units of the tile: of points that lie closer together than a unit
+  /// the first is kept.
+  String? colorsOfPiece(int path, double scale, double start, double end) {
     final stops = _stops[path];
     if (stops == null) return null;
     final along = progress![path]!;
     final pointColors = colors![path]!;
     final low = math.min(start, end), high = math.max(start, end);
+    final points = paths[path];
     final at = <double>[start];
     final picked = <Color>[stops.colorAt(start)];
     var x = double.nan, y = double.nan;
-    for (var i = 0; i < along.length; i++) {
+    // The progress grows along the path: skip to the first point after
+    // [low].
+    var first = 0, after = along.length;
+    while (first < after) {
+      final middle = (first + after) >> 1;
+      if (along[middle] <= low) {
+        first = middle + 1;
+      } else {
+        after = middle;
+      }
+    }
+    for (var i = first; i < along.length && along[i] < high; i++) {
       final value = along[i];
-      if (value <= low || value >= high) continue;
-      final px = local[i * 2], py = local[i * 2 + 1];
+      final px = points[i * 2] * scale, py = points[i * 2 + 1] * scale;
       if (x.isFinite && (px - x) * (px - x) + (py - y) * (py - y) < 1) {
         continue;
       }
@@ -206,6 +212,83 @@ class ProjectedFeature {
 
   /// The bounds of the geometry.
   late final double minX, minY, maxX, maxY;
+
+  /// How many edges of a line share a box in [stretchesOf].
+  static const int stretch = 64;
+
+  late final List<Float64List?> _stretches = List.filled(paths.length, null);
+
+  /// The boxes (left, top, right, bottom) around every [stretch] edges of
+  /// the line [path], so that a tile looks only at the stretches near it: a
+  /// long track runs through many tiles, and most of it is in none of them.
+  Float64List stretchesOf(int path) {
+    final known = _stretches[path];
+    if (known != null) return known;
+    final points = paths[path];
+    final edges = math.max(0, points.length ~/ 2 - 1);
+    final boxes = Float64List((edges + stretch - 1) ~/ stretch * 4);
+    for (var b = 0; b < boxes.length; b += 4) {
+      final from = b ~/ 4 * stretch;
+      final to = math.min(edges, from + stretch);
+      var x0 = double.infinity, y0 = double.infinity;
+      var x1 = double.negativeInfinity, y1 = double.negativeInfinity;
+      for (var i = from; i <= to; i++) {
+        final x = points[i * 2], y = points[i * 2 + 1];
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+      boxes
+        ..[b] = x0
+        ..[b + 1] = y0
+        ..[b + 2] = x1
+        ..[b + 3] = y1;
+    }
+    return _stretches[path] = boxes;
+  }
+}
+
+/// A run of features with their bounds side by side, so that the few that
+/// lie in a tile are found quickly among many.
+class ProjectedFeatures {
+  /// Creates the run of [features].
+  ProjectedFeatures(this.features)
+    : _bounds = Float64List(features.length * 4) {
+    for (var i = 0; i < features.length; i++) {
+      final feature = features[i];
+      _bounds
+        ..[i * 4] = feature.minX
+        ..[i * 4 + 1] = feature.minY
+        ..[i * 4 + 2] = feature.maxX
+        ..[i * 4 + 3] = feature.maxY;
+    }
+  }
+
+  /// The features.
+  final List<ProjectedFeature> features;
+
+  final Float64List _bounds;
+
+  /// The features that may reach into tile [id], in their order.
+  List<ProjectedFeature> near(TileId id, {double reach = 128 / 4096}) {
+    final n = (1 << id.z).toDouble();
+    final x0 = (id.x - reach) / n, x1 = (id.x + 1 + reach) / n;
+    final y0 = (id.y - reach) / n, y1 = (id.y + 1 + reach) / n;
+    final out = <ProjectedFeature>[];
+    final bounds = _bounds;
+    for (var i = 0; i < bounds.length; i += 4) {
+      final left = bounds[i], right = bounds[i + 2];
+      if (bounds[i + 3] < y0 || bounds[i + 1] > y1) continue;
+      // Here, or in the copy of the world beside the antimeridian.
+      if ((right >= x0 && left <= x1) ||
+          (right >= 1 && right - 1 >= x0 && left - 1 <= x1) ||
+          (left < 0 && right + 1 >= x0 && left + 1 <= x1)) {
+        out.add(features[i ~/ 4]);
+      }
+    }
+    return out;
+  }
 }
 
 /// The parts of the line [points] (interleaved `x, y`) inside the square
@@ -217,76 +300,117 @@ List<List<double>> clipLine(List<double> points, double low, double high) => [
 /// The parts of the line [points] (interleaved `x, y`) inside the square
 /// from [low] to [high] on both axes, each with the value [values] (one
 /// per point, or none) has where the part starts and where it ends.
+///
+/// Every point is taken times [scale], plus [dx] and [dy]. [stretches] are
+/// the boxes of [ProjectedFeature.stretchesOf], if there are any.
 List<({List<double> points, double start, double end})> clipLineAlong(
   List<double> points,
   List<double>? values,
   double low,
-  double high,
-) {
+  double high, {
+  double scale = 1,
+  double dx = 0,
+  double dy = 0,
+  Float64List? stretches,
+}) {
   final pieces = <({List<double> points, double start, double end})>[];
   List<double>? piece;
   var start = 0.0, end = 0.0;
   void finish() {
     final done = piece;
     if (done != null) pieces.add((points: done, start: start, end: end));
+    piece = null;
   }
 
   double valueAt(int i, double t) {
     if (values == null) return 0;
-    final a = values[i ~/ 2];
-    return a + (values[i ~/ 2 + 1] - a) * t;
+    final a = values[i];
+    return a + (values[i + 1] - a) * t;
   }
 
-  for (var i = 0; i + 3 < points.length; i += 2) {
-    final x0 = points[i], y0 = points[i + 1];
-    final dx = points[i + 2] - x0, dy = points[i + 3] - y0;
-    var t0 = 0.0, t1 = 1.0;
-    var inside = true;
-    // Against each side of the square: how far along the piece comes in,
-    // and how far along it goes out.
-    void side(double p, double q) {
-      if (!inside) return;
-      if (p == 0) {
-        if (q < 0) inside = false;
-        return;
-      }
-      final r = q / p;
-      if (p < 0) {
-        if (r > t1) {
-          inside = false;
-        } else if (r > t0) {
-          t0 = r;
-        }
-      } else {
-        if (r < t0) {
-          inside = false;
-        } else if (r < t1) {
-          t1 = r;
-        }
+  final edges = points.length ~/ 2 - 1;
+  var i = 0;
+  while (i < edges) {
+    var to = edges;
+    if (stretches != null) {
+      final box = i ~/ ProjectedFeature.stretch * 4;
+      to = math.min(edges, i + ProjectedFeature.stretch);
+      if (stretches[box + 2] * scale + dx < low ||
+          stretches[box] * scale + dx > high ||
+          stretches[box + 3] * scale + dy < low ||
+          stretches[box + 1] * scale + dy > high) {
+        finish();
+        i = to;
+        continue;
       }
     }
-
-    side(-dx, x0 - low);
-    side(dx, high - x0);
-    side(-dy, y0 - low);
-    side(dy, high - y0);
-    if (!inside) {
-      finish();
-      piece = null;
-      continue;
-    }
-    if (piece == null || t0 > 0) {
-      finish();
-      piece = [x0 + dx * t0, y0 + dy * t0];
-      start = valueAt(i, t0);
-    }
-    piece
-      ..add(x0 + dx * t1)
-      ..add(y0 + dy * t1);
-    end = valueAt(i, t1);
-    if (t1 < 1) {
-      finish();
-      piece = null;
+    var x1 = points[i * 2] * scale + dx, y1 = points[i * 2 + 1] * scale + dy;
+    for (; i < to; i++) {
+      final x0 = x1, y0 = y1;
+      x1 = points[i * 2 + 2] * scale + dx;
+      y1 = points[i * 2 + 3] * scale + dy;
+      // An edge that lies inside as a whole, as most do.
+      if (x0 >= low &&
+          x0 <= high &&
+          y0 >= low &&
+          y0 <= high &&
+          x1 >= low &&
+          x1 <= high &&
+          y1 >= low &&
+          y1 <= high) {
+        final open = piece;
+        if (open == null) {
+          piece = [x0, y0, x1, y1];
+          start = valueAt(i, 0);
+        } else {
+          open
+            ..add(x1)
+            ..add(y1);
+        }
+        end = valueAt(i, 1);
+        continue;
+      }
+      // Where along the edge it comes into the square, and where it leaves:
+      // against each side in turn (Liang-Barsky).
+      final ex = x1 - x0, ey = y1 - y0;
+      var t0 = 0.0, t1 = 1.0;
+      // A corner without a place ends the line.
+      var inside = ex.isFinite && ey.isFinite;
+      for (var side = 0; side < 4; side++) {
+        final p = switch (side) {
+          0 => -ex,
+          1 => ex,
+          2 => -ey,
+          _ => ey,
+        };
+        final q = switch (side) {
+          0 => x0 - low,
+          1 => high - x0,
+          2 => y0 - low,
+          _ => high - y0,
+        };
+        if (p == 0) {
+          if (q < 0) inside = false;
+        } else if (p < 0) {
+          if (q / p > t0) t0 = q / p;
+        } else if (q / p < t1) {
+          t1 = q / p;
+        }
+      }
+      if (!inside || t0 > t1) {
+        finish();
+        continue;
+      }
+      if (piece == null || t0 > 0) {
+        finish();
+        piece = [x0 + ex * t0, y0 + ey * t0];
+        start = valueAt(i, t0);
+      }
+      piece!
+        ..add(x0 + ex * t1)
+        ..add(y0 + ey * t1);
+      end = valueAt(i, t1);
+      if (t1 < 1) finish();
     }
   }
   finish();
@@ -297,6 +421,12 @@ List<({List<double> points, double start, double end})> clipLineAlong(
 /// the square from [low] to [high] on both axes. Empty when nothing is.
 List<double> clipRing(List<double> points, double low, double high) {
   var ring = points;
+  // Most rings lie in the square as a whole.
+  var inside = true;
+  for (var i = 0; inside && i < ring.length; i++) {
+    inside = ring[i] >= low && ring[i] <= high;
+  }
+  if (inside) return ring.length >= 6 ? ring : const [];
   // One side of the square after the other.
   for (var side = 0; side < 4 && ring.length >= 6; side++) {
     final axis = side < 2 ? 0 : 1;
@@ -368,124 +498,150 @@ List<TileFeature> sliceFeatures(
   int extent = 4096,
   int buffer = 128,
 }) {
-  final n = (1 << id.z).toDouble();
-  final reach = buffer / extent;
-  final x0 = (id.x - reach) / n, x1 = (id.x + 1 + reach) / n;
-  final y0 = (id.y - reach) / n, y1 = (id.y + 1 + reach) / n;
-  final low = -buffer.toDouble(), high = (extent + buffer).toDouble();
   final out = <TileFeature>[];
-
-  void slice(ProjectedFeature feature, double shift) {
-    if (feature.maxX + shift < x0 ||
-        feature.minX + shift > x1 ||
-        feature.maxY < y0 ||
-        feature.minY > y1) {
-      return;
-    }
-    // In the coordinates of the tile.
-    List<double> local(Float64List path) {
-      final points = List<double>.filled(path.length, 0);
-      for (var i = 0; i + 1 < path.length; i += 2) {
-        points[i] = ((path[i] + shift) * n - id.x) * extent;
-        points[i + 1] = (path[i + 1] * n - id.y) * extent;
-      }
-      return points;
-    }
-
-    final paths = <Int32List>[];
-    switch (feature.type) {
-      case GeometryType.point:
-        final points = <int>[];
-        for (final path in feature.paths) {
-          final at = local(path);
-          for (var i = 0; i + 1 < at.length; i += 2) {
-            final x = at[i].floor(), y = at[i + 1].floor();
-            if (x < 0 || y < 0 || x >= extent || y >= extent) continue;
-            points
-              ..add(x)
-              ..add(y);
-          }
-        }
-        if (points.isNotEmpty) paths.add(Int32List.fromList(points));
-      case GeometryType.lineString:
-        for (var p = 0; p < feature.paths.length; p++) {
-          final path = local(feature.paths[p]);
-          final along = feature.progress?[p];
-          for (final piece in clipLineAlong(path, along, low, high)) {
-            final line = _snap(piece.points);
-            if (line.length < 4) continue;
-            if (along == null) {
-              paths.add(line);
-              continue;
-            }
-            // Each piece of a line of known length is a feature of its
-            // own, which says where along the line it starts and ends.
-            final colors = feature.colorsOfPiece(
-              p,
-              path,
-              piece.start,
-              piece.end,
-            );
-            out.add(
-              TileFeature(
-                GeometryType.lineString,
-                [line],
-                properties: {
-                  ...feature.properties,
-                  lineStartProperty: piece.start,
-                  lineEndProperty: piece.end,
-                  lineColorsProperty: ?colors,
-                },
-                id: feature.id,
-              ),
-            );
-          }
-        }
-      case GeometryType.polygon:
-        // A hole goes with its outline.
-        var outlineGone = true;
-        for (var r = 0; r < feature.paths.length; r++) {
-          final isHole = r < feature.hole.length && feature.hole[r];
-          if (isHole && outlineGone) continue;
-          var ring = _snap(
-            clipRing(local(feature.paths[r]), low, high),
-            ring: true,
-          );
-          final area = ring.length < 6 ? 0.0 : signedRingArea(ring);
-          if (area == 0) {
-            if (!isHole) outlineGone = true;
-            continue;
-          }
-          // Outlines run clockwise on screen, holes the other way around.
-          if ((area > 0) == isHole) ring = _reversed(ring);
-          if (!isHole) outlineGone = false;
-          paths.add(ring);
-        }
-      case GeometryType.unknown:
-        break;
-    }
-    if (paths.isNotEmpty) {
-      out.add(
-        TileFeature(
-          feature.type,
-          paths,
-          properties: feature.properties,
-          id: feature.id,
-        ),
-      );
-    }
-  }
-
   for (final feature in features) {
-    // A shape that runs on past the antimeridian (longitudes past ±180)
-    // is drawn on the other side of the world too.
-    slice(feature, 0);
-    // So is a point right on it, which belongs to the first tile there.
-    if (feature.maxX > 1 ||
-        (feature.maxX == 1 && feature.type == GeometryType.point)) {
-      slice(feature, -1);
-    }
-    if (feature.minX < 0) slice(feature, 1);
+    sliceFeature(feature, id, out.add, extent: extent, buffer: buffer);
   }
   return out;
+}
+
+/// Cuts the part of [feature] that lies in tile [id] out of it and gives it
+/// to [add]; see [sliceFeatures].
+void sliceFeature(
+  ProjectedFeature feature,
+  TileId id,
+  void Function(TileFeature) add, {
+  int extent = 4096,
+  int buffer = 128,
+}) {
+  void slice(double shift) => _slice(feature, id, add, extent, buffer, shift);
+  // A shape that runs on past the antimeridian (longitudes past ±180)
+  // is drawn on the other side of the world too.
+  slice(0);
+  // So is a point right on it, which belongs to the first tile there.
+  if (feature.maxX > 1 ||
+      (feature.maxX == 1 && feature.type == GeometryType.point)) {
+    slice(-1);
+  }
+  if (feature.minX < 0) slice(1);
+}
+
+void _slice(
+  ProjectedFeature feature,
+  TileId id,
+  void Function(TileFeature) add,
+  int extent,
+  int buffer,
+  double shift,
+) {
+  final n = (1 << id.z).toDouble();
+  final reach = buffer / extent;
+  if (feature.maxX + shift < (id.x - reach) / n ||
+      feature.minX + shift > (id.x + 1 + reach) / n ||
+      feature.maxY < (id.y - reach) / n ||
+      feature.minY > (id.y + 1 + reach) / n) {
+    return;
+  }
+  final low = -buffer.toDouble(), high = (extent + buffer).toDouble();
+  // Into the coordinates of the tile.
+  final scale = n * extent;
+  final dx = (shift * n - id.x) * extent, dy = -id.y.toDouble() * extent;
+
+  final paths = <Int32List>[];
+  switch (feature.type) {
+    case GeometryType.point:
+      final points = <int>[];
+      for (final path in feature.paths) {
+        for (var i = 0; i + 1 < path.length; i += 2) {
+          final x = (path[i] * scale + dx).floor();
+          final y = (path[i + 1] * scale + dy).floor();
+          if (x < 0 || y < 0 || x >= extent || y >= extent) continue;
+          points
+            ..add(x)
+            ..add(y);
+        }
+      }
+      if (points.isNotEmpty) paths.add(Int32List.fromList(points));
+    case GeometryType.lineString:
+      for (var p = 0; p < feature.paths.length; p++) {
+        final path = feature.paths[p];
+        final along = feature.progress?[p];
+        final pieces = clipLineAlong(
+          path,
+          along,
+          low,
+          high,
+          scale: scale,
+          dx: dx,
+          dy: dy,
+          stretches: path.length > ProjectedFeature.stretch * 4
+              ? feature.stretchesOf(p)
+              : null,
+        );
+        for (final piece in pieces) {
+          final line = _snap(piece.points);
+          if (line.length < 4) continue;
+          if (along == null) {
+            paths.add(line);
+            continue;
+          }
+          // Each piece of a line of known length is a feature of its
+          // own, which says where along the line it starts and ends.
+          final colors = feature.colorsOfPiece(
+            p,
+            scale,
+            piece.start,
+            piece.end,
+          );
+          add(
+            TileFeature(
+              GeometryType.lineString,
+              [line],
+              properties: {
+                ...feature.properties,
+                lineStartProperty: piece.start,
+                lineEndProperty: piece.end,
+                lineColorsProperty: ?colors,
+              },
+              id: feature.id,
+            ),
+          );
+        }
+      }
+    case GeometryType.polygon:
+      // A hole goes with its outline.
+      var outlineGone = true;
+      for (var r = 0; r < feature.paths.length; r++) {
+        final isHole = r < feature.hole.length && feature.hole[r];
+        if (isHole && outlineGone) continue;
+        final path = feature.paths[r];
+        final local = Float64List(path.length);
+        for (var i = 0; i + 1 < path.length; i += 2) {
+          local[i] = path[i] * scale + dx;
+          local[i + 1] = path[i + 1] * scale + dy;
+        }
+        var ring = _snap(clipRing(local, low, high), ring: true);
+        final area = ring.length < 6 ? 0.0 : signedRingArea(ring);
+        if (area == 0) {
+          if (!isHole) outlineGone = true;
+          continue;
+        }
+        // Outlines run clockwise on screen, holes the other way around.
+        if ((area > 0) == isHole) ring = _reversed(ring);
+        if (!isHole) outlineGone = false;
+        paths.add(ring);
+      }
+    case GeometryType.unknown:
+      break;
+  }
+  if (paths.isNotEmpty) {
+    add(
+      TileFeature(
+        feature.type,
+        paths,
+        properties: feature.properties,
+        id: feature.id,
+      ),
+    );
+  }
 }
