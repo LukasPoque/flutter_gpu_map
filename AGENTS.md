@@ -4085,7 +4085,15 @@ The animation at the top of the README (`doc/images/tour.webp`) is an
 animated WebP of 640 × 480 pixels; a GIF of the same frames is five times
 as large. Its frames are pictures of the example with `ui=0`, taken one
 by one while a script moves the camera (6.5), so every frame shows a map
-that has loaded. `doc/social_preview.png` (1280 × 640) is the picture of the
+that has loaded; its motion says nothing about the speed. The speeds in its
+captions are measured: 200 000 markers with `benchmark/` on an Intel UHD chip
+(6.12), the bridge in the example itself, in a profile build, a window of 1920 × 1080
+pixels on an RTX 3070 of a laptop, while the camera turns around the bridge
+with its tiles loaded. The bridge is the Stillwater Lift Bridge in Minnesota:
+Gaussian splats trained from the photo set of Matt1Up (CC BY 4.0, credited in
+the README and in the picture), without its water and haze, moved by 2 m to
+Google's model, tiled by Cesium ion and shown on top of Google's 3D Tiles. The
+scene before it is the same place without the scan. `doc/social_preview.png` (1280 × 640) is the picture of the
 repository in link previews: it is uploaded by hand in the settings of the
 repository on GitHub.
 
