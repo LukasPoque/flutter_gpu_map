@@ -685,6 +685,10 @@ DataLayer(
 sprite sheet. Gradients, colors for each point, and trims need lines of
 your own data. Lines from a tile server do not have them.
 
+When you zoom out, the map draws lines and areas with fewer points. No point
+moves more than 0.25 pixels. To keep all points, set `tolerance: 0` on the
+`MapData` object.
+
 ### Image overlay
 
 Put one picture on the map, for example a scanned map or a floor plan. Give
@@ -1164,6 +1168,18 @@ flutter run -d chrome
 
 Refer to [example/README.md](example/README.md) for the start parameters and
 the API keys.
+
+## Performance
+
+The `benchmark` folder contains an application that measures this map and
+[flutter_map](https://pub.dev/packages/flutter_map) with the same data and
+the same camera path. Refer to [benchmark/README.md](https://github.com/LukasPoque/flutter_gpu_map/blob/main/benchmark/README.md)
+for the results. To get the best speed for a flat map:
+
+- Use `MarkerLayer` for many markers, not `MapMarker`.
+- Keep the `MapData` object. Do not make it again in each build.
+- Give areas an opaque outline of 2 pixels or more. The map then does not
+  have to smooth their edges.
 
 ## Documentation
 
