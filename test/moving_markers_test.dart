@@ -657,7 +657,6 @@ void main() {
           final set = renderer.markerSet;
           expect(set.sprites.first.icon, isNotNull);
           expect(set.sprites.last.icon, isNull);
-          expect(set.shown.last, 0);
           final last = controller.latLngToScreen(pins.last.position)!;
           final hit = renderer.hitTest(viewport, last) as MapFeatureHit?;
           expect(hit == null || hit.feature!.id != 449, isTrue);

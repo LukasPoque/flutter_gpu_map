@@ -222,8 +222,14 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
   void _take(MapViewport viewport) {
     final pins = layer.markers;
     final style = _textStyle;
-    final icons = {for (final pin in pins) pin.icon};
-    final texts = {for (final pin in pins) ?pin.label};
+    final icons = <MarkerIcon>{};
+    final texts = <String>{};
+    MarkerIcon? last;
+    for (final pin in pins) {
+      // Mostly markers share their icon, which is quicker told than found.
+      if (!identical(pin.icon, last)) icons.add(last = pin.icon);
+      if (pin.label case final label?) texts.add(label);
+    }
     final built = _built;
     if (built == null || !built.holds(icons, texts, style, _ratio)) {
       final request = (icons: icons, texts: texts, style: style, ratio: _ratio);
@@ -519,7 +525,9 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
       final i = order[k];
       // Not drawn: not shown by the placement, or not seen.
       if (_set.shown[i] == 0 || _set.pinAt(i).opacity <= 0) continue;
-      final measured = LabelPlacer.measure(_set.sprites[i], ox, oz, viewport);
+      final sprite = _set.sprites[i];
+      if (!LabelPlacer.mayCover(sprite, ox, oz, viewport, point, 2)) continue;
+      final measured = LabelPlacer.measure(sprite, ox, oz, viewport);
       if (measured == null || !LabelPlacer.covers(measured, point, 2)) {
         continue;
       }

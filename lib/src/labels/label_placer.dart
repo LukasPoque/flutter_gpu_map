@@ -14,8 +14,18 @@ abstract interface class PlaceableLabels {
   /// The labels, most important first.
   List<LabelSprite> get sprites;
 
-  /// Per label: 1 when placement shows it, else 0. Written by the placer.
+  /// Per label: 1 when placement shows it, else 0. Written by the placer,
+  /// which then calls [placed]. Labels that overlap freely may be 1 out of
+  /// view and without a picture too: [LabelPlacer.measure] tells whether
+  /// one is seen.
   Uint8List get shown;
+
+  /// Whether every label shows wherever it is (`LabelSprite.overlap`), as
+  /// markers do: only those labels are looked at that keep others away.
+  bool get overlapsFreely;
+
+  /// Tells the labels that [shown] was decided again.
+  void placed();
 
   /// Moves every label's opacity toward its [shown] state. Returns whether
   /// any label is still fading.
@@ -213,9 +223,15 @@ class LabelPlacer {
 
     // The labels of each layer that are in view, in the order they take
     // their turns, and whether any of them has to find room.
-    final turns = <List<_Item>>[];
+    final turns = <List<_Item>?>[];
     final findsRoom = <bool>[];
     for (final layer in ordered) {
+      if (layer.tiles.every((tile) => tile.labels.overlapsFreely)) {
+        // Markers: they show anyway, in any order.
+        turns.add(null);
+        findsRoom.add(false);
+        continue;
+      }
       final items = <_Item>[];
       var any = false;
       for (final tile in layer.tiles) {
@@ -280,42 +296,103 @@ class LabelPlacer {
       return false;
     }
 
-    void insert(List<double> boxes) {
-      for (var b = 0; b < boxes.length; b += 4) {
-        final l = boxes[b],
-            t = boxes[b + 1],
-            r = boxes[b + 2],
-            bt = boxes[b + 3];
-        final c0 = (l / _cell).floor().clamp(0, columns - 1);
-        final c1 = (r / _cell).floor().clamp(0, columns - 1);
-        final r0 = (t / _cell).floor().clamp(0, rows - 1);
-        final r1 = (bt / _cell).floor().clamp(0, rows - 1);
-        for (var row = r0; row <= r1; row++) {
-          for (var column = c0; column <= c1; column++) {
-            final cell = row * columns + column;
-            var list = grid[cell];
-            final n = counts[cell];
-            if (list == null) {
-              list = grid[cell] = Float64List(16);
-            } else if (n * 4 == list.length) {
-              list = grid[cell] = Float64List(list.length * 2)..setAll(0, list);
-            }
-            list[n * 4] = l;
-            list[n * 4 + 1] = t;
-            list[n * 4 + 2] = r;
-            list[n * 4 + 3] = bt;
-            counts[cell] = n + 1;
+    void insertBox(double l, double t, double r, double bt) {
+      // Out of view: nothing there looks for room.
+      if (r < 0 || bt < 0 || l > width || t > height) return;
+      final c0 = (l / _cell).floor().clamp(0, columns - 1);
+      final c1 = (r / _cell).floor().clamp(0, columns - 1);
+      final r0 = (t / _cell).floor().clamp(0, rows - 1);
+      final r1 = (bt / _cell).floor().clamp(0, rows - 1);
+      for (var row = r0; row <= r1; row++) {
+        for (var column = c0; column <= c1; column++) {
+          final cell = row * columns + column;
+          var list = grid[cell];
+          final n = counts[cell];
+          if (list == null) {
+            list = grid[cell] = Float64List(16);
+          } else if (n * 4 == list.length) {
+            list = grid[cell] = Float64List(list.length * 2)..setAll(0, list);
           }
+          list[n * 4] = l;
+          list[n * 4 + 1] = t;
+          list[n * 4 + 2] = r;
+          list[n * 4 + 3] = bt;
+          counts[cell] = n + 1;
         }
       }
     }
 
+    void insert(List<double> boxes) {
+      for (var b = 0; b < boxes.length; b += 4) {
+        insertBox(boxes[b], boxes[b + 1], boxes[b + 2], boxes[b + 3]);
+      }
+    }
+
+    // Nothing hides a marker that is in view, and those out of view are
+    // clipped anyway: no need to look at them one by one.
+    final allSeen =
+        viewport.terrain == null &&
+        viewport.farDistance <= viewport.fadeDistance;
+
+    void placeFreely(PlacedTile tile, bool claim) {
+      final labels = tile.labels;
+      final shown = labels.shown;
+      shown.fillRange(0, shown.length, allSeen ? 1 : 0);
+      if (allSeen && !claim) return;
+      final sprites = labels.sprites;
+      for (var i = 0; i < sprites.length; i++) {
+        final s = sprites[i];
+        final keepsRoom = claim && !s.ignorePlacement;
+        if (allSeen) {
+          if (!keepsRoom) continue;
+          final icon = s.icon;
+          if (s.angle == null && (icon == null || icon.isUpright)) {
+            // What `measure` works out, without its lists.
+            final x = tile.originX + s.x, z = tile.originZ + s.z;
+            final screen = viewport.sceneToScreen(x, s.y, z);
+            if (screen == null) continue;
+            final k =
+                0.5 + 0.5 * viewport.distance / viewport.depthOf(x, s.y, z);
+            final pad = s.padding * k;
+            if (s.hasBody) {
+              insertBox(
+                screen.dx - s.anchorX * k - pad,
+                screen.dy - s.anchorY * k - pad,
+                screen.dx + (s.width - s.anchorX) * k + pad,
+                screen.dy + (s.height - s.anchorY) * k + pad,
+              );
+            }
+            if (icon != null) {
+              insertBox(
+                screen.dx - icon.anchorX * k - pad,
+                screen.dy - icon.anchorY * k - pad,
+                screen.dx + (icon.width - icon.anchorX) * k + pad,
+                screen.dy + (icon.height - icon.anchorY) * k + pad,
+              );
+            }
+            continue;
+          }
+        }
+        final measured = measure(s, tile.originX, tile.originZ, viewport);
+        if (measured == null) continue;
+        shown[i] = 1;
+        if (keepsRoom) insert(measured.boxes);
+      }
+    }
+
     for (var layer = 0; layer < turns.length; layer++) {
+      final items = turns[layer];
+      if (items == null) {
+        for (final tile in ordered[layer].tiles) {
+          placeFreely(tile, roomAfter[layer]);
+        }
+        continue;
+      }
       final markersClaim = findsRoom[layer] || roomAfter[layer];
       // Repeats of a name are looked for within the layer: a street name of
       // the base map must not hide the same name in data of the app.
       final sameName = <String, List<Offset>>{};
-      for (final item in turns[layer]) {
+      for (final item in items) {
         final sprite = item.sprite;
         // A marker shows wherever it is.
         if (sprite.overlap) {
@@ -337,6 +414,41 @@ class LabelPlacer {
         item.labels.shown[item.index] = 1;
       }
     }
+    for (final layer in ordered) {
+      for (final tile in layer.tiles) {
+        tile.labels.placed();
+      }
+    }
+  }
+
+  /// Whether the label [s] of a tile whose center is at ([originX],
+  /// [originZ]) could be under [point] or within [slop] of it: a quick look
+  /// at how far its anchor is, before [measure].
+  static bool mayCover(
+    LabelSprite s,
+    double originX,
+    double originZ,
+    MapViewport viewport,
+    Offset point,
+    double slop,
+  ) {
+    if (s.angle != null) return true;
+    final x = originX + s.x, z = originZ + s.z;
+    final screen = viewport.sceneToScreen(x, s.y, z);
+    if (screen == null) return false;
+    final icon = s.icon;
+    final depth = viewport.depthOf(x, s.y, z);
+    if (depth <= 0) return false;
+    // An icon on the ground is seen in perspective, up to twice as large as
+    // its middle where it is close to the camera.
+    final k =
+        math.max(1.0, viewport.distance / depth) *
+        (icon != null && icon.kind.liesOnGround ? 2 : 1);
+    var reach = (s.width + s.height + s.anchorX.abs() + s.anchorY.abs());
+    if (icon != null) reach = math.max(reach, icon.width + icon.height);
+    reach = reach * k + slop;
+    return (screen.dx - point.dx).abs() <= reach &&
+        (screen.dy - point.dy).abs() <= reach;
   }
 
   /// Where the label [s] of a tile whose center is at ([originX],

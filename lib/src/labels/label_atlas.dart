@@ -80,6 +80,9 @@ class LabelIcon {
   /// The opacity of the icon, 0 to 1. Changed in place like [rotate].
   double opacity;
 
+  /// Whether it faces the screen and is not turned.
+  bool get isUpright => kind == LabelQuadKind.screen && rotate == 0;
+
   /// Where the top of the icon points: for the kinds that turn with the
   /// map as (east, north) on the map, for the others as (right, up) on
   /// the screen. The `tangent` of the label material.

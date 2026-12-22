@@ -312,18 +312,19 @@ class MapPin {
 
   @override
   bool operator ==(Object other) =>
+      identical(this, other) ||
       other is MapPin &&
-      other.position == position &&
-      other.icon == icon &&
-      other.label == label &&
-      other.data == data &&
-      other.draggable == draggable &&
-      other.rotation == rotation &&
-      other.flat == flat &&
-      other.zIndex == zIndex &&
-      other.opacity == opacity &&
-      other.id == id &&
-      mapEquals(other.properties, properties);
+          other.position == position &&
+          other.icon == icon &&
+          other.label == label &&
+          other.data == data &&
+          other.draggable == draggable &&
+          other.rotation == rotation &&
+          other.flat == flat &&
+          other.zIndex == zIndex &&
+          other.opacity == opacity &&
+          other.id == id &&
+          mapEquals(other.properties, properties);
 
   @override
   int get hashCode => Object.hash(
