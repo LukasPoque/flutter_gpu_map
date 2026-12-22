@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/painting.dart' show Color;
@@ -83,40 +82,22 @@ void main() {
       );
     }
 
-    test('is a fan around its center', () {
+    test('is a square that the material cuts round', () {
       final mesh = circle(8);
-      final vertices = mesh.positions.length ~/ 3;
-      expect(vertices, 13);
-      expect(mesh.indices.length, 12 * 3);
-      for (var v = 0; v < vertices; v++) {
-        // Every vertex is at the center; the shader pushes the rim out.
+      expect(mesh.positions.length ~/ 3, 4);
+      final corners = <(double, double)>[];
+      for (var v = 0; v < 4; v++) {
+        // Every vertex is at the center; the shader pushes the corners out.
         expect(mesh.positions[v * 3], 3);
         expect(mesh.positions[v * 3 + 2], -7);
-        final ex = mesh.extrusions[v * 3], ez = mesh.extrusions[v * 3 + 2];
-        final side = mesh.extrusions[v * 3 + 1];
-        if (v == 0) {
-          expect([ex, side, ez], [0, 0, 0]);
-        } else {
-          expect(math.sqrt(ex * ex + ez * ez), closeTo(1, 1e-6));
-          expect(side, 1);
-        }
+        corners.add((mesh.extrusions[v * 3], mesh.extrusions[v * 3 + 2]));
+        expect(mesh.extrusions[v * 3 + 1], LineMesher.circleKind);
         expect(mesh.widths[v * 2], 8);
         expect(mesh.widths[v * 2 + 1], 16);
         expect(mesh.colors[v * 4 + 3], closeTo(0.4, 1e-6));
       }
-      // Every triangle starts at the center, and the rim is closed.
-      final rim = <int>{};
-      for (var i = 0; i < mesh.indices.length; i += 3) {
-        expect(mesh.indices[i], 0);
-        rim
-          ..add(mesh.indices[i + 1])
-          ..add(mesh.indices[i + 2]);
-      }
-      expect(rim.length, 12);
-    });
-
-    test('a large circle has more corners', () {
-      expect(circle(40).positions.length ~/ 3, 25);
+      expect(corners, [(-1, -1), (1, -1), (1, 1), (-1, 1)]);
+      expect(mesh.indices, [0, 1, 2, 0, 2, 3]);
     });
   });
 
@@ -125,8 +106,8 @@ void main() {
       final points = _pointsIn('poi');
       expect(points, greaterThan(0));
       final mesh = _build(const [CircleStyle(id: 'poi', sourceLayer: 'poi')]);
-      expect(mesh.flat.vertexCount, points * 13);
-      expect(mesh.flat.indices.length, points * 12 * 3);
+      expect(mesh.flat.vertexCount, points * 4);
+      expect(mesh.flat.indices.length, points * 2 * 3);
     });
 
     test('an outline is a second, larger circle under the fill', () {
@@ -142,14 +123,14 @@ void main() {
         ),
       ]);
       final flat = mesh.flat;
-      expect(flat.vertexCount, points * 26);
+      expect(flat.vertexCount, points * 8);
       // First the outline in blue, 12 px across, then the fill in red, 8 px.
       expect(flat.widths[0], 12);
       expect(flat.colors[2], closeTo(1, 1e-6));
       expect(flat.colors[0], closeTo(0, 1e-6));
-      expect(flat.widths[13 * 2], 8);
-      expect(flat.colors[13 * 4], closeTo(1, 1e-6));
-      expect(flat.colors[13 * 4 + 2], closeTo(0, 1e-6));
+      expect(flat.widths[4 * 2], 8);
+      expect(flat.colors[4 * 4], closeTo(1, 1e-6));
+      expect(flat.colors[4 * 4 + 2], closeTo(0, 1e-6));
     });
 
     test('follows its filter, its zoom range and its opacity', () {
@@ -163,7 +144,7 @@ void main() {
           filter: Filter.eq('class', 'park'),
         ),
       ]);
-      expect(filtered.flat.vertexCount, parks * 13);
+      expect(filtered.flat.vertexCount, parks * 4);
 
       final hidden = _build(const [
         CircleStyle(id: 'poi', sourceLayer: 'poi', minZoom: 16),
@@ -203,8 +184,7 @@ void main() {
       ]);
       expect(
         mesh.flat.vertexCount,
-        _pointsIn('transportation', where: (f) => f['class'] == 'motorway') *
-            13,
+        _pointsIn('transportation', where: (f) => f['class'] == 'motorway') * 4,
       );
     });
   });

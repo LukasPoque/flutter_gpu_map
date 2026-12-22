@@ -77,6 +77,8 @@
   map is zoomed out, at most a quarter of a pixel from where they are.
   `MapData.tolerance` sets that distance; 0 keeps every point, which a
   `CircleStyle` on the points of a line needs.
+* Circles are one square each, cut round by the graphics chip, and round
+  corners of thin lines take fewer triangles.
 
 ## 0.2.0
 

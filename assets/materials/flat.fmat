@@ -8,6 +8,7 @@
 //                          and 3/4/5 (side + 4) on a patterned line
 //                          a patterned fill has side 2 and carries the size
 //                          of one repeat of its pattern in ex, ez
+//                          a circle has side 8 and its corner in ex, ez
 //   uv        w0, w1       stroke width in pixels at the style zoom and one closer
 //   uv1       dx, dz       slope of the ground beside a stroke (0 on a flat map);
 //                          on a line with an offset instead the direction a
@@ -71,6 +72,8 @@ material {
     // y: half the stroke width in pixels, negative for fills
     // z: extra alpha for strokes thinner than one pixel
     { type: vec3, name: stroke },
+    // Dash and gap in line widths; in a circle -1 and the distance from its
+    // middle in pixels along z, as stroke.x is along x.
     { type: vec2, name: dash },
     // A patterned fill or line: the pattern's rectangle in the sprite sheet,
     // the size of one repeat of a fill, what it is (z: 1 a patterned fill,
@@ -128,8 +131,9 @@ vertex {
     float is_stroke = step(0.0001, vertex.uv.x + vertex.uv.y);
     float kind = vertex.normal.y;
     float is_fill_pattern = step(1.5, kind) * (1.0 - step(2.5, kind));
-    float is_line_pattern = step(2.5, kind);
-    float side = kind - 4.0 * is_line_pattern;
+    float is_circle = step(6.5, kind);
+    float is_line_pattern = step(2.5, kind) * (1.0 - is_circle);
+    float side = mix(kind - 4.0 * is_line_pattern, vertex.normal.x, is_circle);
     float is_line = is_stroke * (1.0 - is_fill_pattern);
 
     pattern_rect = mix(vertex.tangent, vertex.color, is_line_pattern);
@@ -179,6 +183,9 @@ vertex {
         side * reach_px * (1.0 - is_fill_pattern),
         mix(-1.0, half_px, is_stroke),
         min(width_px, 1.0));
+    if (is_circle > 0.5) {
+      dash = vec2(-1.0, vertex.normal.z * reach_px);
+    }
 
     float distance_to_camera = length(vertex.world_position - vertex.camera_position);
     float fog = clamp(
@@ -223,7 +230,10 @@ fragment {
       discard;
     }
     // Derivatives where every fragment computes them.
-    float stroke_pixel = max(fwidth(stroke.x), 0.0001);
+    float from_middle = dash.x < -0.5
+        ? length(vec2(stroke.x, dash.y))
+        : abs(stroke.x);
+    float stroke_pixel = max(fwidth(dash.x < -0.5 ? from_middle : stroke.x), 0.0001);
     float along_pixel = max(fwidth(along_line), 0.0001);
     float trim_pixel = max(fwidth(trim_fog.x), 0.000001);
     float fog = trim_fog.w;
@@ -252,7 +262,7 @@ fragment {
     if (stroke.y >= 0.0) {
       // Pixels covered per unit of the cross-line coordinate, so the edge
       // stays one screen pixel soft at any distance and tilt.
-      float coverage = clamp((stroke.y - abs(stroke.x)) / stroke_pixel + 0.5, 0.0, 1.0);
+      float coverage = clamp((stroke.y - from_middle) / stroke_pixel + 0.5, 0.0, 1.0);
       alpha *= coverage * stroke.z;
       if (dash.x > 0.0) {
         float phase = mod(along_line, dash.x + dash.y);
