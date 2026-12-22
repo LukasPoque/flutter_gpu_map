@@ -17,11 +17,6 @@ splats in one scene.
 
 ![A bridge as Gaussian splats in 3D Tiles, 200,000 markers, moving markers, terrain with contour lines, a city with 3D buildings, and a globe](doc/images/tour.webp)
 
-The scan of the bridge uses the
-[Stillwater Lift Bridge photo set](https://huggingface.co/datasets/Matt1up/stillwater-lift-bridge-photogrammetry)
-by Matt1Up ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). A plain
-surface replaces the water in the scan.
-
 Try the [live demo](https://lukaspoque.github.io/flutter_gpu_map/) in your browser.
 
 ```dart
@@ -97,13 +92,6 @@ This code shows a full interactive map. The map data comes from
 | --- | --- | --- |
 | ![Google Photorealistic 3D Tiles of Berlin](doc/images/tiles3d_google.jpg) | ![A blue sample tileset that replaces a part of the white tileset below it](doc/images/tiles3d_replace.jpg) | ![A point cloud of Melbourne on the vector map](doc/images/tiles3d_points.jpg) |
 
-| Gaussian splats | | |
-| --- | --- | --- |
-| ![The scan of a lizard statue as Gaussian splats on the map](doc/images/splats.jpg) | | |
-
-The scan in the picture is from the [SPZ samples](https://github.com/nianticlabs/spz)
-of Niantic (MIT License).
-
 | Names on a 3D model | Names from a large distance | Properties of a feature |
 | --- | --- | --- |
 | ![Street names and place names on the Google 3D model of Berlin](doc/images/tiles3d_labels.jpg) | ![District names on the Google 3D model of Berlin](doc/images/tiles3d_labels_far.jpg) | ![The position and the properties of a building that the user tapped](doc/images/tiles3d_pick.jpg) |
@@ -112,11 +100,38 @@ of Niantic (MIT License).
   Photorealistic 3D Tiles.
 - When 3D Tiles layers overlap, the top layer replaces the layers below it.
 - The widget shows point clouds, also with Draco compression.
-- The widget streams Gaussian splats, which show photo-realistic scans of real
-  places.
 - Place names and street names can stand on the surface of a 3D model.
 - A tap on a 3D model gives the position and the properties of the feature
   at that position.
+
+### Gaussian splats in 3D Tiles
+
+Put a photo-realistic scan of a real place into the 3D model of the world. The
+scan replaces the old model at its location.
+
+![The Google 3D model of a bridge changes into a scan of the same bridge, then the camera moves around it](doc/images/splats_replace.webp)
+
+| Google 3D Tiles | The same view with a scan | One scan from a file |
+| --- | --- | --- |
+| ![The Google 3D model of a bridge, with a crane and work boats](doc/images/splats_before.jpg) | ![A scan of the same bridge as Gaussian splats, without the crane and the boats](doc/images/splats_after.jpg) | ![The scan of a lizard statue as Gaussian splats on the map](doc/images/splats.jpg) |
+
+- Gaussian splats are small, soft, colored shapes. Together they look like a
+  photo from each side, also for thin parts such as the beams of a bridge.
+- The widget lowers the 3D Tiles below the scan to the ground of the scan. Old
+  buildings disappear, and an excavation shows as a hole in the ground.
+- The widget streams large scans as 3D Tiles. It downloads only the parts that
+  the user sees.
+- A model layer shows a small scan from an `.spz`, `.ply`, `.splat`, or glTF
+  file.
+- [3D Tiles](#3d-tiles-1) shows the code.
+
+The scan of the bridge uses the
+[Stillwater Lift Bridge photo set](https://huggingface.co/datasets/Matt1up/stillwater-lift-bridge-photogrammetry)
+by Matt1Up ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). A plain
+surface replaces the water in the scan.
+
+The statue is from the [SPZ samples](https://github.com/nianticlabs/spz) of
+Niantic (MIT License).
 
 ### Your data
 
@@ -591,9 +606,16 @@ GpuMap(
 
 Use `Tiles3DLayer(url: ...)` for a tileset on your server.
 
-A tileset can contain Gaussian splats (glTF with `KHR_gaussian_splatting`).
-Use a tileset for a large scan: the layer downloads only the parts that the
-user sees.
+A tileset can contain Gaussian splats (glTF with `KHR_gaussian_splatting`). The
+code above also puts a scan into the Google model. Cesium ion makes such a
+tileset from a `.ply` file.
+
+A layer lowers the 3D Tiles below it. To cut a hole into them instead, set
+`cutBelow`. To keep them, set `replaceBelow` to false:
+
+```dart
+Tiles3DLayer.ion(assetId: 123456, accessToken: '...', cutBelow: true)
+```
 
 Get the feature that the user taps, for example an element of a BIM model:
 
