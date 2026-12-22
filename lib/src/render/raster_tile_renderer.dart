@@ -15,6 +15,7 @@ import '../tiles/tile_fetcher.dart';
 import 'fmat_template.dart';
 import 'globe_parameters.dart';
 import 'image_tile_layer.dart';
+import 'retry.dart';
 
 /// The part of the image of tile [source] that shows tile [target], which is
 /// [source] itself or one of its descendants: offset `u, v` and size `w, h`
@@ -89,7 +90,7 @@ class _RasterTile {
   bool failed = false;
   int failures = 0;
 
-  /// When a failed download may be tried again (frame clock, seconds).
+  /// When a failed download may be tried again, by the [RetryClock].
   double retryAt = 0;
 
   int lastUsedFrame = 0;
@@ -132,10 +133,22 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
   static const double _fadeSeconds = 0.25;
 
   late TileFetcher _fetcher;
-  ResolvedTileSource? _source;
-  bool _resolving = false;
-  double _resolveRetryAt = 0;
-  int _resolveFailures = 0;
+  late final RetryClock _clock = RetryClock(_wake);
+
+  // The source of the layer: its addresses and zoom levels.
+  late final RetryingLoad<ResolvedTileSource> _resolved = RetryingLoad(
+    clock: _clock,
+    onLoaded: (_) => host.layerMetadataChanged(),
+    onFailed: (error) {
+      debugPrint(
+        'flutter_gpu_map: could not read tile source: '
+        '${withoutSecrets('$error')}',
+      );
+      host.report(MapLoadError.of(error, layer: layer));
+    },
+    onSettled: _wake,
+  );
+  ResolvedTileSource? get _source => _resolved.value;
 
   /// Bumped when the source changes, so that late downloads are dropped.
   int _generation = 0;
@@ -149,7 +162,6 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
 
   int _activeLoads = 0;
   int _frame = 0;
-  double _clock = 0;
   bool _highDpi = false;
 
   @override
@@ -183,9 +195,6 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
       _raw.clear();
       _generation++;
       _dropAll();
-      _source = null;
-      _resolveFailures = 0;
-      _resolveRetryAt = 0;
       _resolveSource();
       host.layerMetadataChanged();
     } else if (oldLayer.pictureKey != layer.pictureKey) {
@@ -224,57 +233,26 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
     }
   }
 
-  Future<void> _resolveSource() async {
-    if (_resolving || !isAttached) return;
-    _resolving = true;
-    final requested = layer.tileSource;
-    try {
-      final resolved = await _fetcher.resolve(requested);
-      if (!isAttached || requested != layer.tileSource) return;
-      _source = resolved;
-      _resolveFailures = 0;
-      host
-        ..layerMetadataChanged()
-        ..requestFrame();
-    } catch (error) {
-      if (!isAttached || requested != layer.tileSource) return;
-      _resolveFailures++;
-      _resolveRetryAt = _clock + _backoff(_resolveFailures);
-      debugPrint('flutter_gpu_map: could not read tile source: $error');
-      if (_resolveFailures == 1) {
-        host.report(MapLoadError.of(error, layer: layer));
-      }
-      host.requestFrame();
-    } finally {
-      _resolving = false;
-      // The source may have changed while the request was in flight.
-      if (isAttached && _source == null && requested != layer.tileSource) {
-        unawaited(_resolveSource());
-      }
-    }
+  void _resolveSource() {
+    if (!isAttached) return;
+    final source = layer.tileSource;
+    _resolved.start(() => _fetcher.resolve(source));
   }
 
-  static double _backoff(int failures) =>
-      (1 << (failures - 1).clamp(0, 5)).toDouble();
+  void _wake() {
+    if (isAttached) host.requestFrame();
+  }
 
   @override
   void frame(MapFrame frame) {
     _frame++;
-    _clock += frame.deltaSeconds;
+    _clock.advance(frame.deltaSeconds);
+    _resolved.retry();
     _highDpi = frame.pixelRatio >= 1.5;
     final template = _template;
     final source = _source;
-    if (source == null && !_resolving) {
-      if (_clock >= _resolveRetryAt) {
-        _resolveSource();
-      } else {
-        host.requestFrame();
-      }
-    }
     // A source that failed is not waited for; it is tried again later.
-    _loading =
-        (source == null && (_resolving || _resolveFailures == 0)) ||
-        (template == null && !_materialFailed);
+    _loading = _resolved.isLoading || (template == null && !_materialFailed);
     if (template == null || source == null) return;
     if (!identical(_readySource, source)) {
       _readySource = source;
@@ -315,9 +293,9 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
       _addStandIns(draws, covered.wrap, id, source.minZoom);
     }
 
-    // Loads ask for a frame when they finish; only a retry that is waiting
-    // for its time needs the clock to keep running.
-    if (_schedule(source, wanted)) animating = true;
+    // Loads ask for a frame when they finish, and failed ones when it is
+    // time to try them again.
+    _schedule(source, wanted);
 
     _slots.removeWhere((key, slot) {
       if (draws.containsKey(key)) return false;
@@ -418,24 +396,17 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
     }
   }
 
-  /// Starts downloads for [wanted], nearest first. Returns whether a failed
-  /// download is waiting to be retried.
-  bool _schedule(ResolvedTileSource source, List<TileId> wanted) {
-    var waiting = false;
+  /// Starts downloads for [wanted], nearest first.
+  void _schedule(ResolvedTileSource source, List<TileId> wanted) {
     for (final id in wanted) {
       final free = _activeLoads < _maxConcurrentLoads;
       final tile = _tiles[id];
       if (tile == null) {
         if (free) _load(source, _tiles[id] = _RasterTile(id));
-      } else if (tile.failed) {
-        if (_clock < tile.retryAt) {
-          waiting = true;
-        } else if (free) {
-          _load(source, tile);
-        }
+      } else if (tile.failed && free && _clock.now >= tile.retryAt) {
+        _load(source, tile);
       }
     }
-    return waiting;
   }
 
   Future<void> _load(ResolvedTileSource source, _RasterTile tile) async {
@@ -485,9 +456,9 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
         ..loading = false
         ..failed = true
         ..failures += 1
-        ..retryAt = _clock + _backoff(tile.failures);
+        ..retryAt = _clock.retryAt(tile.failures);
       if (tile.failures == 1) {
-        debugPrint('flutter_gpu_map: $error');
+        debugPrint('flutter_gpu_map: ${withoutSecrets('$error')}');
         if (isAttached) host.report(MapLoadError.of(error, layer: layer));
       }
     } finally {
@@ -578,6 +549,8 @@ class RasterTileRenderer extends MapLayerRenderer<ImageTileLayer> {
   @override
   void dispose() {
     _dropAll();
+    _resolved.stop();
+    _clock.dispose();
     _fetcher.close();
     super.dispose();
   }

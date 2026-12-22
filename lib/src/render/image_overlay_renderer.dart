@@ -17,12 +17,11 @@ import '../layers/map_layer.dart';
 import '../terrain/terrain_grid.dart';
 import '../terrain/terrain_provider.dart';
 import '../tiles/tile_fetcher.dart';
+import '../tiles/url_privacy.dart' show shownUri;
 import 'fmat_template.dart';
 import 'globe_parameters.dart';
 import 'raster_tile_renderer.dart';
-
-/// [uri] without its query, which may hold a key: for messages.
-Uri _shown(Uri uri) => uri.hasQuery ? uri.replace(query: '') : uri;
+import 'retry.dart';
 
 /// Downloads the picture of an image overlay from [url] with [client]:
 /// the bytes of the file. Throws an [http.ClientException] for any answer
@@ -38,21 +37,13 @@ Future<Uint8List> downloadOverlayImage(
     headers: TileFetcher.withUserAgent(headers),
   );
   if (response.statusCode != 200) {
-    throw http.ClientException('HTTP ${response.statusCode}', _shown(uri));
+    throw http.ClientException('HTTP ${response.statusCode}', shownUri(uri));
   }
   if (response.bodyBytes.isEmpty) {
-    throw http.ClientException('empty answer', _shown(uri));
+    throw http.ClientException('empty answer', shownUri(uri));
   }
   return response.bodyBytes;
 }
-
-/// What to print for [error]: never an address with a key in it.
-String _describe(Object error) => switch (error) {
-  http.ClientException(:final message, uri: final uri?) =>
-    '$message (${_shown(uri)})',
-  http.ClientException(:final message) => message,
-  _ => '$error',
-};
 
 /// The first picture of [provider], as Flutter's image cache has it.
 Future<ImageInfo> _resolve(
@@ -125,7 +116,9 @@ class ImageOverlayRenderer extends MapLayerRenderer<ImageOverlayLayer> {
   bool _loading = false;
   int _failures = 0;
   double _retryAt = 0;
-  double _clock = 0;
+  late final RetryClock _clock = RetryClock(() {
+    if (isAttached) host.requestFrame();
+  });
   double _pixelRatio = 1;
 
   /// 0..1: how far the picture has faded in.
@@ -243,12 +236,12 @@ class ImageOverlayRenderer extends MapLayerRenderer<ImageOverlayLayer> {
     } catch (error) {
       if (!current()) return;
       _failures++;
-      _retryAt = _clock + (1 << (_failures - 1).clamp(0, 5));
+      _retryAt = _clock.retryAt(_failures);
       _loading = false;
       if (_failures == 1) {
         debugPrint(
           'flutter_gpu_map: could not load the picture of an image overlay: '
-          '${_describe(error)}',
+          '${withoutSecrets('$error')}',
         );
         host.report(MapLoadError.of(error, layer: layer));
       }
@@ -267,16 +260,14 @@ class ImageOverlayRenderer extends MapLayerRenderer<ImageOverlayLayer> {
 
   @override
   void frame(MapFrame frame) {
-    _clock += frame.deltaSeconds;
+    _clock.advance(frame.deltaSeconds);
     _pixelRatio = frame.pixelRatio;
     // A picture whose corners cannot be drawn is not loaded either.
-    if (!_loading && _loadedGeneration != _generation && _quad != null) {
-      if (_clock >= _retryAt) {
-        _load();
-      } else {
-        // Waiting to try again.
-        host.requestFrame();
-      }
+    if (!_loading &&
+        _loadedGeneration != _generation &&
+        _quad != null &&
+        _clock.now >= _retryAt) {
+      _load();
     }
 
     final template = _template, texture = _texture, quad = _quad;
@@ -390,6 +381,7 @@ class ImageOverlayRenderer extends MapLayerRenderer<ImageOverlayLayer> {
   @override
   void dispose() {
     _releaseAll();
+    _clock.dispose();
     _generation++;
     _ownClient?.close();
     _ownClient = null;

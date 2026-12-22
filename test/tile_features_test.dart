@@ -322,6 +322,83 @@ void main() {
       expect(table.row(1)['thickness'], closeTo(0.36, 1e-6));
     });
 
+    group('values that are not there', () {
+      const schema = {
+        'classes': {
+          'wall': {
+            'properties': {
+              'height': {
+                'type': 'SCALAR',
+                'componentType': 'UINT16',
+                'normalized': true,
+                'noData': 65535,
+              },
+              'color': {
+                'type': 'VEC2',
+                'componentType': 'UINT8',
+                'noData': [0, 0],
+                'default': [7, 8],
+              },
+              'state': {'type': 'STRING', 'default': 'as built'},
+              'owner': {'type': 'STRING'},
+            },
+          },
+        },
+      };
+      Uint8List walls(Map<String, Object?> description) => model(
+        attribute: '_FEATURE_ID_0',
+        ids: [0, 0, 0, 1, 1, 1],
+        primitive: featureIds({'attribute': 0, 'propertyTable': 0}),
+        root: (bin) => {
+          'extensions': {
+            'EXT_structural_metadata': {
+              ...description,
+              'propertyTables': [
+                {
+                  'class': 'wall',
+                  'count': 2,
+                  'properties': {
+                    'height': {
+                      'values': bin.add(u16([0, 65535])),
+                    },
+                    'color': {
+                      'values': bin.add([1, 2, 0, 0]),
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      );
+
+      void check(TileFeatures features) {
+        final table = features.tables.single;
+        // Without a value, a property is left out or has its default.
+        expect(table.row(0), {
+          'height': 0,
+          'color': [1, 2],
+          'state': 'as built',
+        });
+        expect(table.row(1), {
+          'color': [7, 8],
+          'state': 'as built',
+        });
+      }
+
+      test('are left out, or what the schema says', () {
+        final file = walls({'schema': schema});
+        expect(schemaUriOf(file), isNull);
+        check(readTileFeatures(file)!);
+      });
+
+      test('also with the schema in a file of its own', () {
+        final file = walls({'schemaUri': 'walls.json'});
+        expect(schemaUriOf(file), 'walls.json');
+        check(readTileFeatures(file, schema: schema)!);
+      });
+    });
+
     test('every kind of property', () {
       final features = readTileFeatures(
         model(

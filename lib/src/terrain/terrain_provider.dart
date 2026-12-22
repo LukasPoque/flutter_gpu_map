@@ -14,7 +14,9 @@ import '../geo/web_mercator.dart';
 import '../render/color_space.dart';
 import '../render/fmat_template.dart';
 import '../render/globe_parameters.dart';
+import '../render/retry.dart';
 import '../tiles/tile_fetcher.dart';
+import '../tiles/url_privacy.dart';
 import 'elevation_tile.dart';
 import 'map_terrain.dart';
 import 'terrain_grid.dart';
@@ -154,7 +156,7 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
   /// Whether elevation data is still on its way: the source, or tiles
   /// that were asked for. What failed is not waited for.
   bool get isLoading =>
-      (_source == null && _resolveFailures == 0 && !_disposed) ||
+      (_source == null && _resolved.failures == 0 && !_disposed) ||
       _queue.isNotEmpty ||
       _activeLoads > 0;
 
@@ -165,14 +167,31 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
   final ElevationDecoder _decoder;
   MapTerrain _config;
 
-  ResolvedTileSource? _source;
-  bool _resolving = false;
-  double _resolveRetryAt = 0;
-  int _resolveFailures = 0;
+  // Heights that failed are asked for again when a grid is made that needs
+  // them: the grids that wait for them are made again then.
+  late final RetryClock _clock = RetryClock(() {
+    _demVersion++;
+    onChanged();
+  });
+
+  // The elevation source: its addresses and zoom levels.
+  late final RetryingLoad<ResolvedTileSource> _resolved = RetryingLoad(
+    clock: _clock,
+    onLoaded: (_) => _demVersion++,
+    onFailed: (error) {
+      debugPrint(
+        'flutter_gpu_map: could not read elevation source: '
+        '${withoutSecrets('$error')}',
+      );
+      onError?.call(error);
+    },
+    onSettled: onChanged,
+  );
+  ResolvedTileSource? get _source => _resolved.value;
   bool _disposed = false;
 
-  /// Bumped when the configuration changes, so that late downloads are
-  /// dropped.
+  /// Bumped when the configuration changes: what was made from the one
+  /// before is out of date.
   int _generation = 0;
 
   /// Bumped whenever an elevation tile arrives or turns out to be missing.
@@ -191,7 +210,6 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
 
   int _activeLoads = 0;
   int _frame = 0;
-  double _clock = 0;
   double _centerElevation = 0;
   bool _centerKnown = false;
   double _minHeight = 0;
@@ -213,14 +231,13 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
     _grids.clear();
     _views.clear();
     if (old.source != value.source || old.minElevation != value.minElevation) {
+      // Downloads under way for the old tiles find their tile gone.
       _dem.clear();
+      _queue.clear();
       _demVersion++;
     }
-    if (old.source != value.source) {
-      _source = null;
-      _resolveFailures = 0;
-      _resolveRetryAt = 0;
-    }
+    // The next frame starts loading the new one.
+    if (old.source != value.source) _resolved.stop();
     onChanged();
   }
 
@@ -255,38 +272,17 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
     }
   }
 
-  Future<void> _resolveSource() async {
-    if (_resolving || _disposed) return;
-    _resolving = true;
-    final requested = _config.source;
-    try {
-      final resolved = await _fetcher.resolve(requested);
-      if (_disposed || requested != _config.source) return;
-      _source = resolved;
-      _resolveFailures = 0;
-      _demVersion++;
-      onChanged();
-    } catch (error) {
-      if (_disposed || requested != _config.source) return;
-      _resolveFailures++;
-      _resolveRetryAt = _clock + _backoff(_resolveFailures);
-      debugPrint('flutter_gpu_map: could not read elevation source: $error');
-      if (_resolveFailures == 1) onError?.call(error);
-      onChanged();
-    } finally {
-      _resolving = false;
-    }
+  void _resolveSource() {
+    final source = _config.source;
+    _resolved.start(() => _fetcher.resolve(source));
   }
-
-  static double _backoff(int failures) =>
-      (1 << (failures - 1).clamp(0, 5)).toDouble();
 
   /// Moves the camera's ground height toward the terrain under [center]
   /// (normalized Mercator). Call before building the frame's viewport.
   /// Returns whether the height is still moving.
   @override
   bool advance(double deltaSeconds, double centerX, double centerY) {
-    _clock += deltaSeconds;
+    _clock.advance(deltaSeconds);
     final target = sceneHeightAt(centerX, centerY);
     if (!_centerKnown) {
       // Nothing to ease from on the first frames.
@@ -309,7 +305,9 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
   /// when the map has a sky.
   void frame(MapViewport viewport, ui.Color background, {ui.Color? haze}) {
     _frame++;
-    if (_source == null && !_resolving && _clock >= _resolveRetryAt) {
+    if (_resolved.isStarted) {
+      _resolved.retry();
+    } else {
       _resolveSource();
     }
     final cover = viewport.coverTiles(minZoom: 0, maxZoom: maxCoverZoom);
@@ -590,7 +588,7 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
     if (dem == null) {
       dem = _dem[id] = _Dem();
       _load(source, id, dem);
-    } else if (dem.failed && !dem.loading && _clock >= dem.retryAt) {
+    } else if (dem.failed && !dem.loading && _clock.now >= dem.retryAt) {
       _load(source, id, dem);
     }
     dem.lastUsedFrame = _frame;
@@ -617,11 +615,13 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
 
   Future<void> _download(ResolvedTileSource source, TileId id, _Dem dem) async {
     _activeLoads++;
-    final generation = _generation;
     final config = _config;
+    // Whether the tile is still of the source in effect. Another exaggeration
+    // needs the same heights, so it changes nothing here.
+    bool isWanted() => !_disposed && identical(_dem[id], dem);
     try {
       final bytes = await _fetcher.fetch(source, id);
-      if (bytes != null && !_disposed && generation == _generation) {
+      if (bytes != null && isWanted()) {
         try {
           dem.tile = await _decoder(
             bytes,
@@ -631,7 +631,8 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
         } on Object catch (error) {
           // The same bytes would fail again: treated as missing.
           debugPrint(
-            'flutter_gpu_map: could not decode elevation tile $id: $error',
+            'flutter_gpu_map: could not decode elevation tile $id: '
+            '${withoutSecrets('$error')}',
           );
           onError?.call(
             FormatException('could not decode elevation tile $id: $error'),
@@ -646,15 +647,15 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
         ..loading = false
         ..failed = true
         ..failures += 1
-        ..retryAt = _clock + _backoff(dem.failures);
+        ..retryAt = _clock.retryAt(dem.failures);
       if (dem.failures == 1) {
-        debugPrint('flutter_gpu_map: $error');
+        debugPrint('flutter_gpu_map: ${withoutSecrets('$error')}');
         onError?.call(error);
       }
     } finally {
       _activeLoads--;
       if (!_disposed) {
-        if (generation == _generation) _demVersion++;
+        if (isWanted()) _demVersion++;
         _pump();
         onChanged();
       }
@@ -727,6 +728,8 @@ class TerrainProvider implements MapTerrainSurface, MapGroundSurface {
   /// Releases the downloads and caches.
   void dispose() {
     _disposed = true;
+    _resolved.stop();
+    _clock.dispose();
     _queue.clear();
     _dem.clear();
     _grids.clear();

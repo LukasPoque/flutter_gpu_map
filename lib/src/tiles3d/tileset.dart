@@ -6,6 +6,7 @@ import 'package:flutter_scene/scene.dart' show Node;
 import '../geo/web_mercator.dart';
 import 'ecef.dart';
 import 'implicit_tiling.dart';
+import 'tile_uri.dart';
 
 /// The bounding volume of a tile as the tileset states it, in ECEF meters
 /// after the tile's transform.
@@ -228,13 +229,13 @@ class ImplicitTileset {
   final bool additive;
 
   /// The address of the subtree file rooted at a tile.
-  Uri subtreeUri(int level, int x, int y, int z) => _resolve(
+  Uri subtreeUri(int level, int x, int y, int z) => resolveTileUri(
     base,
     fillTileTemplate(tiling.subtreeUriTemplate, level, x, y, z),
   );
 
   /// The address of content number [content] of a tile.
-  Uri contentUri(int content, int level, int x, int y, int z) => _resolve(
+  Uri contentUri(int content, int level, int x, int y, int z) => resolveTileUri(
     base,
     fillTileTemplate(contentTemplates[content], level, x, y, z),
   );
@@ -323,7 +324,7 @@ class Tile3D {
       return;
     }
     for (final uri in uris) {
-      contentUris.add(_resolve(base, uri));
+      contentUris.add(resolveTileUri(base, uri));
     }
 
     final childList = json['children'];
@@ -557,6 +558,19 @@ class Tile3D {
   /// Whether the tile stays loaded however long it has not been drawn.
   bool pinned = false;
 
+  /// Whether the glTF models of the tile have z up instead of y: what its
+  /// tileset says (`asset.gltfUpAxis`), or else the one that refers to it.
+  bool get gltfIsZUp => _gltfIsZUp ?? parent?.gltfIsZUp ?? false;
+  bool? _gltfIsZUp;
+
+  /// Whether the server has no content for the tile, or none that can be
+  /// read: the tile counts as [Tile3DState.ready], with nothing to show.
+  bool isMissing = false;
+
+  /// Whether the tile is missing and has no tiles below that could show
+  /// something instead.
+  bool get isEmptyLeaf => isMissing && children.isEmpty;
+
   /// Whose data the tile's models show (their `asset.copyright`).
   List<String> copyrights = const [];
 
@@ -703,9 +717,8 @@ class Tile3D {
   ///
   /// [toLocal] is [ecefToLocalScene] when the caller has it already.
   /// [rtcCenter] is the model's offset in the tile's coordinates, [instance]
-  /// the placement of one copy of an instanced model, [gltfOffset] what was
-  /// taken off the model's root nodes (in its own coordinates), and
-  /// [gltfIsZUp] whether the tileset says its models have z up already.
+  /// the placement of one copy of an instanced model, and [gltfOffset] what was
+  /// taken off the model's root nodes (in its own coordinates).
   ///
   /// Everything is multiplied in double precision; the result holds small
   /// numbers only, which 32 bits keep exactly enough.
@@ -714,7 +727,6 @@ class Tile3D {
     List<double>? rtcCenter,
     Float64List? instance,
     List<double>? gltfOffset,
-    bool gltfIsZUp = false,
   }) {
     var matrix = Mat4d.multiply(toLocal ?? ecefToLocalScene, transform);
     if (rtcCenter != null) {
@@ -766,19 +778,6 @@ class Tile3D {
   }
 }
 
-/// Resolves [reference] against [base], keeping the query parameters of
-/// [base] (an API key or session token) unless the reference sets its own.
-Uri _resolve(Uri base, String reference) {
-  final resolved = base.resolve(reference);
-  if (!base.hasQuery) return resolved;
-  return resolved.replace(
-    queryParameters: {
-      ...base.queryParametersAll,
-      ...resolved.queryParametersAll,
-    },
-  );
-}
-
 /// Parses the root tile of a tileset JSON document at [base].
 ///
 /// [parentTransform] and [parentAdditive] place a nested tileset under the
@@ -792,11 +791,13 @@ Tile3D? parseTileset(
 }) {
   final root = json['root'];
   if (root is! Map<String, Object?>) return null;
+  final asset = json['asset'];
+  final upAxis = asset is Map ? asset['gltfUpAxis'] : null;
   return Tile3D.fromJson(
     root,
     base,
     parentTransform: parentTransform ?? Mat4d.identity(),
     parentAdditive: parentAdditive,
     parent: parent,
-  );
+  ).._gltfIsZUp = upAxis == null ? null : '$upAxis'.toUpperCase() == 'Z';
 }

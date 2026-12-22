@@ -521,6 +521,55 @@ void main() {
       expect(cutout.contains(outside.x, outside.y), isFalse);
     });
 
+    group('across the antimeridian', () {
+      // Two degrees around 180, over the Fiji islands.
+      final cutout = MapCutout.fromLatLng(const [
+        LatLng(-18, 179),
+        LatLng(-18, -179),
+        LatLng(-16, -179),
+        LatLng(-16, 179),
+      ]);
+
+      test('both sides are inside, the rest of the world is not', () {
+        for (final longitude in [179.5, 180.0, -180.0, -179.5]) {
+          final at = WebMercator.project(LatLng(-17, longitude));
+          expect(cutout.contains(at.x, at.y), isTrue, reason: '$longitude');
+          expect(cutout.mayTouch(at.x, at.y, 0), isTrue, reason: '$longitude');
+        }
+        for (final longitude in [0.0, 178.0, -178.0]) {
+          final at = WebMercator.project(LatLng(-17, longitude));
+          expect(cutout.contains(at.x, at.y), isFalse, reason: '$longitude');
+          expect(cutout.mayTouch(at.x, at.y, 0), isFalse, reason: '$longitude');
+        }
+      });
+
+      test('it lies around a tile on either side', () {
+        for (final longitude in [179.5, -179.5]) {
+          final at = WebMercator.project(LatLng(-17, longitude));
+          final area = cutout.around(at.x, at.y);
+          expect(pointInPolygon(area.outline, 0, 0), isTrue);
+          final east = [
+            for (var i = 0; i < area.outline.length; i += 2) area.outline[i],
+          ];
+          // Two degrees wide, not the way around the world.
+          expect(
+            east.reduce(math.max) - east.reduce(math.min),
+            closeTo(2 / 360 * WebMercator.worldSize, 1),
+          );
+        }
+      });
+
+      test('the box of a tileset there is one piece', () {
+        final (x, y, z) = Wgs84.toEcef(-17 * math.pi / 180, math.pi, 0);
+        final box = MapCutout.ofVolume(SphereVolume(x, y, z, 5000));
+        expect(box.maxX - box.minX, lessThan(0.001));
+        for (final longitude in [179.99, -179.99]) {
+          final at = WebMercator.project(LatLng(-17, longitude));
+          expect(box.contains(at.x, at.y), isTrue, reason: '$longitude');
+        }
+      });
+    });
+
     test('a tileset volume gives its footprint', () {
       // A region around Berlin.
       double rad(double degrees) => degrees * math.pi / 180;

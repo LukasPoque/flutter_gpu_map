@@ -199,6 +199,40 @@ void main() {
     });
   });
 
+  test('the up axis of a nested tileset is its own', () {
+    Map<String, Object?> json(String? up) => {
+      'asset': {'version': '1.0', 'gltfUpAxis': ?up},
+      'root': {
+        'geometricError': 1,
+        'boundingVolume': {
+          'sphere': [0, 0, 6378137, 100],
+        },
+        'content': {'uri': 'a.json'},
+      },
+    };
+    final uri = Uri.parse('https://example.com/tileset.json');
+    final outer = parseTileset(json('Z'), uri)!;
+    expect(outer.gltfIsZUp, isTrue);
+    expect(parseTileset(json(null), uri)!.gltfIsZUp, isFalse);
+    // Its own, or that of the tileset around it.
+    expect(parseTileset(json('Y'), uri, parent: outer)!.gltfIsZUp, isFalse);
+    expect(parseTileset(json(null), uri, parent: outer)!.gltfIsZUp, isTrue);
+  });
+
+  test('the credit of a .gltf file is read', () {
+    Uint8List file(Object json) => utf8.encode(jsonEncode(json));
+    expect(
+      gltfCopyright(
+        file({
+          'asset': {'version': '2.0', 'copyright': 'Someone'},
+        }),
+      ),
+      'Someone',
+    );
+    expect(gltfCopyright(file({'asset': {}})), isNull);
+    expect(gltfCopyright(utf8.encode('no json')), isNull);
+  });
+
   group('tile content', () {
     test('a plain glb is passed through', () {
       final glb = _glb({

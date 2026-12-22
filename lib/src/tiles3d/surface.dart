@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import '../geometry/feature_query.dart' show pointInPolygon;
+
 /// The triangles of a model laid out on the ground: `x` east and `z` north
 /// in scene units, `y` the height.
 class SurfaceMesh {
@@ -236,26 +238,46 @@ class FloorGrid {
   /// The floor at ([x], [z]): that of the cell there, of a cell close by
   /// when it has none, and else [lowest].
   double at(double x, double z) {
-    final i = ((x - originX) / cell).floor();
-    final j = ((z - originZ) / cell).floor();
-    if (i >= 0 && j >= 0 && i < columns && j < rows) {
-      final value = heights[j * columns + i];
-      if (!value.isNaN) return value;
-    }
-    for (var reach = 1; reach <= 3; reach++) {
-      var best = double.infinity;
-      for (var dj = -reach; dj <= reach; dj++) {
-        for (var di = -reach; di <= reach; di++) {
-          final ni = i + di, nj = j + dj;
-          if (ni < 0 || nj < 0 || ni >= columns || nj >= rows) continue;
-          final value = heights[nj * columns + ni];
-          if (value < best) best = value;
-        }
-      }
-      if (best.isFinite) return best;
-    }
-    return lowest;
+    return floorAt(
+      heights,
+      columns,
+      rows,
+      ((x - originX) / cell).floor(),
+      ((z - originZ) / cell).floor(),
+      lowest,
+    );
   }
+}
+
+/// The floor of the cell in column [i] of row [j] in [heights], a grid of
+/// [columns] by [rows] cells with NaN where there is no floor: that of the
+/// cell itself, of the lowest one close by when it has none, and else
+/// [lowest].
+double floorAt(
+  Float32List heights,
+  int columns,
+  int rows,
+  int i,
+  int j,
+  double lowest,
+) {
+  if (i >= 0 && j >= 0 && i < columns && j < rows) {
+    final value = heights[j * columns + i];
+    if (!value.isNaN) return value;
+  }
+  for (var reach = 1; reach <= 3; reach++) {
+    var best = double.infinity;
+    for (var dj = -reach; dj <= reach; dj++) {
+      for (var di = -reach; di <= reach; di++) {
+        final ni = i + di, nj = j + dj;
+        if (ni < 0 || nj < 0 || ni >= columns || nj >= rows) continue;
+        final value = heights[nj * columns + ni];
+        if (value < best) best = value;
+      }
+    }
+    if (best.isFinite) return best;
+  }
+  return lowest;
 }
 
 /// The ground under a set of meshes: its pieces and the floor under them.
@@ -502,26 +524,13 @@ GroundCover groundCover(
   final pieces = [for (final (_, outline) in outlines) Footprint(outline, [])];
   for (final hole in holes) {
     for (final piece in pieces) {
-      if (_ringContains(piece.outline, hole[0], hole[1])) {
+      if (pointInPolygon(piece.outline, hole[0], hole[1])) {
         piece.holes.add(hole);
         break;
       }
     }
   }
   return GroundCover(pieces.reversed.take(maxRings).toList(), floor);
-}
-
-bool _ringContains(Float64List ring, double x, double y) {
-  var inside = false;
-  final n = ring.length ~/ 2;
-  for (var i = 0, j = n - 1; i < n; j = i++) {
-    final xi = ring[i * 2], yi = ring[i * 2 + 1];
-    final xj = ring[j * 2], yj = ring[j * 2 + 1];
-    if ((yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) {
-      inside = !inside;
-    }
-  }
-  return inside;
 }
 
 double _ringArea(Float64List ring) {

@@ -42,6 +42,31 @@
 * Fixed: taps found invisible circles and lines and missed icons without text.
   Of two streets of one name, the one under the label is reported.
 * Dashes and patterns of long lines stay exact on GPUs with half floats.
+* Failed downloads are tried again on time also while the map stands still,
+  without drawing frames meanwhile.
+* **Breaking:** the headers of a `Tiles3DLayer` and the key in its address go
+  to the server of the tileset only, no longer to other servers its files
+  are on. A tileset with files on another server that wants a key needs the
+  key in those addresses, or an `httpClient` that adds it. Subtree files and
+  external models get the key now.
+* Fixed: a tile of a tileset that is missing on the server (404, 410) or
+  cannot be read was downloaded over and over and kept the tiles beside it
+  from showing in detail. It is reported once.
+* Fixed: sessions of Google's 3D Tiles that ran out while the map was idle, or
+  that were in the cache, are renewed without moving the camera again.
+* Fixed: models that a layer above has cut open can be tapped, and outlines
+  across the antimeridian cut the layers below.
+* Credits and exact placement work for glTF files with a large description, for
+  `.gltf` files and for instanced models. The features of 3D models read
+  `noData`, `default` and `schemaUri`.
+* Fixed: a change of `MapTerrain.exaggeration` threw away elevation tiles that
+  were on their way, and elevation tiles that failed were not tried again.
+* Fixed: contour lines vanished for a moment while newer ones were traced.
+* Fixed: an error of the tile source was not reported after one of the sprite
+  sheet, and a late sprite sheet could replace a newer one.
+* Data of your own is cut into tiles faster (long tracks by a factor of 10 and
+  more) and in turns of two milliseconds, so that frames are not held up while
+  tiles are made.
 
 ## 0.2.0
 

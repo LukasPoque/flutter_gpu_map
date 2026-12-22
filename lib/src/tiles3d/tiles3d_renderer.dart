@@ -8,6 +8,7 @@ import 'package:flutter_scene/scene.dart';
 import 'package:http/http.dart' as http;
 import 'package:vector_math/vector_math.dart';
 
+import '../cache/cache_control.dart';
 import '../camera/map_camera.dart';
 import '../camera/map_viewport.dart';
 import '../geo/lat_lng.dart';
@@ -18,6 +19,8 @@ import '../layers/map_layer.dart';
 import '../layers/tiles3d_layer.dart';
 import '../render/fmat_template.dart';
 import '../render/globe_parameters.dart';
+import '../render/retry.dart';
+import '../tiles/url_privacy.dart';
 import 'cesium_ion.dart';
 import 'cutout.dart';
 import 'ecef.dart';
@@ -26,6 +29,7 @@ import 'surface.dart';
 import 'tile_selection.dart';
 import 'tile_content.dart';
 import 'tile_features.dart';
+import 'tile_uri.dart';
 import 'tileset.dart';
 
 /// A request that the server refused.
@@ -39,20 +43,23 @@ class TileRequestException extends http.ClientException {
   final int statusCode;
 }
 
-/// Reads the features of [model]; a function of its own to run off the UI
+/// Reads the features of a model, given the schema of its properties when
+/// that is in a file of its own; a function of its own to run off the UI
 /// thread.
-TileFeatures? _readFeatures(TileModel model) =>
-    readTileFeatures(model.glb, batch: model.batchTable);
+TileFeatures? _readFeatures((TileModel, Map<String, Object?>?) job) =>
+    readTileFeatures(job.$1.glb, batch: job.$1.batchTable, schema: job.$2);
 
-/// [uri] without its query, which may hold an API key or a session.
-Uri _shown(Uri uri) => uri.hasQuery ? uri.replace(query: '') : uri;
+/// What is known once the root of a tileset is loaded.
+typedef _Root = ({
+  Tile3D tile,
+  Tileset3DInfo info,
+  _Access access,
+  String? copyright,
+});
 
-/// What to print for [error]: never an address with a key in it.
-String _describe(Object error) => switch (error) {
-  TileRequestException() => error.message,
-  http.ClientException() => error.message,
-  _ => '$error',
-};
+/// The headers for the files of a tileset, and the server they are meant
+/// for.
+typedef _Access = ({Uri server, Map<String, String> headers});
 
 /// The ground a [Tiles3DLayer] with `isGround` gives the map: the heights of
 /// the tiles in view.
@@ -132,9 +139,10 @@ class _TilesSurface implements MapGroundSurface, ChangingGround {
 /// Draws a [Tiles3DLayer]: walks the tile tree every frame, picks the tiles
 /// whose detail matches the view, and streams their models into the scene.
 class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
-  /// Creates the renderer of [layer].
-  Tiles3DRenderer(super.layer)
-    : _client = layer.httpClient ?? http.Client(),
+  /// Creates the renderer of [layer]. [now] tells the time of day.
+  Tiles3DRenderer(super.layer, {DateTime Function() now = DateTime.now})
+    : _now = now,
+      _client = layer.httpClient ?? http.Client(),
       _ownsClient = layer.httpClient == null {
     node.name = '3d tiles';
   }
@@ -144,12 +152,31 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   // The most tiles whose models are read for the outline of the tileset.
   static const int _maxOutlineTiles = 48;
 
+  // How often a tile may fail before the outline is made without it.
+  static const int _maxOutlineFailures = 3;
+
+  // How long the tiles in view may be trimmed anew in one frame.
+  static const Duration _trimTime = Duration(milliseconds: 6);
+
+  // How many nested tilesets are kept, and for how many frames at least.
+  static const int _maxNestedTilesets = 256;
+  static const int _nestedTilesetFrames = 300;
+
+  // The least time between two sessions, in which a refusal is not taken
+  // for a session that has run out.
+  static const Duration _sessionTime = Duration(minutes: 10);
+
+  final DateTime Function() _now;
+
   http.Client _client;
   bool _ownsClient;
 
-  // The headers of every request: the layer's, plus what Cesium ion asks
-  // for.
-  Map<String, String> _headers = const {};
+  // The headers of the requests for tiles: the layer's, plus what Cesium
+  // ion asks for.
+  _Access? _access;
+
+  // The schemas of the features of models that keep them in another file.
+  final _schemas = <Uri, Future<Map<String, Object?>>>{};
 
   // What this layer clears in the layers below it.
   List<MapCutout> _cutouts = const [];
@@ -158,6 +185,9 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   // tiles it is made from.
   bool _outlinePending = false;
   final List<Tile3D> _outlineTiles = [];
+
+  // The tiles the outline was made without, because they failed.
+  final Set<Tile3D> _outlineMissed = {};
 
   // Whether a layer below would be cut at all.
   bool _cutWanted = false;
@@ -190,14 +220,38 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   final _pointMaterials = <Tile3D, List<PreprocessedMaterial>>{};
 
   Tile3D? _root;
-  bool _loadingRoot = false;
-  double _rootRetryAt = 0;
-  double _rootLoadedAt = 0;
-  int _rootFailures = 0;
-  bool _gltfIsZUp = false;
   String? _copyright;
 
+  late final RetryClock _clock = RetryClock(() {
+    if (isAttached) host.requestFrame();
+  });
+
+  late final RetryingLoad<_Root> _rootLoad = RetryingLoad(
+    clock: _clock,
+    onLoaded: _takeRoot,
+    onFailed: (error) {
+      debugPrint(
+        'flutter_gpu_map: could not read tileset '
+        '${withoutSecrets(layer.url)}: ${withoutSecrets('$error')}',
+      );
+      host.report(MapLoadError.of(error, layer: layer));
+    },
+    onSettled: () => host.requestFrame(),
+  );
+
+  // Whether the tileset was started over because its session had run out:
+  // answers in the cache are of an old session then.
+  bool _refreshed = false;
+
+  // When the server gave out the session in use, by the time of day (the
+  // map draws no frames while it rests); null when it may be one from the
+  // cache, of whatever age.
+  DateTime? _sessionSince;
+
   final Set<Tile3D> _loaded = {};
+
+  // The tiles whose nested tilesets are loaded.
+  final Set<Tile3D> _nested = {};
   // What to draw and what to download, chosen anew every frame.
   final TileSelection _selection = TileSelection();
   List<Tile3D> get _visible => _selection.visible;
@@ -205,7 +259,6 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   int _activeLoads = 0;
   int _frame = 0;
   int _epoch = 0;
-  double _clock = 0;
 
   @override
   String? get attribution {
@@ -292,6 +345,8 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     }
     _loaded.clear();
     _visible.clear();
+    _nested.clear();
+    _schemas.clear();
     _untrimmed.clear();
     _pointMaterials.clear();
     _bentMaterials.clear();
@@ -301,80 +356,104 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     _cutWanted = false;
     _outlinePending = false;
     _outlineTiles.clear();
+    _outlineMissed.clear();
     _credits = null;
+    _rootLoad.stop();
     _root = null;
-    _rootFailures = 0;
-    _rootRetryAt = 0;
+    _access = null;
     _copyright = null;
   }
 
-  Future<Uint8List> _get(Uri uri) async {
-    final response = await _client.get(uri, headers: _headers);
+  /// Downloads [uri], with the headers of [access] (those for the tiles when
+  /// left out) if it is on the server they are for. With [fresh], what the
+  /// cache of the map has does not do.
+  ///
+  /// Whatever goes wrong on the way is an [http.ClientException]: all other
+  /// errors are of files that cannot be read.
+  Future<Uint8List> _get(Uri uri, {_Access? access, bool fresh = false}) async {
+    access ??= _access;
+    final http.Response response;
+    try {
+      response = await _client.get(
+        uri,
+        headers: {
+          if (access != null && sameOrigin(uri, access.server))
+            ...access.headers,
+          if (fresh) ...reloadHeadersFor(_client),
+        },
+      );
+    } on http.ClientException {
+      rethrow;
+    } on Object catch (error) {
+      throw http.ClientException(withoutSecrets('$error'), shownUri(uri));
+    }
     if (response.statusCode != 200) {
-      throw TileRequestException(response.statusCode, _shown(uri));
+      throw TileRequestException(response.statusCode, shownUri(uri));
     }
     return response.bodyBytes;
   }
 
-  Future<Map<String, Object?>> _getJson(Uri uri) async {
-    final Object? json = jsonDecode(utf8.decode(await _get(uri)));
+  /// Downloads a tileset. The addresses in one may hold the session, so
+  /// after that has run out the cache is not asked.
+  Future<Map<String, Object?>> _getTileset(Uri uri, {_Access? access}) async {
+    final bytes = await _get(uri, access: access, fresh: _refreshed);
+    final Object? json = jsonDecode(utf8.decode(bytes));
     if (json is! Map<String, Object?>) {
-      throw FormatException('Not a tileset: ${_shown(uri)}');
+      throw FormatException('Not a tileset: ${shownUri(uri)}');
     }
     return json;
   }
 
-  Future<void> _loadRoot() async {
-    if (_loadingRoot || !isAttached) return;
-    _loadingRoot = true;
-    final epoch = _epoch;
-    try {
-      _headers = layer.headers;
-      var address = layer.url;
-      String? credit;
-      final assetId = layer.ionAssetId;
-      if (assetId != null) {
-        final endpoint = await resolveIonEndpoint(
-          _client,
-          assetId: assetId,
-          accessToken: layer.ionAccessToken ?? '',
-          server: layer.ionServer,
-        );
-        if (!isAttached || epoch != _epoch) return;
-        address = endpoint.url;
-        credit = endpoint.attribution;
-        _headers = {...layer.headers, ...endpoint.headers};
-      }
-      final uri = Uri.parse(address);
-      final json = await _getJson(uri);
-      if (!isAttached || epoch != _epoch) return;
-      final asset = json['asset'] as Map<String, Object?>?;
-      final origin = layer.origin;
-      final root = parseTileset(
-        json,
-        uri,
-        parentTransform: origin == null
-            ? null
-            : Mat4d.eastNorthUp(
-                origin.latitude * math.pi / 180,
-                origin.longitude * math.pi / 180,
-                layer.originHeight,
-                heading: layer.heading * math.pi / 180,
-                scale: layer.scale,
-              ),
+  void _loadRoot({bool refresh = false}) {
+    if (!isAttached) return;
+    _refreshed = refresh;
+    _rootLoad.start(_fetchRoot);
+  }
+
+  Future<_Root> _fetchRoot() async {
+    final layer = this.layer;
+    var address = layer.url;
+    var headers = layer.headers;
+    String? credit;
+    final assetId = layer.ionAssetId;
+    if (assetId != null) {
+      final endpoint = await resolveIonEndpoint(
+        _client,
+        assetId: assetId,
+        accessToken: layer.ionAccessToken ?? '',
+        server: layer.ionServer,
+        headers: _refreshed ? reloadHeadersFor(_client) : const {},
       );
-      if (root == null) {
-        throw FormatException('Tileset has no root: ${_shown(uri)}');
-      }
-      _gltfIsZUp = '${asset?['gltfUpAxis']}'.toUpperCase() == 'Z';
-      final copyright = asset?['copyright'] as String?;
-      _copyright = [?credit, ?copyright].join(' · ');
-      if (_copyright!.isEmpty) _copyright = null;
-      _root = root;
-      _rootLoadedAt = _clock;
-      _rootFailures = 0;
-      _updateCutout();
-      final info = Tileset3DInfo(
+      address = endpoint.url;
+      credit = endpoint.attribution;
+      headers = {...headers, ...endpoint.headers};
+    }
+    final uri = Uri.parse(address);
+    final access = (server: uri, headers: headers);
+    final json = await _getTileset(uri, access: access);
+    final asset = json['asset'] as Map<String, Object?>?;
+    final origin = layer.origin;
+    final root = parseTileset(
+      json,
+      uri,
+      parentTransform: origin == null
+          ? null
+          : Mat4d.eastNorthUp(
+              origin.latitude * math.pi / 180,
+              origin.longitude * math.pi / 180,
+              layer.originHeight,
+              heading: layer.heading * math.pi / 180,
+              scale: layer.scale,
+            ),
+    );
+    if (root == null) {
+      throw FormatException('Tileset has no root: ${shownUri(uri)}');
+    }
+    final copyright = asset?['copyright'] as String?;
+    final credits = [?credit, ?copyright].join(' · ');
+    return (
+      tile: root,
+      info: Tileset3DInfo(
         center: LatLng(
           root.latitude * 180 / math.pi,
           root.longitude * 180 / math.pi,
@@ -382,36 +461,37 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
         height: root.height,
         radius: root.radius,
         version: '${asset?['version'] ?? ''}',
+      ),
+      access: access,
+      copyright: credits.isEmpty ? null : credits,
+    );
+  }
+
+  void _takeRoot(_Root loaded) {
+    _root = loaded.tile;
+    _access = loaded.access;
+    _copyright = loaded.copyright;
+    final mayBeStored = !_refreshed && _client is ReloadingClient;
+    _sessionSince = mayBeStored ? null : _now();
+    _updateCutout();
+    host
+      ..layerMetadataChanged()
+      ..report(MapLayerReady(layer));
+    // A new session is nothing new to the app.
+    if (_refreshed) return;
+    final info = loaded.info;
+    if (layer.moveCameraOnLoad) {
+      final size = host.controller.size;
+      host.controller.jumpTo(
+        MapCamera(
+          center: info.center,
+          zoom: info.zoomToFit(size?.shortestSide ?? 600),
+          pitch: 55,
+          bearing: host.controller.camera.bearing,
+        ),
       );
-      if (layer.moveCameraOnLoad) {
-        final size = host.controller.size;
-        host.controller.jumpTo(
-          MapCamera(
-            center: info.center,
-            zoom: info.zoomToFit(size?.shortestSide ?? 600),
-            pitch: 55,
-            bearing: host.controller.camera.bearing,
-          ),
-        );
-      }
-      layer.onLoaded?.call(info);
-      host
-        ..layerMetadataChanged()
-        ..report(MapLayerReady(layer))
-        ..requestFrame();
-    } catch (error) {
-      if (!isAttached || epoch != _epoch) return;
-      _rootFailures++;
-      _rootRetryAt = _clock + (1 << (_rootFailures - 1).clamp(0, 5));
-      debugPrint(
-        'flutter_gpu_map: could not read tileset '
-        '${_shown(Uri.parse(layer.url))}: ${_describe(error)}',
-      );
-      if (_rootFailures == 1) host.report(MapLoadError.of(error, layer: layer));
-      host.requestFrame();
-    } finally {
-      _loadingRoot = false;
     }
+    layer.onLoaded?.call(info);
   }
 
   /// Works out what this layer clears in the layers below it: the outline
@@ -434,20 +514,30 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
 
   /// Finds the coarsest tiles with models under [tile] and asks for those
   /// that are not loaded. Returns whether all of them are in [_outlineTiles];
-  /// null when there are too many to make an outline from.
+  /// null when there are too many to make an outline from. A tile that keeps
+  /// failing is left out, until it is there (see [_noteOutline]).
   bool? _gatherOutline(Tile3D tile) {
+    bool isDue(Tile3DState state) =>
+        state != Tile3DState.failed || _clock.now >= tile.retryAt;
+    bool isLeftOut() {
+      if (tile.failures < _maxOutlineFailures) return false;
+      _outlineMissed.add(tile);
+      return true;
+    }
+
     if (tile.isSubtreeRoot && tile.subtreeState != Tile3DState.ready) {
-      if (tile.subtreeState != Tile3DState.failed || _clock >= tile.retryAt) {
+      if (isDue(tile.subtreeState)) {
         _requests.add(TileRequest(tile, 0, subtree: true, first: true));
       }
-      return false;
+      return isLeftOut();
     }
-    if (tile.hasContent && !tile.hasExternalTileset) {
+    // Where a tile is missing, those below it tell the outline.
+    if (tile.hasContent && !tile.hasExternalTileset && !tile.isMissing) {
       if (tile.state != Tile3DState.ready) {
-        if (tile.state != Tile3DState.failed || _clock >= tile.retryAt) {
+        if (isDue(tile.state)) {
           _requests.add(TileRequest(tile, 0, first: true));
         }
-        return false;
+        return isLeftOut();
       }
       if (_outlineTiles.length >= _maxOutlineTiles) return null;
       tile.pinned = true;
@@ -455,10 +545,10 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       return true;
     }
     if (tile.hasExternalTileset && tile.state != Tile3DState.ready) {
-      if (tile.state != Tile3DState.failed || _clock >= tile.retryAt) {
+      if (isDue(tile.state)) {
         _requests.add(TileRequest(tile, 0, first: true));
       }
-      return false;
+      return isLeftOut();
     }
     var all = true;
     for (final child in tile.children) {
@@ -469,6 +559,12 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     return all;
   }
 
+  /// Makes the outline again when [tile], which has just loaded, was left out
+  /// of it.
+  void _noteOutline(Tile3D tile) {
+    if (_outlineMissed.remove(tile) && _cutWanted) _outlinePending = true;
+  }
+
   /// Makes the cutouts of this layer from the models of its coarsest tiles,
   /// once they are loaded.
   void _findOutline(Tile3D root) {
@@ -476,6 +572,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       tile.pinned = false;
     }
     _outlineTiles.clear();
+    _outlineMissed.clear();
     final done = _gatherOutline(root);
     if (done == false) return;
     _outlinePending = false;
@@ -627,7 +724,12 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   /// The material to draw a re-projected model with: for a model that is a
   /// photograph (unlit), one that bends with the globe and shows the same
   /// image; other models keep theirs and stay on the flat map.
-  Material _bendable(Tile3D tile, Material original, FmatTemplate template) {
+  /// The new materials go into [bent].
+  Material _bendable(
+    Material original,
+    FmatTemplate template,
+    List<PreprocessedMaterial> bent,
+  ) {
     if (original is! UnlitMaterial) return original;
     final material = template.create();
     final texture = original.baseColorTexture;
@@ -640,7 +742,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       );
     }
     material.parameters.setVec4('color', original.baseColorFactor);
-    (_bentMaterials[tile] ??= []).add(material);
+    bent.add(material);
     return material;
   }
 
@@ -669,9 +771,15 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   }
 
   /// Puts every corner of the models of a large [tile] where the map has
-  /// that place, instead of the whole tile as one stiff piece.
-  void _project(Tile3D tile, Node holder, FmatTemplate template) {
+  /// that place, instead of the whole tile as one stiff piece. Returns the
+  /// materials that bend with the globe.
+  List<PreprocessedMaterial> _project(
+    Tile3D tile,
+    Node holder,
+    FmatTemplate template,
+  ) {
     final flat = <Node>[];
+    final bent = <PreprocessedMaterial>[];
     var complete = true;
     void visit(Node node, Matrix4 toHolder) {
       // Points are put in their places when they are made.
@@ -746,7 +854,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
                   tangents: data.tangents,
                   indices: indices,
                 ),
-                _bendable(tile, primitive.material, template),
+                _bendable(primitive.material, template, bent),
               ),
           );
         }
@@ -761,11 +869,12 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       visit(child, child.localTransform);
     }
     // All or nothing: half a tile in another place helps nobody.
-    if (!complete || flat.isEmpty) return;
+    if (!complete || flat.isEmpty) return const [];
     for (final node in placed) {
       if (node.name != 'points') holder.remove(node);
     }
     flat.forEach(holder.add);
+    return bent;
   }
 
   /// Trims the models of [tile] to the cutouts of the layers above: inside
@@ -789,12 +898,6 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       for (final cut in _cuts)
         if (cut.mayTouch(tile.mercatorX, tile.mercatorY, reach)) cut,
     ];
-    Float64List local(Float64List ring) => Float64List.fromList([
-      for (var i = 0; i < ring.length; i += 2) ...[
-        (ring[i] - tile.mercatorX) * WebMercator.worldSize,
-        -(ring[i + 1] - tile.mercatorY) * WebMercator.worldSize,
-      ],
-    ]);
     if (reaching.isEmpty) return;
     // Cutouts with a floor press this tile down under the layer above;
     // the others cut it away.
@@ -806,14 +909,14 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       for (final cut in reaching)
         if (cut.floor != null) cut,
     ];
-    List<Float64List> outlines(List<MapCutout> cuts) => [
-      for (final cut in cuts) local(cut.outline),
-    ];
-    List<List<Float64List>> holesOf(List<MapCutout> cuts) => [
-      for (final cut in cuts) [for (final hole in cut.holes) local(hole)],
-    ];
-    final cutPolygons = outlines(cutting), cutHoles = holesOf(cutting);
-    final pressPolygons = outlines(pressing), pressHoles = holesOf(pressing);
+    ({Float64List outline, List<Float64List> holes}) here(MapCutout cut) =>
+        cut.around(tile.mercatorX, tile.mercatorY);
+    final cutAreas = cutting.map(here).toList();
+    final pressAreas = pressing.map(here).toList();
+    final cutPolygons = [for (final area in cutAreas) area.outline];
+    final cutHoles = [for (final area in cutAreas) area.holes];
+    final pressPolygons = [for (final area in pressAreas) area.outline];
+    final pressHoles = [for (final area in pressAreas) area.holes];
     // Floors are heights on the map; the tile's own corners are measured
     // from its middle.
     final base = (tile.height + layer.heightOffset) * tile.unitsPerMeter;
@@ -835,6 +938,9 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
 
     final changed = <(MeshPrimitive, Geometry)>[];
     void visit(Node node, Matrix4 toHolder) {
+      // Point clouds are shown whole: their points are squares that only
+      // the shader spreads, and are not kept in memory.
+      if (node.name == 'points') return;
       final mesh = node.mesh;
       if (mesh != null) {
         for (final primitive in mesh.primitives) {
@@ -903,7 +1009,6 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
             colors: trimmed.colors,
             tangents: trimmed.tangents,
             indices: trimmed.indices,
-            retainCpuData: false,
           );
         }
       }
@@ -926,27 +1031,19 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   @override
   void frame(MapFrame frame) {
     _frame++;
-    _clock += frame.deltaSeconds;
+    _clock.advance(frame.deltaSeconds);
+    _rootLoad.retry();
     final root = _root;
     // A tileset that failed is not waited for; it is tried again later.
-    _loading = root == null && (_loadingRoot || _rootFailures == 0);
-    if (root == null) {
-      if (!_loadingRoot) {
-        if (_clock >= _rootRetryAt) {
-          _loadRoot();
-        } else {
-          host.requestFrame();
-        }
-      }
-      return;
-    }
+    _loading = _rootLoad.isLoading;
+    if (root == null) return;
     final viewport = frame.viewport;
     _selection.begin(
       viewport,
       maximumScreenSpaceError: layer.maximumScreenSpaceError,
       heightOffset: layer.heightOffset,
       frame: _frame,
-      clock: _clock,
+      clock: _clock.now,
     );
     final cutWanted = layer.replaceBelow && host.hasCuttableBelow(this);
     if (cutWanted != _cutWanted) {
@@ -969,9 +1066,19 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     final up = Vector3(viewport.upX, viewport.upY, viewport.upZ);
     final view = Vector3(viewport.viewX, viewport.viewY, viewport.viewZ);
     final globe = viewport.globe;
+    final trimming = Stopwatch()..start();
+    var trimmingLeft = false;
     for (final tile in _visible) {
       var (x, y, z) = _scenePosition(tile, viewport);
-      if (tile.cutVersion != _cutVersion) _trim(tile);
+      if (tile.cutVersion != _cutVersion) {
+        // A tile that is new is trimmed before it shows; those on screen
+        // follow a change of the layers above a few at a time.
+        if (tile.cutVersion < 0 || trimming.elapsed < _trimTime) {
+          _trim(tile);
+        } else {
+          trimmingLeft = true;
+        }
+      }
       final bent = _bentMaterials[tile];
       if (bent != null) {
         // Large tiles are bent corner by corner in their material.
@@ -1049,9 +1156,11 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
           _load(tile);
         }
       }
-      host.requestFrame();
+      // The map is asked for a frame when one of them is done.
     }
+    if (trimmingLeft) host.requestFrame();
     _loading =
+        trimmingLeft ||
         _activeLoads > 0 ||
         _requests.any(
           (request) =>
@@ -1060,7 +1169,10 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
                   : request.tile.state) !=
               Tile3DState.failed,
         );
-    if (_frame % 30 == 0) _evict();
+    if (_frame % 30 == 0) {
+      _evict();
+      _pruneNested();
+    }
   }
 
   /// Where the center of [tile] is in the scene: Mercator meters relative
@@ -1104,7 +1216,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       final bytes = await _get(uri);
       final external = <String, Uint8List>{
         for (final name in Subtree.externalBuffers(bytes))
-          name: await _get(uri.resolve(name)),
+          name: await _get(resolveTileUri(uri, name)),
       };
       if (!isAttached || epoch != _epoch) return;
       tile
@@ -1116,18 +1228,11 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
           ),
         )
         ..failures = 0;
+      _noteOutline(tile);
     } catch (error) {
-      tile
-        ..subtreeState = Tile3DState.failed
-        ..failures += 1
-        ..retryAt = _clock + (1 << (tile.failures - 1).clamp(0, 5));
-      if (tile.failures == 1) {
-        debugPrint(
-          'flutter_gpu_map: could not load a 3D Tiles subtree: '
-          '${_describe(error)}',
-        );
-        if (isAttached) host.report(MapLoadError.of(error, layer: layer));
-      }
+      if (!isAttached || epoch != _epoch) return;
+      // Without its subtree the tile has nothing below it.
+      tile.subtreeState = _noteFailure(tile, error, 'a 3D Tiles subtree');
       _refreshIfExpired(error);
     } finally {
       _activeLoads--;
@@ -1145,7 +1250,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     try {
       if (tile.hasExternalTileset) {
         final uri = tile.contentUris.first;
-        final json = await _getJson(uri);
+        final json = await _getTileset(uri);
         if (!isAttached || epoch != _epoch) return;
         final root = parseTileset(
           json,
@@ -1155,23 +1260,40 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
           parent: tile,
         );
         if (root != null) tile.children.add(root);
-        tile.state = Tile3DState.ready;
+        tile
+          ..state = Tile3DState.ready
+          ..failures = 0;
+        _nested.add(tile);
+        _noteOutline(tile);
         return;
       }
 
-      final holder = Node(name: tile.contentUris.first.pathSegments.last);
+      final holder = Node(
+        name: tile.contentUris.first.pathSegments.lastOrNull ?? '',
+      );
       final toLocal = tile.ecefToLocalScene;
       final copyrights = <String>{};
+      void credit(String? copyright) {
+        for (final name in (copyright ?? '').split(';')) {
+          if (name.trim().isNotEmpty) copyrights.add(name.trim());
+        }
+      }
+
+      final pointMaterials = <PreprocessedMaterial>[];
+      var bentMaterials = const <PreprocessedMaterial>[];
       for (final uri in tile.contentUris) {
         final bytes = await _get(uri);
         if (!isAttached || epoch != _epoch) return;
         if (uri.path.endsWith('.gltf')) {
           final model = await Node.fromGltfBytes(
             bytes,
-            resolveUri: (relative) => _get(uri.resolve(relative)),
+            resolveUri: (relative) => _get(resolveTileResource(uri, relative)),
             onWarning: (_) {},
           );
-          holder.add(_place(model, tile, toLocal, null));
+          final placed = _place(model, tile, toLocal, null);
+          holder.add(placed);
+          _contentOf[placed] = uri;
+          credit(gltfCopyright(bytes));
           continue;
         }
         final contents = decodeTile(bytes);
@@ -1188,36 +1310,39 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
           _contentOf[placed] = uri;
           if (layer.keepsFeatures) {
             try {
+              final job = (content, await _schemaOf(content.glb, uri));
               final features = kIsWeb
-                  ? _readFeatures(content)
-                  : await compute(_readFeatures, content);
+                  ? _readFeatures(job)
+                  : await compute(_readFeatures, job);
               if (!isAttached || epoch != _epoch) return;
               if (features != null) _featuresOf[placed] = features;
             } on Object catch (error) {
               // The model is shown all the same, as one feature.
               debugPrint(
                 'flutter_gpu_map: could not read the features of '
-                '${_shown(uri)}: ${_describe(error)}',
+                '${shownUri(uri)}: ${withoutSecrets('$error')}',
               );
             }
           }
-          for (final name in (content.copyright ?? '').split(';')) {
-            if (name.trim().isNotEmpty) copyrights.add(name.trim());
-          }
+          credit(content.copyright);
         }
         for (final instanced in contents.instances) {
-          final glb = instanced.glb ?? await _get(uri.resolve(instanced.uri!));
-          final model = await Node.fromGlbBytes(glb, onWarning: (_) {});
+          final file = prepareGlb(
+            instanced.glb ?? await _get(resolveTileUri(uri, instanced.uri!)),
+          );
+          credit(file.copyright);
+          final model = await Node.fromGlbBytes(file.glb, onWarning: (_) {});
           for (var i = 0; i < instanced.transforms.length; i++) {
-            holder.add(
-              _place(
-                i == 0 ? model : model.clone(),
-                tile,
-                toLocal,
-                null,
-                instance: instanced.transforms[i],
-              )..name = 'instance',
-            );
+            final placed = _place(
+              i == 0 ? model : model.clone(),
+              tile,
+              toLocal,
+              null,
+              instance: instanced.transforms[i],
+              gltfOffset: file.gltfOffset,
+            )..name = 'instance';
+            holder.add(placed);
+            _contentOf[placed] = uri;
           }
         }
         for (final cloud in contents.points) {
@@ -1225,7 +1350,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
             'points',
           ));
           final material = template.create();
-          (_pointMaterials[tile] ??= []).add(material);
+          pointMaterials.add(material);
           holder.add(_points(cloud, tile, toLocal, material));
         }
       }
@@ -1235,7 +1360,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
           'tiles3d',
         ));
         if (!isAttached || epoch != _epoch) return;
-        _project(tile, holder, template);
+        bentMaterials = _project(tile, holder, template);
       }
       holder.visible = false;
       node.add(holder);
@@ -1247,27 +1372,64 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
         ..copyrights = copyrights.toList()
         ..lastUsedFrame = _frame;
       _loaded.add(tile);
+      if (pointMaterials.isNotEmpty) _pointMaterials[tile] = pointMaterials;
+      if (bentMaterials.isNotEmpty) _bentMaterials[tile] = bentMaterials;
+      _noteOutline(tile);
       if (layer.isGround) {
         final heights = TileHeights.build(_surfaceMeshes(tile) ?? const []);
         if (heights != null) _heights[tile] = heights;
       }
     } catch (error) {
-      tile
-        ..state = Tile3DState.failed
-        ..failures += 1
-        ..retryAt = _clock + (1 << (tile.failures - 1).clamp(0, 5));
-      if (tile.failures == 1) {
-        debugPrint(
-          'flutter_gpu_map: could not load 3D tile '
-          '${_shown(tile.contentUris.first)}: ${_describe(error)}',
-        );
-        if (isAttached) host.report(MapLoadError.of(error, layer: layer));
-      }
+      if (!isAttached || epoch != _epoch) return;
+      tile.state = _noteFailure(
+        tile,
+        error,
+        '3D tile ${shownUri(tile.contentUris.first)}',
+      );
       _refreshIfExpired(error);
     } finally {
       _activeLoads--;
       if (tile.state == Tile3DState.loading) tile.state = Tile3DState.unloaded;
       if (isAttached) host.requestFrame();
+    }
+  }
+
+  /// Reports that [what] of [tile] failed with [error], the first time it
+  /// does, and returns the state it is in now: failed, to be tried again, or
+  /// ready without anything in it when another try cannot help, because the
+  /// server has no such file or the file cannot be read.
+  Tile3DState _noteFailure(Tile3D tile, Object error, String what) {
+    if (++tile.failures == 1) {
+      debugPrint(
+        'flutter_gpu_map: could not load $what: ${withoutSecrets('$error')}',
+      );
+      host.report(MapLoadError.of(error, layer: layer));
+    }
+    final isFinal = error is TileRequestException
+        ? const {404, 410}.contains(error.statusCode)
+        : error is! http.ClientException;
+    if (isFinal) {
+      tile.isMissing = true;
+      _noteOutline(tile);
+      return Tile3DState.ready;
+    }
+    tile.retryAt = _clock.retryAt(tile.failures);
+    return Tile3DState.failed;
+  }
+
+  /// The schema of the properties of [glb], a model in the file at [uri],
+  /// when it is in a file of its own. The models of a tileset share it.
+  Future<Map<String, Object?>?> _schemaOf(Uint8List glb, Uri uri) async {
+    final name = schemaUriOf(glb);
+    if (name == null) return null;
+    final address = resolveTileUri(uri, name);
+    try {
+      return await (_schemas[address] ??= _get(address).then(
+        (bytes) => jsonDecode(utf8.decode(bytes)) as Map<String, Object?>,
+      ));
+    } on Object {
+      _schemas.remove(address);
+      rethrow;
     }
   }
 
@@ -1277,9 +1439,11 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   void _refreshIfExpired(Object error) {
     if (error is! TileRequestException || !isAttached) return;
     if (!const {400, 401, 403}.contains(error.statusCode)) return;
-    if (_root == null || _clock - _rootLoadedAt < 600) return;
+    if (_root == null) return;
+    final since = _sessionSince;
+    if (since != null && _now().difference(since) < _sessionTime) return;
     _reset();
-    _loadRoot();
+    _loadRoot(refresh: true);
   }
 
   /// Wraps an imported [model] in a node that takes it from glTF space to
@@ -1297,7 +1461,6 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       rtcCenter: rtcCenter,
       instance: instance,
       gltfOffset: gltfOffset,
-      gltfIsZUp: _gltfIsZUp,
     );
     return Node(
       localTransform: Matrix4.fromFloat32List(Float32List.fromList(matrix)),
@@ -1406,6 +1569,36 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     }
   }
 
+  /// Forgets nested tilesets that were not in view for long: a walk over the
+  /// whole world would otherwise keep the tree of every place it passed. They
+  /// are downloaded again (from the cache, if there is one) when they are
+  /// needed.
+  void _pruneNested() {
+    if (_nested.length <= _maxNestedTilesets) return;
+    bool isInUse(Tile3D tile) =>
+        tile.node != null ||
+        tile.pinned ||
+        tile.state == Tile3DState.loading ||
+        tile.subtreeState == Tile3DState.loading ||
+        tile.lastUsedFrame >= _frame - _nestedTilesetFrames ||
+        tile.children.any(isInUse);
+    void forget(Tile3D tile) {
+      _nested.remove(tile);
+      tile.children.forEach(forget);
+    }
+
+    final oldest = _nested.toList()
+      ..sort((a, b) => a.lastUsedFrame.compareTo(b.lastUsedFrame));
+    for (final tile in oldest) {
+      if (_nested.length <= _maxNestedTilesets) break;
+      if (!_nested.contains(tile) || isInUse(tile)) continue;
+      forget(tile);
+      tile
+        ..children.clear()
+        ..state = Tile3DState.unloaded;
+    }
+  }
+
   // What a hit needs to know about the nodes of the models: which tile a
   // holder is of, which file a model came in, and its features.
   static final _tileOf = Expando<Tile3D>('tile');
@@ -1462,8 +1655,11 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       position: position,
       altitude: at.y * metersPerUnit,
       distance: hit.distance * metersPerUnit,
-      content: _shown(
-        content ?? tile?.contentUris.firstOrNull ?? Uri.parse(layer.url),
+      content: shownUri(
+        content ??
+            tile?.contentUris.firstOrNull ??
+            Uri.tryParse(layer.url) ??
+            Uri(),
       ),
       featureId: featureId,
       featureClass: featureClass,
@@ -1517,6 +1713,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   @override
   void dispose() {
     _reset();
+    _clock.dispose();
     if (_ownsClient) _client.close();
     super.dispose();
   }

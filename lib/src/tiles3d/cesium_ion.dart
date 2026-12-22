@@ -17,7 +17,8 @@ class IonEndpoint {
   final String? attribution;
 }
 
-/// Asks Cesium ion where asset [assetId] is, using [accessToken].
+/// Asks Cesium ion where asset [assetId] is, using [accessToken]. [headers]
+/// go with the request.
 ///
 /// Throws an [http.ClientException] when ion refuses (a wrong token, an
 /// asset the token may not read), and a [FormatException] when the asset is
@@ -27,11 +28,12 @@ Future<IonEndpoint> resolveIonEndpoint(
   required int assetId,
   required String accessToken,
   String server = 'https://api.cesium.com',
+  Map<String, String> headers = const {},
 }) async {
   final uri = Uri.parse(
     '$server/v1/assets/$assetId/endpoint',
   ).replace(queryParameters: {'access_token': accessToken});
-  final response = await client.get(uri);
+  final response = await client.get(uri, headers: headers);
   // Never put the token into an error message.
   final shown = uri.replace(queryParameters: const {});
   if (response.statusCode != 200) {

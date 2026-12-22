@@ -26,6 +26,7 @@ import '../tiles/tile_fetcher.dart';
 import '../tiles/tile_source.dart';
 import 'fmat_template.dart';
 import 'globe_parameters.dart';
+import 'retry.dart';
 
 /// One elevation tile and the state of its download.
 class _Dem {
@@ -98,10 +99,22 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
   static const int _maxDem = 24;
 
   late TileFetcher _fetcher;
-  ResolvedTileSource? _source;
-  bool _resolving = false;
-  double _resolveRetryAt = 0;
-  int _resolveFailures = 0;
+  late final RetryClock _clock = RetryClock(_wake);
+
+  // The source of the layer: its addresses and zoom levels.
+  late final RetryingLoad<ResolvedTileSource> _resolved = RetryingLoad(
+    clock: _clock,
+    onLoaded: (_) => host.layerMetadataChanged(),
+    onFailed: (error) {
+      debugPrint(
+        'flutter_gpu_map: could not read elevation source: '
+        '${withoutSecrets('$error')}',
+      );
+      host.report(MapLoadError.of(error, layer: layer));
+    },
+    onSettled: _wake,
+  );
+  ResolvedTileSource? get _source => _resolved.value;
 
   FmatTemplate? _template;
   FmatTemplate? _labelTemplate;
@@ -127,7 +140,6 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
   int _activeLoads = 0;
   int _activeBuilds = 0;
   int _frame = 0;
-  double _clock = 0;
 
   @override
   String? get attribution => _source?.attribution ?? layer.source.attribution;
@@ -155,9 +167,6 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
     }
     if (oldLayer.source != layer.source) {
       _dem.clear();
-      _source = null;
-      _resolveFailures = 0;
-      _resolveRetryAt = 0;
       _resolveSource();
       _restyle();
       host.layerMetadataChanged();
@@ -215,55 +224,29 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
     }
   }
 
-  Future<void> _resolveSource() async {
-    if (_resolving || !isAttached) return;
-    _resolving = true;
-    final requested = layer.source;
-    try {
-      final resolved = await _fetcher.resolve(requested);
-      if (!isAttached || requested != layer.source) return;
-      _source = resolved;
-      _resolveFailures = 0;
-      host
-        ..layerMetadataChanged()
-        ..requestFrame();
-    } catch (error) {
-      if (!isAttached || requested != layer.source) return;
-      _resolveFailures++;
-      _resolveRetryAt = _clock + _backoff(_resolveFailures);
-      debugPrint('flutter_gpu_map: could not read elevation source: $error');
-      if (_resolveFailures == 1) {
-        host.report(MapLoadError.of(error, layer: layer));
-      }
-      host.requestFrame();
-    } finally {
-      _resolving = false;
-    }
+  void _resolveSource() {
+    if (!isAttached) return;
+    final source = layer.source;
+    _resolved.start(() => _fetcher.resolve(source));
   }
 
-  static double _backoff(int failures) =>
-      (1 << (failures - 1).clamp(0, 5)).toDouble();
+  void _wake() {
+    if (isAttached) host.requestFrame();
+  }
 
   @override
   void frame(MapFrame frame) {
     _frame++;
-    _clock += frame.deltaSeconds;
+    _clock.advance(frame.deltaSeconds);
+    _resolved.retry();
     final template = _template;
     final source = _source;
-    if (source == null && !_resolving) {
-      if (_clock >= _resolveRetryAt) {
-        _resolveSource();
-      } else {
-        host.requestFrame();
-      }
-    }
     final viewport = frame.viewport;
     final labelTemplate = _labelTemplate;
     // A source that failed is not waited for; it is tried again later.
     _loading =
         viewport.camera.zoom >= layer.minZoom &&
-        ((source == null && (_resolving || _resolveFailures == 0)) ||
-            (template == null && !_materialFailed));
+        (_resolved.isLoading || (template == null && !_materialFailed));
     if (template == null ||
         labelTemplate == null ||
         source == null ||
@@ -290,7 +273,6 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
     final cover = viewport.coverTiles(minZoom: 0, maxZoom: _maxTileZoom);
     _wanted = {for (final covered in cover) covered.id};
     final draws = <_DrawKey>{};
-    var waiting = false;
     var pending = false;
     for (final covered in cover) {
       final id = covered.id;
@@ -309,10 +291,9 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
       if (own != null) {
         // Its lines are being traced.
         pending = true;
-      } else if (_schedule(source, id)) {
-        // Its elevation tile failed: not waited for.
-        waiting = true;
-      } else if (!(_tiles[id]?.ready ?? false)) {
+      } else if (!_schedule(source, id) && !(_tiles[id]?.ready ?? false)) {
+        // An elevation tile that failed is not waited for: it wakes the map
+        // when it is time to try again.
         pending = true;
       }
       // Meanwhile: this tile as it was drawn before, or the part of a
@@ -425,7 +406,6 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
 
     // Which heights show, and their fading, the map works out after the
     // frames of all layers.
-    if (waiting) host.requestFrame();
     _loading = pending;
     if (_frame % 30 == 0) _evict();
   }
@@ -538,7 +518,7 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
     dem.lastUsedFrame = _frame;
     if (dem.loading) return false;
     if (dem.failed) {
-      if (_clock < dem.retryAt) return true;
+      if (_clock.now < dem.retryAt) return true;
       if (_activeLoads < _maxConcurrentLoads) _load(source, demId, dem);
       return false;
     }
@@ -633,9 +613,9 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
         ..loading = false
         ..failed = true
         ..failures += 1
-        ..retryAt = _clock + _backoff(dem.failures);
+        ..retryAt = _clock.retryAt(dem.failures);
       if (dem.failures == 1) {
-        debugPrint('flutter_gpu_map: $error');
+        debugPrint('flutter_gpu_map: ${withoutSecrets('$error')}');
         if (isAttached) host.report(MapLoadError.of(error, layer: layer));
       }
     } finally {
@@ -704,8 +684,10 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
     } finally {
       _activeBuilds--;
       tile.ready = true;
-      // The stand-in from before a restyle has done its job.
-      _stale.removeWhere((t) => t.id == id);
+      // The stand-in from before a restyle has done its job, unless there was
+      // another restyle meanwhile: then these lines are outdated themselves
+      // and not drawn, and the next ones need the stand-in.
+      if (identical(_tiles[id], tile)) _stale.removeWhere((t) => t.id == id);
       if (isAttached) host.requestFrame();
     }
   }
@@ -758,6 +740,8 @@ class ContourRenderer extends MapLayerRenderer<ContourLayer> {
     _tiles.clear();
     _stale.clear();
     _dem.clear();
+    _resolved.stop();
+    _clock.dispose();
     _fetcher.close();
     super.dispose();
   }

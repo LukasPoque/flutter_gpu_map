@@ -62,6 +62,53 @@ TileSelection choose(Tile3D root, MapViewport viewport, {double clock = 0}) =>
       ..sortRequests();
 
 void main() {
+  group('missing tiles', () {
+    // What a tile that the server does not have is turned into.
+    void lose(Tile3D tile) => tile
+      ..state = Tile3DState.ready
+      ..isMissing = true;
+
+    Tile3D parentOfTwo() => tilesetAt(
+      munich,
+      tile(
+        10,
+        uri: 'root.glb',
+        children: [
+          tile(0, uri: 'a.glb'),
+          tile(0, uri: 'b.glb'),
+        ],
+      ),
+    );
+
+    test('do not keep the tiles beside them from being shown', () {
+      final root = parentOfTwo();
+      load(root);
+      load(root.children[0]);
+      lose(root.children[1]);
+      final chosen = choose(root, view(munich, 19));
+      expect(chosen.visible, [root.children[0]]);
+      expect(chosen.requests, isEmpty);
+    });
+
+    test('leave the tile above them when there is nothing else', () {
+      final root = parentOfTwo();
+      root.children.forEach(lose);
+      // Wanted even though the view asks for finer tiles.
+      expect(choose(root, view(munich, 19)).requests.single.tile, root);
+      load(root);
+      expect(choose(root, view(munich, 19)).visible, [root]);
+    });
+
+    test('that are the whole tileset show nothing', () {
+      final root = parentOfTwo();
+      lose(root);
+      root.children.forEach(lose);
+      final chosen = choose(root, view(munich, 19));
+      expect(chosen.visible, isEmpty);
+      expect(chosen.requests, isEmpty);
+    });
+  });
+
   group('choosing tiles', () {
     test('from far away the root is enough', () {
       final root = tilesetAt(

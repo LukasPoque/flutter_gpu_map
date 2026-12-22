@@ -31,6 +31,7 @@ import '../tiles/url_privacy.dart';
 import '../tiles3d/cesium_ion.dart';
 import '../tiles3d/ecef.dart';
 import '../tiles3d/implicit_tiling.dart';
+import '../tiles3d/tile_uri.dart';
 import '../tiles3d/tileset.dart';
 import 'cache_control.dart';
 import 'map_cache.dart';
@@ -716,7 +717,7 @@ class _Downloader implements MapDownload {
               ),
       );
       if (root == null) throw FormatException('Tileset has no root');
-      _add(() => _visit(root, headers));
+      _add(() => _visit(root, uri, headers));
     });
   }
 
@@ -728,15 +729,26 @@ class _Downloader implements MapDownload {
     return json;
   }
 
-  Future<void> _visit(Tile3D tile, Map<String, String> headers) async {
+  /// Fetches [tile] and what is under it, of the tileset at [server]: its
+  /// [headers] go to that server only, as on the map.
+  Future<void> _visit(
+    Tile3D tile,
+    Uri server,
+    Map<String, String> headers,
+  ) async {
     if (!_touches(tile)) return;
+    Map<String, String> headersFor(Uri uri) =>
+        sameOrigin(uri, server) ? headers : const {};
     if (tile.isSubtreeRoot && tile.subtreeState != Tile3DState.ready) {
       // The part of an implicit tree that starts here.
       final uri = tile.subtreeUri;
-      final bytes = await _get(uri, headers: headers, optional: false);
+      final bytes = await _get(uri, headers: headersFor(uri), optional: false);
       final external = <String, Uint8List>{
         for (final name in Subtree.externalBuffers(bytes))
-          name: await _get(uri.resolve(name), headers: headers),
+          name: await _get(
+            resolveTileUri(uri, name),
+            headers: headersFor(resolveTileUri(uri, name)),
+          ),
       };
       tile.applySubtree(
         Subtree.parse(
@@ -749,22 +761,22 @@ class _Downloader implements MapDownload {
     if (tile.hasExternalTileset) {
       final uri = tile.contentUris.first;
       final nested = parseTileset(
-        _json(await _get(uri, headers: headers, optional: false), uri),
+        _json(await _get(uri, headers: headersFor(uri), optional: false), uri),
         uri,
         parentTransform: tile.transform,
         parentAdditive: tile.additive,
         parent: tile,
       );
-      if (nested != null) _add(() => _visit(nested, headers));
+      if (nested != null) _add(() => _visit(nested, server, headers));
       return;
     }
     for (final uri in tile.contentUris) {
-      if (!_add(() => _get(uri, headers: headers))) return;
+      if (!_add(() => _get(uri, headers: headersFor(uri)))) return;
     }
     // Finer tiles only while this one is coarser than asked for.
     if (tile.geometricError > detail) {
       for (final child in tile.children) {
-        if (!_add(() => _visit(child, headers))) return;
+        if (!_add(() => _visit(child, server, headers))) return;
       }
     }
   }
