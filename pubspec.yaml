@@ -28,7 +28,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  flutter_scene: ^0.24.6
+  flutter_scene: ">=0.24.6 <0.26.0"
   # Compiles this package's map materials (assets/materials/*.fmat) for the
   # engine of whatever app is being built. See hook/build.dart.
   hooks: ^2.0.0
