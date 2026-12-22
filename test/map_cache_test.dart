@@ -1208,6 +1208,49 @@ void main() {
       expect(zooms, {10, 11, 12});
     });
 
+    test('sends the headers of a tileset to its own server only', () async {
+      final (x, y, z) = Wgs84.toEcef(
+        52.5 * math.pi / 180,
+        13.4 * math.pi / 180,
+        40,
+      );
+      final server = Server()
+        ..body = (uri) => uri.path.endsWith('.json')
+            ? jsonEncode({
+                'asset': {'version': '1.1'},
+                'root': {
+                  'geometricError': 1,
+                  'boundingVolume': {
+                    'sphere': [x, y, z, 5000],
+                  },
+                  'contents': [
+                    {'uri': 'own.glb'},
+                    {'uri': 'https://cdn.example.org/other.glb'},
+                  ],
+                },
+              })
+            : 'model';
+      final result = await MapCache(httpClient: server.client)
+          .download(
+            'berlin',
+            region,
+            layers: [
+              Tiles3DLayer(
+                url: 'https://tiles.example.com/tileset.json?key=SECRET',
+                headers: {'authorization': 'Bearer SECRET'},
+              ),
+            ],
+          )
+          .done;
+      expect(result.failed, 0);
+      expect(server.requests, hasLength(3));
+      for (final request in server.requests) {
+        final own = request.url.host == 'tiles.example.com';
+        expect(request.headers.containsKey('authorization'), own);
+        expect(request.url.queryParameters.containsKey('key'), own);
+      }
+    });
+
     test(
       'walks a 3D tileset down to the detail asked for, in the area',
       () async {

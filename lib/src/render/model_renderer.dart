@@ -22,19 +22,13 @@ import '../layers/map_layer.dart';
 import '../layers/model_layer.dart';
 import '../terrain/terrain_provider.dart';
 import '../tiles/tile_fetcher.dart';
-import '../tiles3d/tile_content.dart' show prepareGlb;
+import '../tiles/url_privacy.dart' show shownUri;
+import '../tiles3d/tile_content.dart' show gltfCopyright, prepareGlb;
+import '../tiles3d/tile_uri.dart';
 import '../tiles3d/tiles3d_renderer.dart' show TileRequestException;
+import 'retry.dart';
 
-/// [uri] without its query, which may hold a key: for messages.
-Uri _shown(Uri uri) => uri.hasQuery ? uri.replace(query: '') : uri;
-
-/// What to print for [error]: never an address with a key in it.
-String _describe(Object error) => switch (error) {
-  http.ClientException(:final message, uri: final uri?) =>
-    '$message (${_shown(uri)})',
-  http.ClientException(:final message) => message,
-  _ => withoutSecrets('$error'),
-};
+export '../tiles3d/tile_uri.dart' show resolveModelResource;
 
 /// Reads the file of [source]: from the app's assets, from memory, or
 /// from its address with [client]. Throws an [http.ClientException] for
@@ -49,33 +43,13 @@ Future<Uint8List> readModelFile(ModelSource source, http.Client client) async {
   return _download(Uri.parse(source.url!), source.headers, client);
 }
 
-/// Whether [name], a reference of a `.gltf` file to a file, is an address
-/// of its own: an absolute URI, or one that starts with `//` and takes only
-/// the scheme of the `.gltf` file's address.
-bool _isAddress(String name) => name.startsWith('//') || _scheme.hasMatch(name);
-
-final _scheme = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.\-]*:');
-
-/// Where the file is that a `.gltf` file at [base] names as [name] (as the
-/// importer hands it over, its percent-encoding undone): next to the
-/// `.gltf` file, or at its own address when [name] is one. The query of
-/// [base] (a signature, a key) is its own: a reference of a path has none.
-Uri resolveModelResource(Uri base, String name) => _isAddress(name)
-    ? base.resolveUri(Uri.parse(Uri.encodeFull(name)))
-    : base.resolveUri(Uri(path: name));
-
 /// The headers for [uri], a file that the `.gltf` file of [source] names:
 /// the headers of the source (a key, a token) on the server of the model
 /// only, not on another one.
 Map<String, String> modelResourceHeaders(ModelSource source, Uri uri) {
   final url = source.url;
   if (url == null) return const {};
-  final base = Uri.parse(url);
-  return base.scheme == uri.scheme &&
-          base.host == uri.host &&
-          base.port == uri.port
-      ? source.headers
-      : const {};
+  return sameOrigin(Uri.parse(url), uri) ? source.headers : const {};
 }
 
 /// Reads a file that the `.gltf` file of [source] names as [name]: a buffer
@@ -86,7 +60,7 @@ Future<Uint8List> readModelResource(
   String name,
   http.Client client,
 ) async {
-  if (source.asset case final asset? when !_isAddress(name)) {
+  if (source.asset case final asset? when !isAddress(name)) {
     // Asset names are looked up as written, not encoded.
     final path = Uri.decodeFull(
       Uri(path: asset).resolveUri(Uri(path: name)).path,
@@ -95,7 +69,7 @@ Future<Uint8List> readModelResource(
     return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
   }
   final url = source.url;
-  if (url == null && !_isAddress(name)) {
+  if (url == null && !isAddress(name)) {
     throw FormatException('A model in memory cannot name a file: $name');
   }
   final uri = resolveModelResource(url == null ? Uri() : Uri.parse(url), name);
@@ -153,10 +127,10 @@ Future<Uint8List> _download(
     headers: TileFetcher.withUserAgent(headers),
   );
   if (response.statusCode != 200) {
-    throw TileRequestException(response.statusCode, _shown(uri));
+    throw TileRequestException(response.statusCode, shownUri(uri));
   }
   if (response.bodyBytes.isEmpty) {
-    throw http.ClientException('empty answer', _shown(uri));
+    throw http.ClientException('empty answer', shownUri(uri));
   }
   return response.bodyBytes;
 }
@@ -188,18 +162,6 @@ List<String> gltfResources(Uint8List bytes) {
     }.toList();
   } on Object {
     return const [];
-  }
-}
-
-/// The `asset.copyright` of a `.gltf` file, if it states one.
-String? _gltfCopyright(Uint8List bytes) {
-  try {
-    final json = jsonDecode(utf8.decode(bytes));
-    final asset = json is Map ? json['asset'] : null;
-    final copyright = asset is Map ? asset['copyright'] : null;
-    return copyright is String && copyright.isNotEmpty ? copyright : null;
-  } on Object {
-    return null;
   }
 }
 
@@ -350,7 +312,7 @@ Future<LoadedModel> importModel(ModelSource source, http.Client client) async {
   // A picture that could not be read is a placeholder in [root]: the
   // model failed, to be tried again.
   resources.check();
-  return LoadedModel.of(root, copyright: _gltfCopyright(bytes));
+  return LoadedModel.of(root, copyright: gltfCopyright(bytes));
 }
 
 /// What is known of the file of one [ModelSource].
@@ -692,18 +654,18 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
         ..failures += 1
         ..retry = error is http.ClientException;
       if (entry.retry) {
-        final delay = 1 << (entry.failures - 1).clamp(0, 5);
+        final delay = retryDelay(entry.failures);
         entry
           ..retryAt = _now() + delay
           ..timer?.cancel()
-          ..timer = Timer(Duration(seconds: delay), () {
+          ..timer = Timer(Duration(seconds: delay.round()), () {
             if (current()) host.requestFrame();
           });
       }
       if (entry.failures == 1) {
         debugPrint(
           'flutter_gpu_map: could not load the model $source: '
-          '${_describe(error)}',
+          '${withoutSecrets('$error')}',
         );
         host.report(MapLoadError.of(error, layer: layer));
       }

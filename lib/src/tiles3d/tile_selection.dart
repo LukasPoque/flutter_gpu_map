@@ -352,7 +352,13 @@ class TileSelection {
         childrenReady = false;
       }
     }
-    if (childrenReady) return true;
+    // A child that is missing does not keep the others from being shown.
+    // When there is nothing but such children, the tile itself is the best
+    // there is.
+    if (childrenReady &&
+        (!hasContent || !tile.children.every((c) => c.isEmptyLeaf))) {
+      return true;
+    }
     if (loaded) {
       visible.length = mark;
       if (tile.node != null) visible.add(tile);
@@ -360,7 +366,7 @@ class TileSelection {
     }
     // Not every level on the way down is worth a download: only one that
     // is clearly finer than what is on screen meanwhile.
-    if (hasContent && fallbackError > error * standInStep) {
+    if (hasContent && (childrenReady || fallbackError > error * standInStep)) {
       _request(tile, meters);
     }
     return false;

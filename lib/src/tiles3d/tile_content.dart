@@ -698,8 +698,12 @@ TileModel prepareGlb(Uint8List glb, {List<double>? rtcCenter}) {
   if (chunk == null) return TileModel(glb, rtcCenter: rtcCenter);
   final techniques = _contains(chunk, 'KHR_techniques_webgl');
   final hasRtc = _contains(chunk, 'CESIUM_RTC');
-  // Large documents are only parsed when something in them asks for it.
-  if (chunk.length > 1 << 18 && !techniques && !hasRtc) {
+  // A document is only parsed when something in it asks for it.
+  if (!techniques &&
+      !hasRtc &&
+      !_contains(chunk, '"copyright"') &&
+      !_contains(chunk, '"matrix"') &&
+      !_contains(chunk, '"translation"')) {
     return TileModel(glb, rtcCenter: rtcCenter);
   }
   final Map<String, Object?> json;
@@ -727,14 +731,48 @@ TileModel prepareGlb(Uint8List glb, {List<double>? rtcCenter}) {
       rtc = [for (final v in center) (v as num).toDouble()];
     }
   }
-  final asset = json['asset'];
-  final copyright = asset is Map ? asset['copyright'] : null;
   return TileModel(
     changed ? _withJson(glb, json) : glb,
     rtcCenter: rtc,
     gltfOffset: offset,
-    copyright: copyright is String && copyright.isNotEmpty ? copyright : null,
+    copyright: _copyrightOf(json),
   );
+}
+
+/// The address of the schema of the properties of [glb], relative to its file,
+/// when the `EXT_structural_metadata` extension keeps it in a file of its
+/// own.
+String? schemaUriOf(Uint8List glb) {
+  final chunk = _jsonChunk(glb);
+  if (chunk == null || !_contains(chunk, '"schemaUri"')) return null;
+  try {
+    final json = jsonDecode(utf8.decode(chunk));
+    if (json case {
+      'extensions': {
+        'EXT_structural_metadata': {'schemaUri': final String uri},
+      },
+    } when uri.isNotEmpty) {
+      return uri;
+    }
+  } on FormatException {
+    // The importer says what is wrong with the file.
+  }
+  return null;
+}
+
+String? _copyrightOf(Object? json) {
+  final asset = json is Map ? json['asset'] : null;
+  final copyright = asset is Map ? asset['copyright'] : null;
+  return copyright is String && copyright.isNotEmpty ? copyright : null;
+}
+
+/// The `asset.copyright` of a `.gltf` file, if it states one.
+String? gltfCopyright(Uint8List bytes) {
+  try {
+    return _copyrightOf(jsonDecode(utf8.decode(bytes)));
+  } on Object {
+    return null;
+  }
 }
 
 /// Rewrites a GLB whose materials are written with the retired

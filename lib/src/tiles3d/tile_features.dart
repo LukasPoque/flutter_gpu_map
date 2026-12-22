@@ -183,7 +183,8 @@ class _PropertyTable implements TilePropertyTable {
     final out = <String, Object?>{};
     for (final entry in _columns.entries) {
       try {
-        out[entry.key] = entry.value.at(id);
+        final value = entry.value.at(id);
+        if (value != null) out[entry.key] = value;
       } on Object {
         // A column that does not hold what it says: leave it out.
       }
@@ -209,9 +210,12 @@ class _Column {
     this.normalized = false,
     this.offset,
     this.scale,
+    this.noData,
+    this.fallback,
   });
 
-  final Uint8List values;
+  /// Null for a property the class has and the table leaves out.
+  final Uint8List? values;
 
   /// `STRING`, `BOOLEAN`, `ENUM` or a number (`SCALAR`, `VEC2`, ...).
   final String type;
@@ -229,11 +233,34 @@ class _Column {
   final bool normalized;
   final Object? offset, scale;
 
+  /// The stored value that stands for "no value here", and the value a
+  /// feature has then.
+  final Object? noData, fallback;
+
   static int _offset(Uint8List bytes, _NumberType type, int index) =>
       type.read(ByteData.sublistView(bytes), index * type.size).toInt();
 
+  /// The value of [row]; null when it has none.
   Object? at(int row) {
-    if (!isArray) return _element(row);
+    if (values == null) return fallback;
+    // Compared as stored: before offset, scale and normalization.
+    if (noData != null && _same(_read(row, stored: true), noData)) {
+      return fallback;
+    }
+    return _read(row);
+  }
+
+  static bool _same(Object? a, Object? b) {
+    if (a is! List || b is! List) return a == b;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!_same(a[i], b[i])) return false;
+    }
+    return true;
+  }
+
+  Object? _read(int row, {bool stored = false}) {
+    if (!isArray) return _element(row, stored);
     final int first, count;
     final fixed = fixedCount;
     if (fixed != null) {
@@ -245,10 +272,11 @@ class _Column {
       first = _offset(offsets, kind, row);
       count = _offset(offsets, kind, row + 1) - first;
     }
-    return [for (var i = 0; i < count; i++) _element(first + i)];
+    return [for (var i = 0; i < count; i++) _element(first + i, stored)];
   }
 
-  Object? _element(int index) {
+  Object? _element(int index, bool stored) {
+    final values = this.values!;
     switch (type) {
       case 'STRING':
         final offsets = stringOffsets!;
@@ -266,6 +294,7 @@ class _Column {
     final data = ByteData.sublistView(values);
     num component(int c) {
       num value = number.read(data, (index * components + c) * number.size);
+      if (stored) return value;
       final max = number.max;
       if (normalized && max != null) value = value / max;
       final scale = _part(this.scale, c);
@@ -349,17 +378,19 @@ Uint8List? _view(Map<String, Object?> json, Uint8List binary, Object? index) {
 }
 
 /// The property tables of the `EXT_structural_metadata` extension of the
-/// glTF document [json], whose binary buffer is [binary].
+/// glTF document [json], whose binary buffer is [binary]. [schema] is the
+/// schema when it is in a file of its own (`schemaUri`).
 List<TilePropertyTable> structuralMetadata(
   Map<String, Object?> json,
-  Uint8List binary,
-) {
+  Uint8List binary, {
+  Map<String, Object?>? schema,
+}) {
   final metadata = _object(
     _object(json['extensions'])['EXT_structural_metadata'],
   );
-  final schema = _object(metadata['schema']);
-  final classes = _object(schema['classes']);
-  final enums = _object(schema['enums']);
+  final definitions = schema ?? _object(metadata['schema']);
+  final classes = _object(definitions['classes']);
+  final enums = _object(definitions['enums']);
   final tables = metadata['propertyTables'];
   if (tables is! List) return const [];
   return [
@@ -378,6 +409,18 @@ List<TilePropertyTable> structuralMetadata(
             enums,
           );
           if (column != null) columns[entry.key] = column;
+        }
+        for (final entry in description.entries) {
+          final fallback = _object(entry.value)['default'];
+          if (fallback == null ||
+              _object(table['properties'])[entry.key] != null) {
+            continue;
+          }
+          columns[entry.key] = _Column(
+            values: null,
+            type: '',
+            fallback: fallback,
+          );
         }
         return _PropertyTable(
           className is String ? className : null,
@@ -445,6 +488,8 @@ _Column? _column(
     normalized: description['normalized'] == true,
     offset: property['offset'] ?? description['offset'],
     scale: property['scale'] ?? description['scale'],
+    noData: description['noData'],
+    fallback: description['default'],
   );
 }
 
@@ -576,13 +621,20 @@ PrimitiveFeatures? _primitiveFeatures(
 /// the properties of the features.
 ///
 /// A batched model (`.b3dm`) brings its [batch] table; a plain glTF keeps
-/// its tables in the `EXT_structural_metadata` extension. Returns null when
+/// its tables in the `EXT_structural_metadata` extension, described by
+/// [schema] when that is in a file of its own. Returns null when
 /// the model tells no features apart.
-TileFeatures? readTileFeatures(Uint8List glb, {TilePropertyTable? batch}) {
+TileFeatures? readTileFeatures(
+  Uint8List glb, {
+  TilePropertyTable? batch,
+  Map<String, Object?>? schema,
+}) {
   final chunks = _chunks(glb);
   if (chunks == null) return null;
   final json = chunks.json, binary = chunks.binary;
-  final tables = batch != null ? [batch] : structuralMetadata(json, binary);
+  final tables = batch != null
+      ? [batch]
+      : structuralMetadata(json, binary, schema: schema);
 
   final nodes = json['nodes'] as List? ?? const [];
   final meshes = json['meshes'] as List? ?? const [];

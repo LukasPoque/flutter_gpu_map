@@ -34,6 +34,7 @@ import 'color_space.dart';
 import 'fmat_template.dart';
 import 'globe_parameters.dart';
 import 'mesh_worker.dart';
+import 'retry.dart';
 
 /// The state of one tile's download.
 class _RawTile {
@@ -44,7 +45,7 @@ class _RawTile {
   bool failed = false;
   int failures = 0;
 
-  /// When a failed download may be tried again (frame clock, seconds).
+  /// When a failed download may be tried again, by the [RetryClock].
   double retryAt = 0;
 
   bool get isReady => !loading && !failed;
@@ -134,10 +135,20 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   MapStyle _style;
   int _generation = 0;
 
-  ResolvedTileSource? _source;
-  bool _resolving = false;
-  double _resolveRetryAt = 0;
-  int _resolveFailures = 0;
+  // The tile source of the style: its addresses and zoom levels.
+  late final RetryingLoad<ResolvedTileSource> _resolved = RetryingLoad(
+    clock: _clock,
+    onLoaded: (_) => host.layerMetadataChanged(),
+    onFailed: (error) {
+      debugPrint(
+        'flutter_gpu_map: could not read tile source: '
+        '${withoutSecrets('$error')}',
+      );
+      host.report(MapLoadError.of(error, layer: layer));
+    },
+    onSettled: _wake,
+  );
+  ResolvedTileSource? get _source => _resolved.value;
 
   _Templates? _templates;
   bool _loadingMaterials = false;
@@ -169,7 +180,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   int _activeFetches = 0;
   int _activeBuilds = 0;
   int _frame = 0;
-  double _clock = 0;
+  late final RetryClock _clock = RetryClock(_wake);
   bool _hasExtrusions = false;
   bool _hasLabels = false;
 
@@ -280,16 +291,22 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
             ).timeout(const Duration(seconds: 10));
       if (!isAttached || _spriteUrl != url) return;
       _sprites = sheet;
-      _spriteTexture = await Texture2D.fromImage(
+      final texture = await Texture2D.fromImage(
         sheet.image,
         sampling: const TextureSampling(
           mipmaps: false,
           addressMode: gpu.SamplerAddressMode.clampToEdge,
         ),
       );
+      // The style may name another sheet by now.
+      if (_spriteUrl == url) _spriteTexture = texture;
     } on Exception catch (error) {
-      debugPrint('flutter_gpu_map: could not load the sprite sheet: $error');
-      if (isAttached) host.report(MapLoadError.of(error, layer: layer));
+      if (!isAttached || _spriteUrl != url) return;
+      debugPrint(
+        'flutter_gpu_map: could not load the sprite sheet: '
+        '${withoutSecrets('$error')}',
+      );
+      host.report(MapLoadError.of(error, layer: layer));
     } finally {
       if (isAttached && _spriteUrl == url) {
         _spritesSettled = true;
@@ -354,9 +371,6 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     if (sourceChanged) {
       _raw.clear();
       _levelsByTile.clear();
-      _source = null;
-      _resolveFailures = 0;
-      _resolveRetryAt = 0;
       // Old tiles show different data; do not keep them on screen.
       if (!keepsTiles) _dropAllMeshes();
       _resolveSource();
@@ -400,40 +414,15 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     }
   }
 
-  Future<void> _resolveSource() async {
-    if (_resolving || !isAttached) return;
-    _resolving = true;
-    final generation = _generation;
-    final requested = _style.source;
-    try {
-      final resolved = await _fetcher.resolve(requested);
-      if (!isAttached) return;
-      if (requested != _style.source) return;
-      _source = resolved;
-      _resolveFailures = 0;
-      host
-        ..layerMetadataChanged()
-        ..requestFrame();
-    } catch (error) {
-      if (!isAttached || generation != _generation) return;
-      _resolveFailures++;
-      _resolveRetryAt = _clock + _backoff(_resolveFailures);
-      debugPrint('flutter_gpu_map: could not read tile source: $error');
-      if (_resolveFailures == 1) {
-        host.report(MapLoadError.of(error, layer: layer));
-      }
-      host.requestFrame();
-    } finally {
-      _resolving = false;
-      // The source may have changed while the request was in flight.
-      if (isAttached && _source == null && requested != _style.source) {
-        unawaited(_resolveSource());
-      }
-    }
+  void _resolveSource() {
+    if (!isAttached) return;
+    final source = _style.source;
+    _resolved.start(() => _fetcher.resolve(source));
   }
 
-  static double _backoff(int failures) =>
-      (1 << (failures - 1).clamp(0, 5)).toDouble();
+  void _wake() {
+    if (isAttached) host.requestFrame();
+  }
 
   bool _loading = true;
 
@@ -446,23 +435,15 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
   @override
   void frame(MapFrame frame) {
     _frame++;
-    _clock += frame.deltaSeconds;
+    _clock.advance(frame.deltaSeconds);
     _highDpi = frame.pixelRatio >= 1.5;
     _loadSprites();
     final templates = _templates;
     final source = _source;
-    if (source == null) {
-      if (!_resolving) {
-        if (_clock >= _resolveRetryAt) {
-          _resolveSource();
-        } else {
-          host.requestFrame();
-        }
-      }
-    }
+    _resolved.retry();
     // A source that failed is not waited for; it is tried again later.
     _loading =
-        (source == null && (_resolving || _resolveFailures == 0)) ||
+        _resolved.isLoading ||
         (templates == null && _loadingMaterials) ||
         !_spritesSettled;
     // Until the source and the sprite sheet are there, or have failed. The
@@ -661,12 +642,12 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         if (!onModel ||
             (groundChange != null && labels.heightsOf == groundChange)) {
           // Nothing to ask.
-        } else if (_clock - labels.heightsSetAt <= 0.4) {
+        } else if (_clock.now - labels.heightsSetAt <= 0.4) {
           // Asked a moment ago; the ground has changed since: come back.
           if (groundChange != null) animating = true;
         } else {
           labels
-            ..heightsSetAt = _clock
+            ..heightsSetAt = _clock.now
             ..heightsOf = groundChange;
           final moved = labels.setHeights(
             (sprite) =>
@@ -700,16 +681,17 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
 
     // Which labels show, and their fading, the map works out after the
     // frames of all layers: the labels of the layers above come first.
-    if (animating || wanted.isNotEmpty) host.requestFrame();
-    _loading =
+    final busy =
         animating ||
-        labelsPending ||
         wanted.any((id) {
           final raw = _raw[id];
           // Not asked for yet, on its way, or downloaded and being built;
-          // a failed download is not waited for.
+          // a failed download is not waited for: its time to be tried again
+          // wakes the map.
           return raw == null || raw.loading || !raw.failed;
         });
+    if (busy) host.requestFrame();
+    _loading = busy || labelsPending;
     if (_frame % 30 == 0) _evict();
     // Last: a floor switcher may pick another level, which styles the
     // tiles again.
@@ -756,7 +738,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     for (final id in wanted) {
       final raw = _raw.remove(id);
       if (raw != null) _raw[id] = raw; // Mark as recently used.
-      if (raw == null || (raw.failed && _clock >= raw.retryAt)) {
+      if (raw == null || (raw.failed && _clock.now >= raw.retryAt)) {
         if (_activeFetches < _maxConcurrentFetches) {
           _fetch(source, id, raw);
         }
@@ -806,9 +788,9 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         ..loading = false
         ..failed = true
         ..failures += 1
-        ..retryAt = _clock + _backoff(raw.failures);
+        ..retryAt = _clock.retryAt(raw.failures);
       if (raw.failures == 1) {
-        debugPrint('flutter_gpu_map: $error');
+        debugPrint('flutter_gpu_map: ${withoutSecrets('$error')}');
         if (isAttached) host.report(MapLoadError.of(error, layer: layer));
       }
     } finally {
@@ -953,20 +935,20 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     _buildingLabels = true;
     final style = _style;
     try {
+      // A tile shown past its own zoom covers many screens: it needs
+      // more labels to fill each of them.
+      final maxLabels = (72 << (2 * (mesh.styleZoom - mesh.id.z).clamp(0, 2)))
+          .clamp(72, 640);
+      // Every one of the markers shows, and a tile may hold thousands.
+      const maxOverlapping = 8192;
       final atlas = await buildLabelAtlas(
         candidates,
         style,
         mesh.styleZoom,
         pixelRatio: pixelRatio,
         sprites: _sprites,
-        // A tile shown past its own zoom covers many screens: it needs
-        // more labels to fill each of them.
-        maxLabels: (72 << (2 * (mesh.styleZoom - mesh.id.z).clamp(0, 2))).clamp(
-          72,
-          640,
-        ),
-        // Every one of the markers shows, and a tile may hold thousands.
-        maxOverlapping: 8192,
+        maxLabels: maxLabels,
+        maxOverlapping: maxOverlapping,
       );
       if (atlas == null || !isAttached) return;
       mesh.labels = LabelSet(atlas);
@@ -1361,6 +1343,7 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
         _style,
         area: fractions,
         zoom: zoom,
+        pixel: viewport.unitsPerPixel * m / WebMercator.worldSize,
       )) {
         final extent = tile.layers[found.layer.sourceLayer]?.extent ?? 4096;
         final place = placeIn(found.feature, fractions, extent);
@@ -1485,6 +1468,8 @@ class VectorTileRenderer extends MapLayerRenderer<VectorTileLayer> {
     _raw.clear();
     _read.clear();
     _levelsByTile.clear();
+    _resolved.stop();
+    _clock.dispose();
     _fetcher.close();
     super.dispose();
   }

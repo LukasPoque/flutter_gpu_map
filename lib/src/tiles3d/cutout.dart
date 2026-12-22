@@ -5,8 +5,12 @@ import 'package:flutter/foundation.dart';
 
 import '../geo/lat_lng.dart';
 import '../geo/web_mercator.dart';
+import '../geometry/feature_query.dart' show pointInPolygon;
 import 'ecef.dart';
+import 'surface.dart';
 import 'tileset.dart';
+
+export '../geometry/feature_query.dart' show pointInPolygon;
 
 /// How low the layers below another layer must lie inside one of its
 /// cutouts not to stick out of that layer: the height of its lowest model,
@@ -54,26 +58,14 @@ class MapCutoutFloor {
     var dx = x - mercatorX;
     if (dx > 0.5) dx -= 1;
     if (dx < -0.5) dx += 1;
-    final i = ((dx * WebMercator.worldSize - east) / cell).floor();
-    final j = ((-(y - mercatorY) * WebMercator.worldSize - north) / cell)
-        .floor();
-    if (i >= 0 && j >= 0 && i < columns && j < rows) {
-      final value = heights[j * columns + i];
-      if (!value.isNaN) return value;
-    }
-    for (var reach = 1; reach <= 3; reach++) {
-      var best = double.infinity;
-      for (var dj = -reach; dj <= reach; dj++) {
-        for (var di = -reach; di <= reach; di++) {
-          final ni = i + di, nj = j + dj;
-          if (ni < 0 || nj < 0 || ni >= columns || nj >= rows) continue;
-          final value = heights[nj * columns + ni];
-          if (value < best) best = value;
-        }
-      }
-      if (best.isFinite) return best;
-    }
-    return lowest;
+    return floorAt(
+      heights,
+      columns,
+      rows,
+      ((dx * WebMercator.worldSize - east) / cell).floor(),
+      ((-(y - mercatorY) * WebMercator.worldSize - north) / cell).floor(),
+      lowest,
+    );
   }
 }
 
@@ -98,14 +90,26 @@ class MapCutout {
   /// A cutout with the given geographic corners.
   factory MapCutout.fromLatLng(List<LatLng> corners, {MapCutoutFloor? floor}) =>
       MapCutout(
-        Float64List.fromList([
-          for (final corner in corners) ...[
-            WebMercator.xFromLng(corner.longitude),
-            WebMercator.yFromLat(corner.latitude),
-          ],
-        ]),
+        _joined(
+          Float64List.fromList([
+            for (final corner in corners) ...[
+              WebMercator.xFromLng(corner.longitude),
+              WebMercator.yFromLat(corner.latitude),
+            ],
+          ]),
+        ),
         floor: floor,
       );
+
+  /// [outline] with every corner in the copy of the world where it is
+  /// nearest to the corner before, so that an outline across the antimeridian
+  /// is one piece.
+  static Float64List _joined(Float64List outline) {
+    for (var i = 2; i < outline.length; i += 2) {
+      outline[i] += (outline[i - 2] - outline[i]).roundToDouble();
+    }
+    return outline;
+  }
 
   /// The footprint of a tileset whose root has [volume]: the ground under
   /// its bounding box, region or sphere. [scale] shrinks (below 1) or grows
@@ -155,11 +159,16 @@ class MapCutout {
         }
     }
     final outline = Float64List(corners.length * 2);
-    var cx = 0.0, cy = 0.0;
     for (var i = 0; i < corners.length; i++) {
       final (lat, lon) = corners[i];
       outline[i * 2] = WebMercator.xFromLng(lon * 180 / math.pi);
       outline[i * 2 + 1] = WebMercator.yFromLat(lat * 180 / math.pi);
+    }
+    // The edges of a region are in one piece already, and it may be wider
+    // than half the world.
+    if (volume is! RegionVolume) _joined(outline);
+    var cx = 0.0, cy = 0.0;
+    for (var i = 0; i < corners.length; i++) {
       cx += outline[i * 2] / corners.length;
       cy += outline[i * 2 + 1] / corners.length;
     }
@@ -206,8 +215,13 @@ class MapCutout {
   /// The bounds of the outline.
   final double minX, maxX, minY, maxY;
 
+  /// [x] in the copy of the world in which it is nearest to the middle of
+  /// the cutout.
+  double _near(double x) => x + ((minX + maxX) / 2 - x).roundToDouble();
+
   /// Whether the point ([x], [y]) in normalized Mercator is inside.
   bool contains(double x, double y) {
+    x = _near(x);
     if (x < minX || x > maxX || y < minY || y > maxY) return false;
     if (!pointInPolygon(outline, x, y)) return false;
     for (final hole in holes) {
@@ -218,26 +232,27 @@ class MapCutout {
 
   /// Whether a circle around ([x], [y]) of [radius] (all in normalized
   /// Mercator) may touch the cutout.
-  bool mayTouch(double x, double y, double radius) =>
-      x + radius >= minX &&
-      x - radius <= maxX &&
-      y + radius >= minY &&
-      y - radius <= maxY;
-}
-
-/// Whether ([x], [y]) lies inside the polygon whose corners are the
-/// interleaved coordinates [polygon].
-bool pointInPolygon(List<double> polygon, double x, double y) {
-  var inside = false;
-  final n = polygon.length ~/ 2;
-  for (var i = 0, j = n - 1; i < n; j = i++) {
-    final xi = polygon[i * 2], yi = polygon[i * 2 + 1];
-    final xj = polygon[j * 2], yj = polygon[j * 2 + 1];
-    if ((yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) {
-      inside = !inside;
-    }
+  bool mayTouch(double x, double y, double radius) {
+    x = _near(x);
+    return x + radius >= minX &&
+        x - radius <= maxX &&
+        y + radius >= minY &&
+        y - radius <= maxY;
   }
-  return inside;
+
+  /// The [outline] and the [holes] in scene units around the place ([x], [y])
+  /// in normalized Mercator: `x` east and `z` north of it, also across the
+  /// antimeridian.
+  ({Float64List outline, List<Float64List> holes}) around(double x, double y) {
+    x = _near(x);
+    Float64List local(Float64List ring) => Float64List.fromList([
+      for (var i = 0; i < ring.length; i += 2) ...[
+        (ring[i] - x) * WebMercator.worldSize,
+        -(ring[i + 1] - y) * WebMercator.worldSize,
+      ],
+    ]);
+    return (outline: local(outline), holes: [for (final h in holes) local(h)]);
+  }
 }
 
 /// A mesh after [cutMesh]: its vertex streams, with the vertices made along
@@ -303,6 +318,232 @@ bool _segmentsCross(
   return ((d1 > 0) != (d2 > 0)) && ((d3 > 0) != (d4 > 0));
 }
 
+/// Where a triangle lies among the polygons of a [_DividedMesh].
+enum _Place { clear, inside, rim }
+
+/// A mesh whose triangles are divided along the rims of polygons, for
+/// [cutMesh] and [pressMesh].
+class _DividedMesh {
+  _DividedMesh({
+    required Float32List positions,
+    required this.transform,
+    required this.polygons,
+    required this.holes,
+    required this.indices,
+    required Float32List? normals,
+    required Float32List? texCoords,
+    required Float32List? texCoords1,
+    required Float32List? colors,
+    required Float32List? tangents,
+    required this.maxDepth,
+  }) : vertexCount = positions.length ~/ 3,
+       position = _Stream(positions, 3),
+       others = [
+         normals == null ? null : _Stream(normals, 3),
+         texCoords == null ? null : _Stream(texCoords, 2),
+         texCoords1 == null ? null : _Stream(texCoords1, 2),
+         colors == null ? null : _Stream(colors, 4),
+         tangents == null ? null : _Stream(tangents, 4),
+       ] {
+    for (var v = 0; v < vertexCount; v++) {
+      _project(v);
+    }
+    // The bounds of the polygons, to skip most triangles quickly.
+    for (final polygon in polygons) {
+      _bounds.add(_boundsOf(polygon));
+    }
+  }
+
+  final Float64List transform;
+  final List<Float64List> polygons;
+  final List<List<Float64List>>? holes;
+  final List<int>? indices;
+  final int maxDepth;
+
+  /// The number of vertices before any triangle was divided.
+  final int vertexCount;
+
+  final _Stream position;
+  final List<_Stream?> others;
+
+  /// Each vertex in the frame of the polygons.
+  final xs = <double>[], ys = <double>[], zs = <double>[];
+
+  /// The triangles that are left, three vertices each.
+  final kept = <int>[];
+
+  final _bounds = <(double, double, double, double)>[];
+
+  static (double, double, double, double) _boundsOf(Float64List polygon) {
+    var minX = double.infinity, maxX = double.negativeInfinity;
+    var minZ = double.infinity, maxZ = double.negativeInfinity;
+    for (var i = 0; i < polygon.length; i += 2) {
+      if (polygon[i] < minX) minX = polygon[i];
+      if (polygon[i] > maxX) maxX = polygon[i];
+      if (polygon[i + 1] < minZ) minZ = polygon[i + 1];
+      if (polygon[i + 1] > maxZ) maxZ = polygon[i + 1];
+    }
+    return (minX, maxX, minZ, maxZ);
+  }
+
+  void _project(int vertex) {
+    final m = transform;
+    final px = position.values[vertex * 3];
+    final py = position.values[vertex * 3 + 1];
+    final pz = position.values[vertex * 3 + 2];
+    xs.add(m[0] * px + m[4] * py + m[8] * pz + m[12]);
+    ys.add(m[1] * px + m[5] * py + m[9] * pz + m[13]);
+    zs.add(m[2] * px + m[6] * py + m[10] * pz + m[14]);
+  }
+
+  /// Whether the mesh reaches the bounds of any polygon at all.
+  bool get touchesPolygons {
+    var lowX = double.infinity, highX = double.negativeInfinity;
+    var lowZ = double.infinity, highZ = double.negativeInfinity;
+    for (var v = 0; v < vertexCount; v++) {
+      final x = xs[v], z = zs[v];
+      if (x < lowX) lowX = x;
+      if (x > highX) highX = x;
+      if (z < lowZ) lowZ = z;
+      if (z > highZ) highZ = z;
+    }
+    return _bounds.any(
+      (b) => highX >= b.$1 && lowX <= b.$2 && highZ >= b.$3 && lowZ <= b.$4,
+    );
+  }
+
+  List<Float64List> _holesOf(int polygon) {
+    final holes = this.holes;
+    return holes != null && polygon < holes.length ? holes[polygon] : const [];
+  }
+
+  /// The polygon that holds ([x], [z]), or -1.
+  int polygonAt(double x, double z) {
+    outer:
+    for (var p = 0; p < polygons.length; p++) {
+      final (minX, maxX, minZ, maxZ) = _bounds[p];
+      if (x < minX || x > maxX || z < minZ || z > maxZ) continue;
+      if (!pointInPolygon(polygons[p], x, z)) continue;
+      for (final hole in _holesOf(p)) {
+        if (pointInPolygon(hole, x, z)) continue outer;
+      }
+      return p;
+    }
+    return -1;
+  }
+
+  /// Whether the middle of a triangle lies in a polygon.
+  bool _middleInside(int a, int b, int c) =>
+      polygonAt((xs[a] + xs[b] + xs[c]) / 3, (zs[a] + zs[b] + zs[c]) / 3) >= 0;
+
+  _Place _placeOf(int a, int b, int c) {
+    final ax = xs[a], az = zs[a], bx = xs[b], bz = zs[b];
+    final cx = xs[c], cz = zs[c];
+    final lowX = ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx);
+    final highX = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
+    final lowZ = az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz);
+    final highZ = az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz);
+    var near = false;
+    for (var p = 0; p < polygons.length; p++) {
+      final (minX, maxX, minZ, maxZ) = _bounds[p];
+      if (highX < minX || lowX > maxX || highZ < minZ || lowZ > maxZ) continue;
+      near = true;
+      final rings = [polygons[p], ..._holesOf(p)];
+      for (final ring in rings) {
+        final n = ring.length ~/ 2;
+        for (var i = 0, j = n - 1; i < n; j = i++) {
+          final px = ring[j * 2], pz = ring[j * 2 + 1];
+          final qx = ring[i * 2], qz = ring[i * 2 + 1];
+          if (_segmentsCross(ax, az, bx, bz, px, pz, qx, qz) ||
+              _segmentsCross(bx, bz, cx, cz, px, pz, qx, qz) ||
+              _segmentsCross(cx, cz, ax, az, px, pz, qx, qz)) {
+            return _Place.rim;
+          }
+        }
+      }
+      // No edges cross: the triangle is inside the polygon, around it or a
+      // hole of it, inside a hole, or beside it all.
+      final triangle = [ax, az, bx, bz, cx, cz];
+      for (final ring in rings) {
+        if (pointInPolygon(triangle, ring[0], ring[1])) return _Place.rim;
+      }
+    }
+    // Its middle tells which: a corner may lie right on a rim.
+    return near && _middleInside(a, b, c) ? _Place.inside : _Place.clear;
+  }
+
+  /// Fills [kept]: divides every triangle until [isDone] says that a piece
+  /// at a place, with a longest side of the given square, is small enough,
+  /// or it was divided [maxDepth] times. Of such pieces those are kept for
+  /// which [keep] holds; what is clear of the polygons always is.
+  void divide({
+    required bool Function(_Place place, double longestSquared) isDone,
+    required bool Function(_Place place, int a, int b, int c) keep,
+  }) {
+    double edge(int p, int q) {
+      final dx = xs[p] - xs[q], dz = zs[p] - zs[q];
+      return dx * dx + dz * dz;
+    }
+
+    int middle(int p, int q) {
+      position.middle(p, q);
+      for (final stream in others) {
+        stream?.middle(p, q);
+      }
+      _project(xs.length);
+      return xs.length - 1;
+    }
+
+    void visit(int a, int b, int c, int depth) {
+      final place = _placeOf(a, b, c);
+      if (place == _Place.clear ||
+          depth >= maxDepth ||
+          isDone(
+            place,
+            math.max(edge(a, b), math.max(edge(b, c), edge(c, a))),
+          )) {
+        if (place == _Place.clear || keep(place, a, b, c)) {
+          kept
+            ..add(a)
+            ..add(b)
+            ..add(c);
+        }
+        return;
+      }
+      final mab = middle(a, b), mbc = middle(b, c), mca = middle(c, a);
+      visit(a, mab, mca, depth + 1);
+      visit(mab, b, mbc, depth + 1);
+      visit(mca, mbc, c, depth + 1);
+      visit(mab, mbc, mca, depth + 1);
+    }
+
+    final triangles = (indices?.length ?? vertexCount) ~/ 3;
+    for (var t = 0; t < triangles; t++) {
+      visit(
+        indices?[t * 3] ?? t * 3,
+        indices?[t * 3 + 1] ?? t * 3 + 1,
+        indices?[t * 3 + 2] ?? t * 3 + 2,
+        0,
+      );
+    }
+  }
+
+  /// The mesh of the triangles that were kept.
+  CutMesh take() {
+    Float32List? values(_Stream? stream) =>
+        stream == null ? null : Float32List.fromList(stream.values);
+    return CutMesh(
+      positions: Float32List.fromList(position.values),
+      indices: Uint32List.fromList(kept),
+      normals: values(others[0]),
+      texCoords: values(others[1]),
+      texCoords1: values(others[2]),
+      colors: values(others[3]),
+      tangents: values(others[4]),
+    );
+  }
+}
+
 /// Cuts [polygons] out of a mesh: what lies inside one of them is removed.
 ///
 /// A triangle that crosses the edge of a polygon is divided into four, again
@@ -337,174 +578,32 @@ CutMesh? cutMesh({
   double minEdge = 0,
 }) {
   if (polygons.isEmpty) return null;
-  final position = _Stream(positions, 3);
-  final others = <_Stream?>[
-    normals == null ? null : _Stream(normals, 3),
-    texCoords == null ? null : _Stream(texCoords, 2),
-    texCoords1 == null ? null : _Stream(texCoords1, 2),
-    colors == null ? null : _Stream(colors, 4),
-    tangents == null ? null : _Stream(tangents, 4),
-  ];
-  final m = transform;
-  // Each vertex in the frame of the polygons.
-  final xs = <double>[], zs = <double>[];
-  void project(int vertex) {
-    final px = position.values[vertex * 3];
-    final py = position.values[vertex * 3 + 1];
-    final pz = position.values[vertex * 3 + 2];
-    xs.add(m[0] * px + m[4] * py + m[8] * pz + m[12]);
-    zs.add(m[2] * px + m[6] * py + m[10] * pz + m[14]);
-  }
-
-  final vertexCount = positions.length ~/ 3;
-  for (var v = 0; v < vertexCount; v++) {
-    project(v);
-  }
-
-  // The bounds of the polygons, to skip most triangles quickly.
-  final bounds = <(double, double, double, double)>[];
-  for (final polygon in polygons) {
-    var minX = double.infinity, maxX = double.negativeInfinity;
-    var minZ = double.infinity, maxZ = double.negativeInfinity;
-    for (var i = 0; i < polygon.length; i += 2) {
-      if (polygon[i] < minX) minX = polygon[i];
-      if (polygon[i] > maxX) maxX = polygon[i];
-      if (polygon[i + 1] < minZ) minZ = polygon[i + 1];
-      if (polygon[i + 1] > maxZ) maxZ = polygon[i + 1];
-    }
-    bounds.add((minX, maxX, minZ, maxZ));
-  }
-
-  List<Float64List> holesOf(int polygon) =>
-      holes != null && polygon < holes.length ? holes[polygon] : const [];
-
-  bool inHole(int polygon, double x, double z) {
-    for (final hole in holesOf(polygon)) {
-      if (pointInPolygon(hole, x, z)) return true;
-    }
-    return false;
-  }
-
-  bool inside(double x, double z) {
-    for (var p = 0; p < polygons.length; p++) {
-      final (minX, maxX, minZ, maxZ) = bounds[p];
-      if (x < minX || x > maxX || z < minZ || z > maxZ) continue;
-      if (pointInPolygon(polygons[p], x, z) && !inHole(p, x, z)) return true;
-    }
-    return false;
-  }
-
-  /// 0: clear of every polygon, 1: wholly inside one, 2: on an edge.
-  int classify(int a, int b, int c) {
-    final ax = xs[a], az = zs[a], bx = xs[b], bz = zs[b];
-    final cx = xs[c], cz = zs[c];
-    final lowX = ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx);
-    final highX = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
-    final lowZ = az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz);
-    final highZ = az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz);
-    var result = 0;
-    for (var p = 0; p < polygons.length; p++) {
-      final (minX, maxX, minZ, maxZ) = bounds[p];
-      if (highX < minX || lowX > maxX || highZ < minZ || lowZ > maxZ) continue;
-      final polygon = polygons[p];
-      final rings = [polygon, ...holesOf(p)];
-      for (final ring in rings) {
-        final n = ring.length ~/ 2;
-        for (var i = 0, j = n - 1; i < n; j = i++) {
-          final px = ring[j * 2], pz = ring[j * 2 + 1];
-          final qx = ring[i * 2], qz = ring[i * 2 + 1];
-          if (_segmentsCross(ax, az, bx, bz, px, pz, qx, qz) ||
-              _segmentsCross(bx, bz, cx, cz, px, pz, qx, qz) ||
-              _segmentsCross(cx, cz, ax, az, px, pz, qx, qz)) {
-            return 2;
-          }
-        }
-      }
-      // No edges cross: the triangle is inside the polygon, around it or a
-      // hole of it, inside a hole, or beside it all.
-      final triangle = [ax, az, bx, bz, cx, cz];
-      for (final ring in rings) {
-        if (pointInPolygon(triangle, ring[0], ring[1])) return 2;
-      }
-      // Its middle tells which: a corner may lie right on a rim.
-      final mx = (ax + bx + cx) / 3, mz = (az + bz + cz) / 3;
-      if (pointInPolygon(polygon, mx, mz) && !inHole(p, mx, mz)) result = 1;
-    }
-    return result;
-  }
-
-  final kept = <int>[];
-  var removed = false;
-
-  void visit(int a, int b, int c, int depth) {
-    final kind = classify(a, b, c);
-    if (kind == 0) {
-      kept
-        ..add(a)
-        ..add(b)
-        ..add(c);
-      return;
-    }
-    if (kind == 1) {
-      removed = true;
-      return;
-    }
-    double edge(int p, int q) {
-      final dx = xs[p] - xs[q], dz = zs[p] - zs[q];
-      return dx * dx + dz * dz;
-    }
-
-    final ab = edge(a, b), bc = edge(b, c), ca = edge(c, a);
-    final longest = ab > bc ? (ab > ca ? ab : ca) : (bc > ca ? bc : ca);
-    if (depth >= maxDepth || longest <= minEdge * minEdge) {
-      // Small enough: decided by its middle.
-      if (inside((xs[a] + xs[b] + xs[c]) / 3, (zs[a] + zs[b] + zs[c]) / 3)) {
-        removed = true;
-      } else {
-        kept
-          ..add(a)
-          ..add(b)
-          ..add(c);
-      }
-      return;
-    }
-    int middle(int p, int q) {
-      position.middle(p, q);
-      for (final stream in others) {
-        stream?.middle(p, q);
-      }
-      project(xs.length);
-      return xs.length - 1;
-    }
-
-    final mab = middle(a, b), mbc = middle(b, c), mca = middle(c, a);
-    visit(a, mab, mca, depth + 1);
-    visit(mab, b, mbc, depth + 1);
-    visit(mca, mbc, c, depth + 1);
-    visit(mab, mbc, mca, depth + 1);
-  }
-
-  final triangles = (indices?.length ?? vertexCount) ~/ 3;
-  for (var t = 0; t < triangles; t++) {
-    visit(
-      indices?[t * 3] ?? t * 3,
-      indices?[t * 3 + 1] ?? t * 3 + 1,
-      indices?[t * 3 + 2] ?? t * 3 + 2,
-      0,
-    );
-  }
-  if (!removed) return null;
-  Float32List? take(_Stream? stream) =>
-      stream == null ? null : Float32List.fromList(stream.values);
-  return CutMesh(
-    positions: Float32List.fromList(position.values),
-    indices: Uint32List.fromList(kept),
-    normals: take(others[0]),
-    texCoords: take(others[1]),
-    texCoords1: take(others[2]),
-    colors: take(others[3]),
-    tangents: take(others[4]),
+  final mesh = _DividedMesh(
+    positions: positions,
+    transform: transform,
+    polygons: polygons,
+    holes: holes,
+    indices: indices,
+    normals: normals,
+    texCoords: texCoords,
+    texCoords1: texCoords1,
+    colors: colors,
+    tangents: tangents,
+    maxDepth: maxDepth,
   );
+  if (!mesh.touchesPolygons) return null;
+  var removed = false;
+  mesh.divide(
+    isDone: (place, longestSquared) =>
+        place == _Place.inside || longestSquared <= minEdge * minEdge,
+    keep: (place, a, b, c) {
+      // A small piece on the rim is decided by its middle.
+      if (place == _Place.rim && !mesh._middleInside(a, b, c)) return true;
+      removed = true;
+      return false;
+    },
+  );
+  return removed ? mesh.take() : null;
 }
 
 /// Presses a mesh down inside [polygons]: every corner there that lies
@@ -537,136 +636,29 @@ CutMesh? pressMesh({
   double maxInsideEdge = double.infinity,
 }) {
   if (polygons.isEmpty) return null;
-  final position = _Stream(positions, 3);
-  final others = <_Stream?>[
-    normals == null ? null : _Stream(normals, 3),
-    texCoords == null ? null : _Stream(texCoords, 2),
-    texCoords1 == null ? null : _Stream(texCoords1, 2),
-    colors == null ? null : _Stream(colors, 4),
-    tangents == null ? null : _Stream(tangents, 4),
-  ];
+  final mesh = _DividedMesh(
+    positions: positions,
+    transform: transform,
+    polygons: polygons,
+    holes: holes,
+    indices: indices,
+    normals: normals,
+    texCoords: texCoords,
+    texCoords1: texCoords1,
+    colors: colors,
+    tangents: tangents,
+    maxDepth: maxDepth,
+  );
+  if (!mesh.touchesPolygons) return null;
+  mesh.divide(
+    isDone: (place, longestSquared) {
+      final limit = place == _Place.rim ? minEdge : maxInsideEdge;
+      return longestSquared <= limit * limit;
+    },
+    keep: (_, _, _, _) => true,
+  );
+
   final m = transform;
-  final xs = <double>[], ys = <double>[], zs = <double>[];
-  void project(int vertex) {
-    final px = position.values[vertex * 3];
-    final py = position.values[vertex * 3 + 1];
-    final pz = position.values[vertex * 3 + 2];
-    xs.add(m[0] * px + m[4] * py + m[8] * pz + m[12]);
-    ys.add(m[1] * px + m[5] * py + m[9] * pz + m[13]);
-    zs.add(m[2] * px + m[6] * py + m[10] * pz + m[14]);
-  }
-
-  final vertexCount = positions.length ~/ 3;
-  for (var v = 0; v < vertexCount; v++) {
-    project(v);
-  }
-
-  final bounds = <(double, double, double, double)>[];
-  for (final polygon in polygons) {
-    var minX = double.infinity, maxX = double.negativeInfinity;
-    var minZ = double.infinity, maxZ = double.negativeInfinity;
-    for (var i = 0; i < polygon.length; i += 2) {
-      if (polygon[i] < minX) minX = polygon[i];
-      if (polygon[i] > maxX) maxX = polygon[i];
-      if (polygon[i + 1] < minZ) minZ = polygon[i + 1];
-      if (polygon[i + 1] > maxZ) maxZ = polygon[i + 1];
-    }
-    bounds.add((minX, maxX, minZ, maxZ));
-  }
-
-  List<Float64List> holesOf(int polygon) =>
-      holes != null && polygon < holes.length ? holes[polygon] : const [];
-
-  /// The polygon that holds ([x], [z]), or -1.
-  int polygonAt(double x, double z) {
-    outer:
-    for (var p = 0; p < polygons.length; p++) {
-      final (minX, maxX, minZ, maxZ) = bounds[p];
-      if (x < minX || x > maxX || z < minZ || z > maxZ) continue;
-      if (!pointInPolygon(polygons[p], x, z)) continue;
-      for (final hole in holesOf(p)) {
-        if (pointInPolygon(hole, x, z)) continue outer;
-      }
-      return p;
-    }
-    return -1;
-  }
-
-  /// 0: clear of every polygon, 1: wholly inside one, 2: on a rim.
-  int classify(int a, int b, int c) {
-    final ax = xs[a], az = zs[a], bx = xs[b], bz = zs[b];
-    final cx = xs[c], cz = zs[c];
-    final lowX = math.min(ax, math.min(bx, cx));
-    final highX = math.max(ax, math.max(bx, cx));
-    final lowZ = math.min(az, math.min(bz, cz));
-    final highZ = math.max(az, math.max(bz, cz));
-    final triangle = [ax, az, bx, bz, cx, cz];
-    for (var p = 0; p < polygons.length; p++) {
-      final (minX, maxX, minZ, maxZ) = bounds[p];
-      if (highX < minX || lowX > maxX || highZ < minZ || lowZ > maxZ) continue;
-      final rings = [polygons[p], ...holesOf(p)];
-      for (final ring in rings) {
-        final n = ring.length ~/ 2;
-        for (var i = 0, j = n - 1; i < n; j = i++) {
-          final px = ring[j * 2], pz = ring[j * 2 + 1];
-          final qx = ring[i * 2], qz = ring[i * 2 + 1];
-          if (_segmentsCross(ax, az, bx, bz, px, pz, qx, qz) ||
-              _segmentsCross(bx, bz, cx, cz, px, pz, qx, qz) ||
-              _segmentsCross(cx, cz, ax, az, px, pz, qx, qz)) {
-            return 2;
-          }
-        }
-      }
-      for (final ring in rings) {
-        if (pointInPolygon(triangle, ring[0], ring[1])) return 2;
-      }
-    }
-    return polygonAt((ax + bx + cx) / 3, (az + bz + cz) / 3) >= 0 ? 1 : 0;
-  }
-
-  final kept = <int>[];
-  void visit(int a, int b, int c, int depth) {
-    final kind = classify(a, b, c);
-    double edge(int p, int q) {
-      final dx = xs[p] - xs[q], dz = zs[p] - zs[q];
-      return dx * dx + dz * dz;
-    }
-
-    final longest = math.max(edge(a, b), math.max(edge(b, c), edge(c, a)));
-    final limit = kind == 2 ? minEdge : maxInsideEdge;
-    if (kind == 0 || depth >= maxDepth || longest <= limit * limit) {
-      kept
-        ..add(a)
-        ..add(b)
-        ..add(c);
-      return;
-    }
-    int middle(int p, int q) {
-      position.middle(p, q);
-      for (final stream in others) {
-        stream?.middle(p, q);
-      }
-      project(xs.length);
-      return xs.length - 1;
-    }
-
-    final mab = middle(a, b), mbc = middle(b, c), mca = middle(c, a);
-    visit(a, mab, mca, depth + 1);
-    visit(mab, b, mbc, depth + 1);
-    visit(mca, mbc, c, depth + 1);
-    visit(mab, mbc, mca, depth + 1);
-  }
-
-  final triangles = (indices?.length ?? vertexCount) ~/ 3;
-  for (var t = 0; t < triangles; t++) {
-    visit(
-      indices?[t * 3] ?? t * 3,
-      indices?[t * 3 + 1] ?? t * 3 + 1,
-      indices?[t * 3 + 2] ?? t * 3 + 2,
-      0,
-    );
-  }
-
   // One unit down in the frame of the polygons, in the mesh's own
   // coordinates: the middle column of the inverse of the transform.
   final det =
@@ -678,32 +670,23 @@ CutMesh? pressMesh({
   final upY = (m[0] * m[10] - m[8] * m[2]) / det;
   final upZ = (m[4] * m[2] - m[0] * m[6]) / det;
 
+  final position = mesh.position.values;
   var lowered = false;
+  final xs = mesh.xs, ys = mesh.ys, zs = mesh.zs;
   final used = Uint8List(xs.length);
-  for (final vertex in kept) {
+  for (final vertex in mesh.kept) {
     used[vertex] = 1;
   }
   for (var v = 0; v < xs.length; v++) {
     if (used[v] == 0) continue;
-    final p = polygonAt(xs[v], zs[v]);
+    final p = mesh.polygonAt(xs[v], zs[v]);
     if (p < 0) continue;
     final by = floors[p](xs[v], zs[v]) - ys[v];
     if (!(by < 0)) continue;
-    position.values[v * 3] += upX * by;
-    position.values[v * 3 + 1] += upY * by;
-    position.values[v * 3 + 2] += upZ * by;
+    position[v * 3] += upX * by;
+    position[v * 3 + 1] += upY * by;
+    position[v * 3 + 2] += upZ * by;
     lowered = true;
   }
-  if (!lowered) return null;
-  Float32List? take(_Stream? stream) =>
-      stream == null ? null : Float32List.fromList(stream.values);
-  return CutMesh(
-    positions: Float32List.fromList(position.values),
-    indices: Uint32List.fromList(kept),
-    normals: take(others[0]),
-    texCoords: take(others[1]),
-    texCoords1: take(others[2]),
-    colors: take(others[3]),
-    tangents: take(others[4]),
-  );
+  return lowered ? mesh.take() : null;
 }

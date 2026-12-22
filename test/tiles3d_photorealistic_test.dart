@@ -122,6 +122,25 @@ void main() {
       expect(model.glb.sublist(model.glb.length - 4), [1, 2, 3, 4]);
     });
 
+    test('also in a file with a large description', () {
+      final model = prepareGlb(
+        glbOf({
+          'asset': {'version': '2.0', 'copyright': 'Google'},
+          'scenes': [
+            {
+              'nodes': [0],
+            },
+          ],
+          'nodes': [
+            {'mesh': 0, 'translation': far},
+          ],
+          'extras': 'x' * 300000,
+        }),
+      );
+      expect(model.gltfOffset, far);
+      expect(model.copyright, 'Google');
+    });
+
     test('several roots keep their places relative to each other', () {
       final model = prepareGlb(
         glbOf({
