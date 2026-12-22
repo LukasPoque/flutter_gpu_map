@@ -1,0 +1,94 @@
+# map_benchmark
+
+An app for Windows that measures flutter_gpu_map beside
+[flutter_map](https://pub.dev/packages/flutter_map). Both show the same data
+over the same image tiles, made in memory, while the camera moves along the
+same path: around a circle, and in and out by a zoom level. Nothing is
+downloaded.
+
+## Run it
+
+```powershell
+cd benchmark
+flutter build windows --profile
+dart tool/run.dart                                    # all scenes, both maps
+dart tool/run.dart maps=gpu scenes=markers:100000 seconds=6
+```
+
+Leave the computer alone meanwhile, on mains power. Every scene runs in a
+process of its own, warms up for three seconds and is measured after that.
+
+| Option | |
+| --- | --- |
+| `maps` | `gpu` (this package), `fm` (flutter_map), or both: `gpu,fm` |
+| `scenes` | `name:count` or `name:count:spread`, separated by commas. A spread of 1 puts everything in view, 10 leaves most of it outside. |
+| `seconds` | How long to measure: 4 |
+| `cluster` | `1`: markers in clusters (`gpu` only) |
+| `exe` | Another build of the app, to compare two versions |
+
+| Scene | Shows |
+| --- | --- |
+| `tiles` | The image tiles alone |
+| `markers`, `circles` | That many markers with a picture, or circles |
+| `moving` | Markers that all move ten times a second |
+| `lines` | That many lines of 100 points each |
+| `track` | One line with that many points |
+| `polygons` | That many areas with an outline |
+
+The app itself takes the same words (`map=gpu scene=lines n=1000`), and
+`picture=file.png` for a picture of the last frame, `still=1` for a camera
+that rests.
+
+`dart tool/profile.dart map=gpu scene=markers n=10000` lists the functions
+that take the time of the UI thread; `at=setup` looks at the first seconds,
+`under=name` shows who calls a function.
+
+## Results
+
+Frames per second, the time between two frames that 99 % of them stay under,
+and the memory of the process. *Before* is this package as it was before the
+work on its speed that followed version 0.2.0.
+
+| Scene | Count | fps | flutter_map | before | p99 ms | flutter_map | MB | flutter_map |
+| --- | --: | --: | --: | --: | --: | --: | --: | --: |
+| tiles |  | **166** | 165 | 165 | 7.8 | 7.8 | 327 | 237 |
+| markers | 1 000 | **166** | 166 | 165 | 7.6 | 7.5 | 335 | 253 |
+| markers | 10 000 | **161** | 51 | 137 | 11.6 | 31.1 | 370 | 295 |
+| markers | 50 000 | **95** | 9 | 78 | 31.6 | 212.2 | 512 | 501 |
+| circles | 1 000 | **166** | 165 | 165 | 7.8 | 7.6 | 336 | 236 |
+| circles | 10 000 | **166** | 162 | 132 | 8.0 | 8.9 | 364 | 252 |
+| circles | 50 000 | **126** | 50 | 69 | 19.5 | 37.8 | 454 | 308 |
+| moving | 1 000 | **166** | 165 | 165 | 7.7 | 7.5 | 337 | 260 |
+| moving | 10 000 | **159** | 49 | 119 | 12.6 | 42.1 | 419 | 307 |
+| lines | 100 | **167** | 170 | 166 | 7.5 | 7.8 | 345 | 240 |
+| lines | 1 000 | **167** | 166 | 118 | 7.8 | 7.9 | 394 | 264 |
+| track | 10 000 | **166** | 172 | 166 | 7.9 | 7.6 | 334 | 243 |
+| track | 100 000 | **165** | 167 | 114 | 12.5 | 8.0 | 383 | 258 |
+| polygons | 1 000 | **167** | 110 | 110 | 7.9 | 18.4 | 436 | 280 |
+| polygons | 10 000 | **106** | 11 | 32 | 25.0 | 141.2 | 1284 | 675 |
+
+Windows 11, Intel Core i9-11900H, its Intel UHD graphics, 2560 × 1440 pixels
+at 165 Hz (no map can be faster than that), Flutter 3.50.3, flutter_map 8.4.
+The numbers of two runs differ by a few percent.
+
+## Limits
+
+Everything in view, same computer:
+
+| Scene | Count | fps |
+| --- | --: | --: |
+| markers | 100 000 | 74 |
+| markers | 200 000 | 57 |
+| markers, a tenth as dense (`spread` 10) | 100 000 | 165 |
+| markers in clusters | 100 000 | 168 |
+| moving | 50 000 | 90 |
+| circles | 200 000 | 74 |
+| lines | 10 000 (1 000 000 points) | 87 |
+| track | 1 000 000 | 88 |
+| polygons | 30 000 | 64 (3.3 GB) |
+
+* The graphics chip is the limit, not the UI thread, which needs about a
+  millisecond per frame.
+* The map takes about 90 MB more than flutter_map, and much more with
+  thousands of areas, whose triangles it keeps.
+* The first frame takes about a second, while the engine links its shaders.
