@@ -19,7 +19,12 @@ import '../layers/map_layer.dart';
 import '../layers/tiles3d_layer.dart';
 import '../render/fmat_template.dart';
 import '../render/globe_parameters.dart';
+import '../render/model_renderer.dart' show ModelRenderer;
 import '../render/retry.dart';
+import '../splats/gltf_splats.dart';
+import '../splats/packed_splats.dart';
+import '../splats/splat_hit.dart';
+import '../splats/splat_sort_wait.dart';
 import '../tiles/url_privacy.dart';
 import 'cesium_ion.dart';
 import 'cutout.dart';
@@ -48,6 +53,34 @@ class TileRequestException extends http.ClientException {
 /// thread.
 TileFeatures? _readFeatures((TileModel, Map<String, Object?>?) job) =>
     readTileFeatures(job.$1.glb, batch: job.$1.batchTable, schema: job.$2);
+
+/// What it takes to put the splats of a tile on the map.
+typedef _SplatJob = ({
+  GltfSplats splats,
+  Float64List matrix,
+  LocalProjection? projection,
+});
+
+/// Reads the splats of a tile and lays them out for the GPU; a function of
+/// its own to run off the UI thread.
+Future<(PackedSplats, SplatColorSpace)?> _readSplats(_SplatJob job) async {
+  final found = await readGltfSplats(
+    job.splats,
+    job.matrix,
+    project: job.projection?.project,
+  );
+  if (found == null) return null;
+  final (data, colorSpace) = found;
+  return (packForGpu(data), colorSpace);
+}
+
+/// The name of the nodes that draw splats.
+const _splatsName = 'splats';
+
+/// Whether [node] draws what is no surface: points, that only the shader
+/// spreads, and splats. They are not trimmed, tell no height of the ground
+/// and are hit in a way of their own.
+bool _isCloud(Node node) => node.name == 'points' || node.name == _splatsName;
 
 /// What is known once the root of a tileset is loaded.
 typedef _Root = ({
@@ -215,6 +248,25 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   Future<FmatTemplate>? _globeTemplate;
   final _bentMaterials = <Tile3D, List<PreprocessedMaterial>>{};
 
+  // The splats in loaded tiles, each with the file they came in.
+  final _splatSets = <Tile3D, List<(Uri, GaussianSplats)>>{};
+
+  // How many splats are kept in memory when they are not in view: a million
+  // of them take about 350 MB.
+  static const int _maxIdleSplats = 2000000;
+
+  // The loaded tiles that draw nothing but splats.
+  final _softTiles = <Tile3D>{};
+
+  bool _hardEdges = true;
+
+  /// Splats fade out toward their rims, so a view of nothing else does
+  /// without multisampling, which costs them more than anything.
+  @override
+  bool get hasHardEdges => _hardEdges;
+
+  final _sortWait = SplatSortWait();
+
   // The material of point clouds, and the instances of it in loaded tiles.
   Future<FmatTemplate>? _pointTemplate;
   final _pointMaterials = <Tile3D, List<PreprocessedMaterial>>{};
@@ -349,6 +401,8 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     _schemas.clear();
     _untrimmed.clear();
     _pointMaterials.clear();
+    _splatSets.clear();
+    _softTiles.clear();
     _bentMaterials.clear();
     _heights.clear();
     _ground = const [];
@@ -686,8 +740,9 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
         primitive: geometry,
     };
     void visit(Node node, Matrix4 toHolder) {
-      // Points and instanced models stand on the ground, they are not it.
-      if (node.name == 'points' || node.name == 'instance') return;
+      // Points, splats and instanced models stand on the ground, they are
+      // not it.
+      if (_isCloud(node) || node.name == 'instance') return;
       final mesh = node.mesh;
       if (mesh != null) {
         for (final primitive in mesh.primitives) {
@@ -782,8 +837,8 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     final bent = <PreprocessedMaterial>[];
     var complete = true;
     void visit(Node node, Matrix4 toHolder) {
-      // Points are put in their places when they are made.
-      if (node.name == 'points') return;
+      // Points and splats are put in their places when they are made.
+      if (_isCloud(node)) return;
       final mesh = node.mesh;
       if (mesh != null) {
         for (final primitive in mesh.primitives) {
@@ -871,7 +926,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     // All or nothing: half a tile in another place helps nobody.
     if (!complete || flat.isEmpty) return const [];
     for (final node in placed) {
-      if (node.name != 'points') holder.remove(node);
+      if (!_isCloud(node)) holder.remove(node);
     }
     flat.forEach(holder.add);
     return bent;
@@ -938,9 +993,8 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
 
     final changed = <(MeshPrimitive, Geometry)>[];
     void visit(Node node, Matrix4 toHolder) {
-      // Point clouds are shown whole: their points are squares that only
-      // the shader spreads, and are not kept in memory.
-      if (node.name == 'points') return;
+      // Point clouds and splats are shown whole.
+      if (_isCloud(node)) return;
       final mesh = node.mesh;
       if (mesh != null) {
         for (final primitive in mesh.primitives) {
@@ -1110,6 +1164,8 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       }
     }
 
+    _hardEdges = !_visible.every(_softTiles.contains);
+
     if (layer.isGround) {
       // What the camera stands on: the tiles on screen that are fine
       // enough, and the ones found under the middle of the view.
@@ -1159,8 +1215,25 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       // The map is asked for a frame when one of them is done.
     }
     if (trimmingLeft) host.requestFrame();
+    final shownSplats = [
+      for (final tile in _visible)
+        if (_splatSets.containsKey(tile)) tile,
+    ];
+    _sortWait.frame(
+      shownSplats.isEmpty
+          ? null
+          : (
+              viewport.viewX,
+              viewport.viewY,
+              viewport.viewZ,
+              Object.hashAll(shownSplats),
+            ),
+      frame.deltaSeconds,
+    );
+    if (_sortWait.isWaiting) host.requestFrame();
     _loading =
         trimmingLeft ||
+        _sortWait.isWaiting ||
         _activeLoads > 0 ||
         _requests.any(
           (request) =>
@@ -1279,12 +1352,49 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
         }
       }
 
+      final splatSets = <(Uri, GaussianSplats)>[];
+      Future<void> addSplats(Uri uri, SplatModel model) async {
+        final _SplatJob job = (
+          splats: model.splats,
+          matrix: tile.modelToLocalScene(
+            toLocal: toLocal,
+            rtcCenter: model.rtcCenter,
+            gltfOffset: model.gltfOffset,
+            mirrored: false,
+          ),
+          projection: tile.isProjected ? tile.projection : null,
+        );
+        final read = await compute(_readSplats, job);
+        if (read == null) return;
+        final (packed, colorSpace) = read;
+        final splats = drawableSplats(packed, colorSpace: colorSpace);
+        splatSets.add((uri, splats));
+        holder.add(
+          Node(name: _splatsName)
+            // Over the ground of all layers, which is see-through as well,
+            // and under the labels.
+            ..renderOrder = ModelRenderer.renderOrder
+            ..addComponent(SplatComponent(splats)),
+        );
+      }
+
       final pointMaterials = <PreprocessedMaterial>[];
       var bentMaterials = const <PreprocessedMaterial>[];
       for (final uri in tile.contentUris) {
-        final bytes = await _get(uri);
+        var bytes = await _get(uri);
         if (!isAttached || epoch != _epoch) return;
         if (uri.path.endsWith('.gltf')) {
+          final splats = await gltfFileSplats(
+            bytes,
+            (name) => _get(resolveTileResource(uri, name)),
+          );
+          if (splats != null) {
+            await addSplats(uri, SplatModel(splats));
+            if (!isAttached || epoch != _epoch) return;
+            credit(gltfCopyright(bytes));
+            if (!splats.hasMeshes) continue;
+            bytes = utf8.encode(jsonEncode(splats.withoutSplats));
+          }
           final model = await Node.fromGltfBytes(
             bytes,
             resolveUri: (relative) => _get(resolveTileResource(uri, relative)),
@@ -1345,6 +1455,11 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
             _contentOf[placed] = uri;
           }
         }
+        for (final model in contents.splats) {
+          await addSplats(uri, model);
+          if (!isAttached || epoch != _epoch) return;
+          credit(model.copyright);
+        }
         for (final cloud in contents.points) {
           final template = await (_pointTemplate ??= FmatTemplate.load(
             'points',
@@ -1374,6 +1489,10 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       _loaded.add(tile);
       if (pointMaterials.isNotEmpty) _pointMaterials[tile] = pointMaterials;
       if (bentMaterials.isNotEmpty) _bentMaterials[tile] = bentMaterials;
+      if (splatSets.isNotEmpty) _splatSets[tile] = splatSets;
+      if (holder.children.every((node) => node.name == _splatsName)) {
+        _softTiles.add(tile);
+      }
       _noteOutline(tile);
       if (layer.isGround) {
         final heights = TileHeights.build(_surfaceMeshes(tile) ?? const []);
@@ -1547,14 +1666,26 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       );
   }
 
+  static int _countSplats(List<(Uri, GaussianSplats)>? sets) =>
+      (sets ?? const []).fold(0, (sum, set) => sum + set.$2.count);
+
   void _evict() {
     final excess = _loaded.length - layer.maxLoadedTiles;
-    if (excess <= 0) return;
+    var idleSplats = 0;
+    for (final MapEntry(key: tile, value: sets) in _splatSets.entries) {
+      if (tile.lastUsedFrame < _frame - 1) idleSplats += _countSplats(sets);
+    }
+    if (excess <= 0 && idleSplats <= _maxIdleSplats) return;
     final candidates = [
       for (final tile in _loaded)
         if (tile.lastUsedFrame < _frame - 1 && !tile.pinned) tile,
     ]..sort((a, b) => a.lastUsedFrame.compareTo(b.lastUsedFrame));
-    for (final tile in candidates.take(excess)) {
+    for (final (index, tile) in candidates.indexed) {
+      final splats = _countSplats(_splatSets[tile]);
+      if (index >= excess && (splats == 0 || idleSplats <= _maxIdleSplats)) {
+        continue;
+      }
+      idleSplats -= splats;
       final holder = tile.node;
       if (holder != null) node.remove(holder);
       tile
@@ -1564,6 +1695,8 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       _loaded.remove(tile);
       _untrimmed.remove(tile);
       _pointMaterials.remove(tile);
+      _splatSets.remove(tile);
+      _softTiles.remove(tile);
       _bentMaterials.remove(tile);
       _heights.remove(tile);
     }
@@ -1618,8 +1751,19 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
         Vector3(ray.dx, ray.dy, ray.dz),
       ),
       // Points are corners without an area until the shader spreads them.
-      where: (node) => node.name != 'points',
+      where: (node) => !_isCloud(node),
     );
+    final splats = _hitSplats(viewport, ray);
+    if (splats != null && (hit == null || splats.distance < hit.distance)) {
+      return _hitAt(
+        viewport,
+        splats.x,
+        splats.y,
+        splats.z,
+        distance: splats.distance,
+        content: splats.content,
+      );
+    }
     if (hit == null) return null;
 
     // The model the hit is in: the child of its tile's holder.
@@ -1648,23 +1792,79 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     }
 
     final at = hit.worldPoint;
-    final position = viewport.sceneToLatLng(at.x, at.z);
-    final metersPerUnit = WebMercator.metersPerUnit(position.latitude);
-    return Tiles3DHit(
-      layer: layer,
-      position: position,
-      altitude: at.y * metersPerUnit,
-      distance: hit.distance * metersPerUnit,
-      content: shownUri(
-        content ??
-            tile?.contentUris.firstOrNull ??
-            Uri.tryParse(layer.url) ??
-            Uri(),
-      ),
+    return _hitAt(
+      viewport,
+      at.x,
+      at.y,
+      at.z,
+      distance: hit.distance,
+      content: content ?? tile?.contentUris.firstOrNull,
       featureId: featureId,
       featureClass: featureClass,
       properties: properties,
     );
+  }
+
+  Tiles3DHit _hitAt(
+    MapViewport viewport,
+    double x,
+    double y,
+    double z, {
+    required double distance,
+    Uri? content,
+    int? featureId,
+    String? featureClass,
+    Map<String, Object?> properties = const {},
+  }) {
+    final position = viewport.sceneToLatLng(x, z);
+    final metersPerUnit = WebMercator.metersPerUnit(position.latitude);
+    return Tiles3DHit(
+      layer: layer,
+      position: position,
+      altitude: y * metersPerUnit,
+      distance: distance * metersPerUnit,
+      content: shownUri(content ?? Uri.tryParse(layer.url) ?? Uri()),
+      featureId: featureId,
+      featureClass: featureClass,
+      properties: properties,
+    );
+  }
+
+  /// Where [ray] meets the splats on screen first.
+  ({double x, double y, double z, double distance, Uri content})? _hitSplats(
+    MapViewport viewport,
+    ({double x, double y, double z, double dx, double dy, double dz}) ray,
+  ) {
+    ({double x, double y, double z, double distance, Uri content})? nearest;
+    final length = math.sqrt(
+      ray.dx * ray.dx + ray.dy * ray.dy + ray.dz * ray.dz,
+    );
+    for (final tile in _visible) {
+      final sets = _splatSets[tile];
+      if (sets == null) continue;
+      final (x, y, z) = _scenePosition(tile, viewport);
+      for (final (uri, splats) in sets) {
+        final t = hitSplats(
+          splats.data,
+          ray.x - x,
+          ray.y - y,
+          ray.z - z,
+          ray.dx / length,
+          ray.dy / length,
+          ray.dz / length,
+          bounds: splats.bounds,
+        );
+        if (t == null || t >= (nearest?.distance ?? double.infinity)) continue;
+        nearest = (
+          x: ray.x + ray.dx / length * t,
+          y: ray.y + ray.dy / length * t,
+          z: ray.z + ray.dz / length * t,
+          distance: t,
+          content: uri,
+        );
+      }
+    }
+    return nearest;
   }
 
   /// The feature of [model] that [hit] is on, by the [features] read from

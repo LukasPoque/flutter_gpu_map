@@ -515,30 +515,11 @@ class Tile3D {
   /// Where the point ([x], [y], [z]) of this tile's local scene frame (see
   /// [ecefToLocalScene]) is on the map, in the same frame: `x` east and `z`
   /// north of the tile's middle as the map has them, `y` its height.
-  (double, double, double) projectLocal(double x, double y, double z) {
-    final sinLat = math.sin(latitude), cosLat = math.cos(latitude);
-    final sinLon = math.sin(longitude), cosLon = math.cos(longitude);
-    final k = unitsPerMeter;
-    final e = x / eastUnitsPerMeter, u = y / k, n = z / northUnitsPerMeter;
-    // Back to ECEF: along east, up and north from the center.
-    final px =
-        centerX + e * -sinLon + u * cosLat * cosLon + n * -sinLat * cosLon;
-    final py =
-        centerY + e * cosLon + u * cosLat * sinLon + n * -sinLat * sinLon;
-    final pz = centerZ + u * sinLat + n * cosLat;
-    final (lat, lon, h) = Wgs84.toGeodetic(px, py, pz);
-    final limit = WebMercator.maxLatitude * math.pi / 180;
-    final clamped = lat.clamp(-limit, limit);
-    var dx = WebMercator.xFromLng(lon * 180 / math.pi) - mercatorX;
-    if (dx > 0.5) dx -= 1;
-    if (dx < -0.5) dx += 1;
-    final dy = WebMercator.yFromLat(clamped * 180 / math.pi) - mercatorY;
-    return (
-      dx * WebMercator.worldSize,
-      h / math.max(math.cos(clamped), 0.01) - height * k,
-      -dy * WebMercator.worldSize,
-    );
-  }
+  (double, double, double) projectLocal(double x, double y, double z) =>
+      projection.project(x, y, z);
+
+  /// [projectLocal] without the tile, for another isolate.
+  LocalProjection get projection => LocalProjection._(this);
 
   // Runtime state, owned by the renderer.
 
@@ -718,7 +699,8 @@ class Tile3D {
   /// [toLocal] is [ecefToLocalScene] when the caller has it already.
   /// [rtcCenter] is the model's offset in the tile's coordinates, [instance]
   /// the placement of one copy of an instanced model, and [gltfOffset] what was
-  /// taken off the model's root nodes (in its own coordinates).
+  /// taken off the model's root nodes (in its own coordinates). With
+  /// [mirrored] false the model is taken as its file has it.
   ///
   /// Everything is multiplied in double precision; the result holds small
   /// numbers only, which 32 bits keep exactly enough.
@@ -727,6 +709,7 @@ class Tile3D {
     List<double>? rtcCenter,
     Float64List? instance,
     List<double>? gltfOffset,
+    bool mirrored = true,
   }) {
     var matrix = Mat4d.multiply(toLocal ?? ecefToLocalScene, transform);
     if (rtcCenter != null) {
@@ -744,7 +727,7 @@ class Tile3D {
         Mat4d.translation(gltfOffset[0], gltfOffset[1], gltfOffset[2]),
       );
     }
-    return Mat4d.multiply(matrix, _unmirror);
+    return mirrored ? Mat4d.multiply(matrix, _unmirror) : matrix;
   }
 
   /// The matrix that takes ECEF meters to this tile's local scene frame:
@@ -800,4 +783,60 @@ Tile3D? parseTileset(
     parentAdditive: parentAdditive,
     parent: parent,
   ).._gltfIsZUp = upAxis == null ? null : '$upAxis'.toUpperCase() == 'Z';
+}
+
+/// Puts points of a large tile where the map has them; see
+/// [Tile3D.projectLocal]. Numbers only, so it can go to another isolate.
+class LocalProjection {
+  LocalProjection._(Tile3D tile)
+    : latitude = tile.latitude,
+      longitude = tile.longitude,
+      height = tile.height,
+      centerX = tile.centerX,
+      centerY = tile.centerY,
+      centerZ = tile.centerZ,
+      mercatorX = tile.mercatorX,
+      mercatorY = tile.mercatorY,
+      unitsPerMeter = tile.unitsPerMeter,
+      eastUnitsPerMeter = tile.eastUnitsPerMeter,
+      northUnitsPerMeter = tile.northUnitsPerMeter;
+
+  /// The place of the tile's middle; see the fields of [Tile3D].
+  final double latitude, longitude, height;
+
+  /// The same in ECEF meters.
+  final double centerX, centerY, centerZ;
+
+  /// The same in normalized Web Mercator.
+  final double mercatorX, mercatorY;
+
+  /// The scale of the map there.
+  final double unitsPerMeter, eastUnitsPerMeter, northUnitsPerMeter;
+
+  /// Where the point ([x], [y], [z]) of the tile's local scene frame is on
+  /// the map.
+  (double, double, double) project(double x, double y, double z) {
+    final sinLat = math.sin(latitude), cosLat = math.cos(latitude);
+    final sinLon = math.sin(longitude), cosLon = math.cos(longitude);
+    final k = unitsPerMeter;
+    final e = x / eastUnitsPerMeter, u = y / k, n = z / northUnitsPerMeter;
+    // Back to ECEF: along east, up and north from the center.
+    final px =
+        centerX + e * -sinLon + u * cosLat * cosLon + n * -sinLat * cosLon;
+    final py =
+        centerY + e * cosLon + u * cosLat * sinLon + n * -sinLat * sinLon;
+    final pz = centerZ + u * sinLat + n * cosLat;
+    final (lat, lon, h) = Wgs84.toGeodetic(px, py, pz);
+    final limit = WebMercator.maxLatitude * math.pi / 180;
+    final clamped = lat.clamp(-limit, limit);
+    var dx = WebMercator.xFromLng(lon * 180 / math.pi) - mercatorX;
+    if (dx > 0.5) dx -= 1;
+    if (dx < -0.5) dx += 1;
+    final dy = WebMercator.yFromLat(clamped * 180 / math.pi) - mercatorY;
+    return (
+      dx * WebMercator.worldSize,
+      h / math.max(math.cos(clamped), 0.01) - height * k,
+      -dy * WebMercator.worldSize,
+    );
+  }
 }

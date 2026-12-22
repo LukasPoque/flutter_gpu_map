@@ -66,7 +66,8 @@ double _log2(double x) => math.log(x) / math.ln2;
 /// (quadtrees and octrees), nested tilesets, box, region and sphere bounding
 /// volumes, viewer request volumes, `ADD` and `REPLACE` refinement, several
 /// contents per tile, and `.b3dm`, `.i3dm`, `.pnts`, `.cmpt`, `.glb` and
-/// `.gltf` content, including Draco, meshopt and KTX2 compressed glTF.
+/// `.gltf` content, including Draco, meshopt and KTX2 compressed glTF, and
+/// Gaussian splats (`KHR_gaussian_splatting`), also compressed as SPZ.
 ///
 /// Several tilesets can share a map, and a later one replaces the earlier
 /// ones where it stands: over the ground that its models cover, the models

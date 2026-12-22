@@ -12,7 +12,14 @@ import 'map_hit.dart';
 import 'map_layer.dart';
 
 /// Where a [ModelLayer] gets the file of a 3D model: a glTF model, as a
-/// `.glb` file or a `.gltf` file.
+/// `.glb` file or a `.gltf` file, or a scan as Gaussian splats, as an `.spz`,
+/// `.ply` or `.splat` file (or a glTF file with `KHR_gaussian_splatting`).
+///
+/// The bytes of a file tell its kind, but for `.splat` files, which have no
+/// mark: their address or name has to end in `.splat`. Splats are shown in
+/// the units of their file, which often are no meters (`MapModel.scale`), and
+/// all of a file is loaded: a large scan is better streamed as 3D Tiles, with
+/// a `Tiles3DLayer`.
 ///
 /// Every source is loaded once by a layer, however many [MapModel]s show
 /// it. Sources compare by value; [ModelSource.bytes] by identity.
@@ -33,7 +40,8 @@ class ModelSource {
       headers = const {},
       bytes = null;
 
-  /// A model in memory: the bytes of a `.glb` file. Compared by identity.
+  /// A model in memory: the bytes of a `.glb`, `.spz` or `.ply` file.
+  /// Compared by identity.
   const ModelSource.bytes(Uint8List this.bytes)
     : url = null,
       headers = const {},

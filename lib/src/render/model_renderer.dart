@@ -20,10 +20,14 @@ import '../layers/map_event.dart';
 import '../layers/map_hit.dart';
 import '../layers/map_layer.dart';
 import '../layers/model_layer.dart';
+import '../splats/gltf_splats.dart';
+import '../splats/splat_files.dart';
+import '../splats/splat_sort_wait.dart';
 import '../terrain/terrain_provider.dart';
 import '../tiles/tile_fetcher.dart';
 import '../tiles/url_privacy.dart' show shownUri;
-import '../tiles3d/tile_content.dart' show gltfCopyright, prepareGlb;
+import '../tiles3d/tile_content.dart'
+    show TileModel, gltfCopyright, prepareGlb, separateSplats;
 import '../tiles3d/tile_uri.dart';
 import '../tiles3d/tiles3d_renderer.dart' show TileRequestException;
 import 'retry.dart';
@@ -192,7 +196,7 @@ class LoadedModel {
     this.copyright,
   });
 
-  /// The meshes of [root] at rest, for hits.
+  /// The meshes of [root] at rest and the splats of the model, for hits.
   final ModelShape shape;
 
   /// The meshes, drawn with one instanced draw each for all copies of the
@@ -203,12 +207,23 @@ class LoadedModel {
   /// instanced (a skinned or morphing mesh): one copy of it per model.
   final Node? root;
 
+  /// The Gaussian splats of the model, drawn once per model from one copy
+  /// of them.
+  GaussianSplats? get splats => shape.splats;
+
+  /// Whether the model draws triangles, and not splats alone.
+  bool get hasMeshes => root != null || parts.isNotEmpty;
+
   /// The copyright the model file states.
   final String? copyright;
 
   /// The parts and the shape of the model [root], as the glTF importer
-  /// made it.
-  factory LoadedModel.of(Node root, {String? copyright}) {
+  /// made it, and of its [splats], which the importer does not know.
+  factory LoadedModel.of(
+    Node root, {
+    String? copyright,
+    GaussianSplats? splats,
+  }) {
     final parts = <ModelPart>[];
     final shapes = <ModelShapePart>[];
     var instanced = true;
@@ -257,7 +272,7 @@ class LoadedModel {
 
     visit(root, v64.Matrix4.identity());
     return LoadedModel(
-      shape: ModelShape(shapes),
+      shape: ModelShape(shapes, splats: splats),
       parts: instanced ? parts : const [],
       root: instanced ? null : root,
       copyright: copyright,
@@ -287,8 +302,8 @@ class LoadedModel {
 typedef ModelLoader =
     Future<LoadedModel> Function(ModelSource source, http.Client client);
 
-/// Downloads and imports the model of [source]: a `.glb` file, or a
-/// `.gltf` file and the files it names.
+/// Downloads and imports the model of [source]: a `.glb` file, a `.gltf`
+/// file and the files it names, or a file of Gaussian splats.
 Future<LoadedModel> importModel(ModelSource source, http.Client client) async {
   final bytes = await readModelFile(source, client);
   final resources = GltfResources(source, client);
@@ -299,20 +314,50 @@ Future<LoadedModel> importModel(ModelSource source, http.Client client) async {
     debugPrint('flutter_gpu_map: $source: ${withoutSecrets('$warning')}');
   }
 
+  final name =
+      source.asset ?? (source.url == null ? null : Uri.parse(source.url!).path);
+  if (SplatFile.of(bytes, name: name) case final file?) {
+    final splats = await loadModelSplats((
+      bytes: bytes,
+      file: file,
+      gltf: null,
+    ));
+    return LoadedModel(shape: ModelShape(const [], splats: splats));
+  }
+  Future<GaussianSplats?> read(GltfSplats? gltf) async => gltf == null
+      ? null
+      : loadModelSplats((bytes: null, file: null, gltf: gltf));
+
   if (isGlb(bytes)) {
     final prepared = prepareGlb(bytes);
-    final root = await Node.fromGlbBytes(prepared.glb, onWarning: warn);
-    return LoadedModel.of(root, copyright: prepared.copyright);
+    final (:TileModel? model, splats: found) = separateSplats(prepared);
+    final splats = await read(found?.splats);
+    if (model == null) {
+      return LoadedModel(
+        shape: ModelShape(const [], splats: splats),
+        copyright: prepared.copyright,
+      );
+    }
+    final root = await Node.fromGlbBytes(model.glb, onWarning: warn);
+    return LoadedModel.of(root, copyright: prepared.copyright, splats: splats);
+  }
+  final found = await gltfFileSplats(bytes, resources.read);
+  final splats = await read(found);
+  if (found != null && !found.hasMeshes) {
+    return LoadedModel(
+      shape: ModelShape(const [], splats: splats),
+      copyright: gltfCopyright(bytes),
+    );
   }
   final root = await Node.fromGltfBytes(
-    bytes,
+    found == null ? bytes : utf8.encode(jsonEncode(found.withoutSplats)),
     resolveUri: resources.read,
     onWarning: warn,
   );
   // A picture that could not be read is a placeholder in [root]: the
   // model failed, to be tried again.
   resources.check();
-  return LoadedModel.of(root, copyright: gltfCopyright(bytes));
+  return LoadedModel.of(root, copyright: gltfCopyright(bytes), splats: splats);
 }
 
 /// What is known of the file of one [ModelSource].
@@ -364,6 +409,7 @@ class _Group {
   final Node node = Node(name: 'model');
   final _meshes = <InstancedMesh>[];
   final _copies = <Node>[];
+  final _splats = <Node>[];
 
   /// The places of the copies in `ModelLayer.models`.
   List<int> indices = const [];
@@ -373,6 +419,18 @@ class _Group {
   void setIndices(List<int> indices) {
     if (listEquals(indices, this.indices)) return;
     this.indices = indices;
+    if (model.splats case final splats?) {
+      while (_splats.length > indices.length) {
+        node.remove(_splats.removeLast());
+      }
+      while (_splats.length < indices.length) {
+        final copy = Node(name: 'model splats')
+          ..renderOrder = ModelRenderer.renderOrder
+          ..addComponent(SplatComponent(splats));
+        _splats.add(copy);
+        node.add(copy);
+      }
+    }
     final root = model.root;
     if (root == null) {
       for (final mesh in _meshes) {
@@ -397,6 +455,7 @@ class _Group {
   /// Puts the copies where [placements] say, one for each of [indices];
   /// null hides a copy.
   void place(List<ModelPlacement?> placements) {
+    _placeNodes(_splats, placements);
     if (model.root == null) {
       for (var p = 0; p < _meshes.length; p++) {
         final part = model.parts[p].transform;
@@ -414,9 +473,13 @@ class _Group {
       }
       return;
     }
-    for (var i = 0; i < _copies.length; i++) {
+    _placeNodes(_copies, placements);
+  }
+
+  static void _placeNodes(List<Node> copies, List<ModelPlacement?> placements) {
+    for (var i = 0; i < copies.length; i++) {
       final placement = i < placements.length ? placements[i] : null;
-      final copy = _copies[i];
+      final copy = copies[i];
       copy.visible = placement != null;
       if (placement != null) {
         copy.localTransform = Matrix4.fromFloat32List(
@@ -496,6 +559,7 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
   final _groups = <ModelSource, _Group>{};
   bool _groupsDirty = true;
   bool _readyPending = true;
+  final _sortWait = SplatSortWait();
   int _frame = 0;
   _Held? _held;
 
@@ -529,8 +593,15 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
     return copyrights.isEmpty ? null : copyrights.join(' · ');
   }
 
+  /// Splats fade out toward their rims: models of nothing else do without
+  /// multisampling, which costs them more than anything.
+  @override
+  bool get hasHardEdges =>
+      _groups.isEmpty || _groups.values.any((group) => group.model.hasMeshes);
+
   @override
   bool get isLoading {
+    if (_sortWait.isWaiting) return true;
     for (final source in _used) {
       final entry = _entries[source];
       if (entry == null) return true;
@@ -759,6 +830,30 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
           _place(viewport, index, size, exaggeration),
       ]);
     }
+
+    final turns = [
+      for (final group in _groups.values)
+        if (group.model.splats case final splats?)
+          for (final index in group.indices)
+            Object.hash(
+              splats,
+              _models[index].heading,
+              _models[index].pitch,
+              _models[index].roll,
+            ),
+    ];
+    _sortWait.frame(
+      turns.isEmpty
+          ? null
+          : (
+              viewport.viewX,
+              viewport.viewY,
+              viewport.viewZ,
+              Object.hashAll(turns),
+            ),
+      frame.deltaSeconds,
+    );
+    if (_sortWait.isWaiting) host.requestFrame();
 
     if (_held case final held? when held.ended) {
       // The app did not take the new place: back to the old one.
