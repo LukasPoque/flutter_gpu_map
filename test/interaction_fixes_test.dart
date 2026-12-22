@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 import 'package:flutter_gpu_map/src/widgets/hover_tracker.dart';
@@ -71,6 +73,67 @@ void main() {
     controller.removeFeatureState(layer, key: 'hover');
     expect(controller.featureState(layer, 1), {'selected': true});
   });
+
+  for (final leftFirst in [true, false]) {
+    testWidgets('two fingers side by side moving up tilt the map, the '
+        '${leftFirst ? 'left' : 'right'} one down first', (tester) async {
+      final controller = MapController(
+        camera: const MapCamera(center: LatLng(52, 13), zoom: 14),
+      );
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: GpuMap(controller: controller),
+        ),
+      );
+      final middle = tester.getCenter(find.byType(GpuMap));
+      final side = Offset(leftFirst ? -40 : 40, 0);
+      final first = await tester.startGesture(middle + side, pointer: 7);
+      final second = await tester.startGesture(middle - side, pointer: 8);
+      for (var i = 0; i < 20; i++) {
+        await first.moveBy(const Offset(0, -6));
+        await second.moveBy(const Offset(0, -6));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await first.up();
+      await second.up();
+      await tester.pumpAndSettle();
+      expect(controller.camera.pitch, greaterThan(10));
+      expect(controller.camera.bearing, 0);
+      expect(controller.camera.zoom, closeTo(14, 0.02));
+    });
+
+    testWidgets('a twist turns the map by its angle, the '
+        '${leftFirst ? 'left' : 'right'} finger down first', (tester) async {
+      final controller = MapController(
+        camera: const MapCamera(center: LatLng(52, 13), zoom: 14),
+      );
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: GpuMap(controller: controller),
+        ),
+      );
+      final middle = tester.getCenter(find.byType(GpuMap));
+      Offset at(double degrees) =>
+          Offset.fromDirection(degrees * math.pi / 180, leftFirst ? -80 : 80);
+      final first = await tester.startGesture(middle + at(0), pointer: 7);
+      final second = await tester.startGesture(middle - at(0), pointer: 8);
+      for (var a = 2.0; a <= 60; a += 2) {
+        await first.moveTo(middle + at(a));
+        await second.moveTo(middle - at(a));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      // The first degrees are the slop of the gesture.
+      expect(controller.camera.bearing, inInclusiveRange(-60, -25));
+      expect(controller.camera.pitch, 0);
+      await first.up();
+      await second.up();
+      await tester.pumpAndSettle();
+    });
+  }
 
   testWidgets('lifting one finger of a pinch does not grab what lies under the '
       'other finger\'s old place', (tester) async {

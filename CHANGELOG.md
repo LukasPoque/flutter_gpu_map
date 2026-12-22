@@ -67,6 +67,8 @@
 * Data of your own is cut into tiles faster (long tracks by a factor of 10 and
   more) and in turns of two milliseconds, so that frames are not held up while
   tiles are made.
+* Fixed: two fingers side by side that moved up or down turned the map
+  instead of tilting it when the left finger was down first.
 
 ## 0.2.0
 
