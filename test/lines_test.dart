@@ -176,6 +176,88 @@ bool _isStroke(FlatMeshData flat, int v) =>
     flat.widths[v * 2] != 0 || flat.widths[v * 2 + 1] != 0;
 
 void main() {
+  group('round corners', () {
+    /// A line [width] pixels wide that turns by [degrees] at (100, 0).
+    _Mesh turning(double degrees, double width) {
+      final a = degrees * math.pi / 180;
+      return _Mesh()
+        ..mesher.addLine(
+          _points([0, 0, 100, 0, 100 + 100 * math.cos(a), 100 * math.sin(a)]),
+          closed: false,
+          width0: width,
+          width1: width,
+          r: 0,
+          g: 0,
+          b: 0,
+          a: 1,
+          join: LineJoin.round,
+        );
+    }
+
+    test('a thin line turns with two vertices, as good as round', () {
+      for (final degrees in [20.0, -45.0, 70.0]) {
+        final mesh = turning(degrees, 2);
+        final corner = mesh.at(100, 0).toList();
+        expect(corner, hasLength(2), reason: '$degrees');
+        for (final v in corner) {
+          final reach = math.sqrt(
+            math.pow(mesh.extrusions[v * 3], 2) +
+                math.pow(mesh.extrusions[v * 3 + 2], 2),
+          );
+          // Half the width is one pixel.
+          expect(reach - 1, inInclusiveRange(0, 0.25));
+        }
+      }
+    });
+
+    test('a sharp turn and a wide line get an arc', () {
+      for (final (degrees, width) in [
+        (120.0, 2.0),
+        (175.0, 2.0),
+        (60.0, 12.0),
+        (-100.0, 12.0),
+        (150.0, 40.0),
+      ]) {
+        final mesh = turning(degrees, width);
+        // The angles of the rim, from vertex to vertex of the wedge.
+        final angles = [
+          for (final v in mesh.at(100, 0))
+            if (mesh.extrusions[v * 3] != 0 || mesh.extrusions[v * 3 + 2] != 0)
+              math.atan2(mesh.extrusions[v * 3 + 2], mesh.extrusions[v * 3]),
+        ];
+        for (final v in mesh.at(100, 0)) {
+          final ex = mesh.extrusions[v * 3], ez = mesh.extrusions[v * 3 + 2];
+          if (ex == 0 && ez == 0) continue;
+          expect(math.sqrt(ex * ex + ez * ez), closeTo(1, 1e-6));
+        }
+        // On the outside of the turn, no two of them are so far apart that
+        // the edge between them leaves the arc by more than a tenth of a
+        // pixel (up to a step of 30 degrees).
+        final turn = degrees * math.pi / 180;
+        final from = degrees > 0 ? -math.pi / 2 : math.pi / 2;
+        final along = [
+          for (final angle in angles)
+            ((angle - from) * turn.sign) % (2 * math.pi),
+        ]..sort();
+        final outside = [
+          for (final a in along)
+            if (a <= turn.abs() + 1e-6) a,
+        ];
+        expect(outside.first, closeTo(0, 1e-6));
+        expect(outside.last, closeTo(turn.abs(), 1e-6));
+        for (var i = 1; i < outside.length; i++) {
+          final step = outside[i] - outside[i - 1];
+          final gap = width / 2 * (1 - math.cos(step / 2));
+          expect(
+            gap < 0.1 + 1e-6 || step <= math.pi / 6 + 1e-6,
+            isTrue,
+            reason: '$degrees degrees, $width wide: a step of $step',
+          );
+        }
+      }
+    });
+  });
+
   group('LineMesher', () {
     test('dashes are packed into one number and read back', () {
       for (final (dash, gap) in const [(2.0, 1.5), (0.5, 0.25), (12.0, 3.0)]) {

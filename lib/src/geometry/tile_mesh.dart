@@ -33,7 +33,8 @@ class FlatMeshData {
   /// pushed out from the center line, scaled so that multiplying by half the
   /// line width lands on the stroke edge. `side` is -1 or 1 on a stroke's two
   /// edges, and 0 for fill vertices; on a patterned line it is 4 more. A
-  /// patterned fill has `side` 2 and the size of one repeat in `ex, ez`.
+  /// patterned fill has `side` 2 and the size of one repeat in `ex, ez`. The
+  /// corners of the square around a circle have `side` 8.
   final Float32List extrusions;
 
   /// `w0, w1` per vertex: the stroke width in logical pixels at the tile's

@@ -640,7 +640,7 @@ void main() {
       );
       // Two triangles of the square, the stroke of the line, one circle.
       expect(mesh.flat.isEmpty, isFalse);
-      expect(mesh.flat.indices.length ~/ 3, greaterThanOrEqualTo(2 + 2 + 12));
+      expect(mesh.flat.indices.length ~/ 3, greaterThanOrEqualTo(2 + 2 + 2));
       expect(mesh.labels.single.text, 'Gate');
       expect(mesh.extrusion.isEmpty, isTrue);
     });

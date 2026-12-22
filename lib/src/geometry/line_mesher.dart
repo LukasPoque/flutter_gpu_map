@@ -186,12 +186,15 @@ class LineMesher {
   /// its line's offset moves it in there, `0, 0` without an offset.
   FloatBuffer? beside;
 
+  /// The `side` of the corners of a circle.
+  static const double circleKind = 8;
+
   /// Corners sharper than this miter length (in half widths) are beveled.
   static const double miterLimit = 2.0;
 
   // Per-line state, set by [addLine].
   double _w0 = 0, _w1 = 0;
-  // 4 for a patterned line, added to the side.
+  // 4 for a patterned line, [circleKind] for a circle, added to the side.
   double _kind = 0;
   // The packed dash, or the opacity of a patterned line.
   double _dashCode = 0;
@@ -212,6 +215,17 @@ class LineMesher {
     return index;
   }
 
+  /// Half the width of the stroke in pixels, at its widest.
+  double get _radius => math.max(_w0, _w1) / 2;
+
+  /// The angle between two rim vertices of a round corner of [radius] pixels:
+  /// the rim lies a tenth of a pixel off the arc at most, up to strokes of
+  /// some six pixels, and has a vertex every 30 degrees beyond.
+  static double _roundStep(double radius) {
+    final step = 2 * math.acos((1 - 0.1 / radius).clamp(0.0, 1.0));
+    return step.clamp(math.pi / 6, math.pi / 2);
+  }
+
   void _fan(
     double x,
     double z,
@@ -222,8 +236,9 @@ class LineMesher {
     int first,
     int last,
   ) {
-    // Rim vertices every ~30 degrees between the two given edge vertices.
-    final steps = math.max(1, (sweep.abs() / (math.pi / 6)).ceil());
+    // Rim vertices between the two given edge vertices, as close together as
+    // it takes for a stroke this wide to look round.
+    final steps = math.max(1, (sweep.abs() / _roundStep(_radius)).ceil());
     var prev = first;
     for (var s = 1; s < steps; s++) {
       final angle = fromAngle + sweep * s / steps;
@@ -237,6 +252,9 @@ class LineMesher {
   /// Appends a filled circle around the point `x, z`: a dot whose
   /// diameter is a stroke width, [width0] logical pixels at the tile's style
   /// zoom and [width1] at the next one. The color is linear RGBA.
+  ///
+  /// A square around it, which the material cuts round: a layer may have
+  /// tens of thousands of them.
   void addCircle(
     double x,
     double z, {
@@ -253,24 +271,18 @@ class LineMesher {
     _g = g;
     _b = b;
     _a = a;
-    _kind = 0;
+    _kind = circleKind;
     _dashCode = 0;
     _offsetCode = 0;
     _trimCode = 0;
     _mx = _mz = 0;
-    // Round enough for its size: a corner every 30 degrees for a dot, every
-    // 15 for a larger circle.
-    final steps = math.max(width0, width1) > 16 ? 24 : 12;
-    final center = _vertex(x, z, 0, 0, 0, 0);
-    final first = _vertex(x, z, 1, 0, 1, 0);
-    var previous = first;
-    for (var s = 1; s < steps; s++) {
-      final angle = 2 * math.pi * s / steps;
-      final v = _vertex(x, z, math.cos(angle), math.sin(angle), 1, 0);
-      indices.addTriangle(center, previous, v);
-      previous = v;
-    }
-    indices.addTriangle(center, previous, first);
+    final a0 = _vertex(x, z, -1, -1, 0, 0);
+    final a1 = _vertex(x, z, 1, -1, 0, 0);
+    final a2 = _vertex(x, z, 1, 1, 0, 0);
+    final a3 = _vertex(x, z, -1, 1, 0, 0);
+    indices
+      ..addTriangle(a0, a1, a2)
+      ..addTriangle(a0, a2, a3);
   }
 
   /// Appends the stroke of one polyline.
@@ -449,9 +461,15 @@ class LineMesher {
       }
 
       final nearlyStraight = dot > 0.96;
+      // The point of a thin stroke's corner reaches less than a quarter of a
+      // pixel past a round one: nobody sees it, and it takes two vertices
+      // instead of eight.
       final useMiter =
           nearlyStraight ||
-          (join == LineJoin.miter && miterLength <= miterLimit);
+          (join == LineJoin.miter && miterLength <= miterLimit) ||
+          (join == LineJoin.round &&
+              dot > 0 &&
+              (miterLength - 1) * _radius < 0.25);
 
       if (closed && k == 0) {
         distance = 0;
