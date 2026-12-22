@@ -23,6 +23,7 @@ import '../render/model_renderer.dart' show ModelRenderer;
 import '../render/retry.dart';
 import '../splats/gltf_splats.dart';
 import '../splats/packed_splats.dart';
+import '../splats/splat_ground.dart';
 import '../splats/splat_hit.dart';
 import '../splats/splat_sort_wait.dart';
 import '../tiles/url_privacy.dart';
@@ -376,6 +377,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       _reset();
       _loadRoot();
     } else if (oldLayer.replaceBelow != layer.replaceBelow ||
+        oldLayer.cutBelow != layer.cutBelow ||
         oldLayer.footprintInset != layer.footprintInset ||
         oldLayer.heightOffset != layer.heightOffset ||
         !listEquals(oldLayer.footprint, layer.footprint)) {
@@ -632,24 +634,33 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     _outlinePending = false;
     var readable = done != null;
     final meshes = <SurfaceMesh>[];
+    final splats = <PlacedSplats>[];
+    // The models that the outline is read from are this far off the finer
+    // ones at most; the layers below are pressed that much further down.
+    // The splats of a coarse tile lie where they belong, only fewer of them.
+    var error = 0.0;
     if (readable) {
       for (final tile in _outlineTiles) {
         var dx = tile.mercatorX - root.mercatorX;
         if (dx > 0.5) dx -= 1;
         if (dx < -0.5) dx += 1;
-        final found = _surfaceMeshes(
-          tile,
-          dx: dx * WebMercator.worldSize,
-          // Heights as on the map, not from the middle of the tile.
-          dy: tile.height * tile.unitsPerMeter,
-          dz: -(tile.mercatorY - root.mercatorY) * WebMercator.worldSize,
-        );
+        dx *= WebMercator.worldSize;
+        // Heights as on the map, not from the middle of the tile.
+        final dy = tile.height * tile.unitsPerMeter;
+        final dz = -(tile.mercatorY - root.mercatorY) * WebMercator.worldSize;
+        final found = _surfaceMeshes(tile, dx: dx, dy: dy, dz: dz);
         if (found == null) {
           readable = false;
           break;
         }
         meshes.addAll(found);
+        if (found.isNotEmpty) error = math.max(error, tile.geometricError);
+        for (final (_, set)
+            in _splatSets[tile] ?? const <(Uri, GaussianSplats)>[]) {
+          splats.add((splats: set.data, dx: dx, dy: dy, dz: dz));
+        }
       }
+      if (splatGround(splats) case final ground?) meshes.add(ground);
     }
     final stated = layer.footprint;
     final hasOutline = stated != null && stated.length >= 3;
@@ -670,12 +681,6 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       host.requestFrame();
       return;
     }
-    // The models that the outline is read from are this far off the finer
-    // ones at most; the layers below are pressed that much further down.
-    var error = 0.0;
-    for (final tile in _outlineTiles) {
-      error = math.max(error, tile.geometricError);
-    }
     final cover = groundCover(
       meshes,
       minCell: 0.05 * root.unitsPerMeter,
@@ -690,7 +695,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     ]);
     final grid = cover.floor;
     MapCutoutFloor? floor;
-    if (grid != null) {
+    if (grid != null && !layer.cutBelow) {
       final lift = layer.heightOffset * root.unitsPerMeter;
       floor = MapCutoutFloor(
         mercatorX: root.mercatorX,
@@ -740,8 +745,8 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
         primitive: geometry,
     };
     void visit(Node node, Matrix4 toHolder) {
-      // Points, splats and instanced models stand on the ground, they are
-      // not it.
+      // Points and instanced models stand on the ground, they are not it.
+      // The ground of splats is found in another way (see [splatGround]).
       if (_isCloud(node) || node.name == 'instance') return;
       final mesh = node.mesh;
       if (mesh != null) {

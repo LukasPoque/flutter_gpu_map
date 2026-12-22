@@ -4,7 +4,11 @@
   files use `KHR_gaussian_splatting`, also compressed as SPZ
   (`KHR_gaussian_splatting_compression_spz_2`), as Cesium ion makes them. A
   `ModelLayer` shows a single scan from an `.spz`, `.ply`, `.splat` or glTF
-  file. Both can be tapped.
+  file. Both can be tapped. Splats in 3D Tiles replace the 3D Tiles layers
+  below them as meshes do: these are lowered to just under the ground of the
+  scan, into a pit as well.
+* New: `Tiles3DLayer.cutBelow` cuts a hole into the 3D Tiles layers below
+  instead of lowering them.
 * Fixed: credits that Cesium ion sends as pictures (its own and Google's) were
   missing in the credit line. A credit that several layers share is shown once,
   and `attributionBuilder` gets the credits one by one.

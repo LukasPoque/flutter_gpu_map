@@ -79,7 +79,7 @@ State: version 0.2.0.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 1324 tests, no GPU and no network needed |
+| Tests | `test/`, 1335 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 | Performance | `benchmark/`: the map measured beside flutter_map (6.12) |
@@ -214,6 +214,7 @@ Where things are, by task:
 | 3D Tiles file formats | `lib/src/tiles3d/tile_content.dart`, `draco_points.dart` |
 | Gaussian splats: files, glTF extensions | `lib/src/splats/splat_files.dart`, `spz.dart`, `gltf_splats.dart` |
 | Gaussian splats: placement, view-dependent color, hits | `lib/src/splats/splat_placement.dart`, `splat_hit.dart` |
+| Gaussian splats: their ground, for the layers below | `lib/src/splats/splat_ground.dart` |
 | Gaussian splats: what is given to the engine | `lib/src/splats/packed_splats.dart` |
 | 3D Tiles drawing, Google sessions, credits | `lib/src/tiles3d/tiles3d_renderer.dart` |
 | Addresses of the files of a tileset or model, which server gets a key | `lib/src/tiles3d/tile_uri.dart` |
@@ -915,6 +916,7 @@ GpuMap(
 | `maxLoadedTiles` | How many tiles are kept in memory. |
 | `isGround` | The tileset is the ground of the map (see Google below). |
 | `replaceBelow` | Default true: the 3D Tiles layers before this one give way where this one has models. |
+| `cutBelow` | With `replaceBelow`: cuts a hole into the layers below instead of lowering them. |
 | `footprint`, `footprintInset` | The outline used for replacing, or meters to draw the automatic one in. |
 | `origin`, `originHeight`, `heading`, `scale` | Place for a tileset in its own coordinates. |
 
@@ -960,11 +962,11 @@ ellipsoid, as `Tiles3DHit.altitude` tells it for a point of Google's model.
 Leave `geometryCompression` out: the tiles are SPZ anyway, and with
 `geometryCompression: 'SPZ'` the tiling ended in an error (December 2026).
 
-A scan on top of another tileset, such as Google's, leaves that as it is
-unless the layer has a `footprint`: inside it the layers below are cut away.
-Without one, what stands there shows through the scan. With one, the
-background of the map shows through where the scan is thin, so the footprint
-should be no larger than the ground the scan covers well.
+A scan replaces what is under it as a mesh does (see below): Google's ground
+is lowered to just under the ground of the scan, also into a pit that was dug
+since. Things that stand on the ground of the scan do not hold it up, since
+one can look through the sides of splats. Where a scan is thin, the picture on
+the lowered ground still shows through.
 
 One small scan in a file of its own is shown with a `ModelLayer` (4.25). A
 tap hits a splat where it is mostly opaque.
@@ -1024,7 +1026,15 @@ that the survey dug shows as a pit, and there is no hole to look into where
 the two do not meet at the same height. What already lies lower stays as it
 is and shows through holes in the survey. The outline and the heights are
 read from the upper tileset's coarsest tiles as soon as they are loaded.
-Point clouds and instanced models never press anything down.
+Point clouds and instanced models never press anything down. Of Gaussian
+splats the dense ones do; stray ones do not count.
+
+`replaceBelow: false` leaves the layers below as they are: for a tree or a
+crane that was added. `cutBelow: true` cuts a hole instead of lowering them.
+That is for a pit whose survey has gaps (where nothing was surveyed the old
+ground stays, and would lie over the pit); through the gaps the background of
+the map shows then. With a `footprint` around all of the pit nothing of the old
+ground is left in it.
 
 **Models without a place on the globe.** A tileset in its own coordinates
 (x east, y north, z up):
@@ -3036,7 +3046,12 @@ a grid of floor heights (`FloorGrid`). A layer below that honors cutouts
 runs its meshes through `pressMesh`: vertices inside the outline that stand
 above the floor are lowered to just under it. `cutMesh`, which removes
 triangles inside an outline (classified by their centroid), is used when a
-cutout has no floor.
+cutout has no floor (`cutBelow`, or a model that cannot be read back).
+Splats have no triangles: `splatGround` (`splats/splat_ground.dart`) makes a
+mesh of level squares from those of all the coarsest tiles together, which then
+goes the same way. A square lies where its splats, from the lowest one up,
+keep half the light back; then things narrower than two fifths of the scan are
+taken off the ground (a morphological opening).
 
 ### 5.10 Cache
 
@@ -3730,6 +3745,8 @@ them after the opaque geometry, with the depth test against it. The code in
 * `packed_splats.dart` is the only file that uses internals of the engine:
   it packs the numbers for the GPU, drops splats that are NaN or infinite,
   and cuts the harmonics to what a texture holds, at most degree 2.
+* `splat_ground.dart` (`splatGround`) finds the ground of a scan, for the layers
+  below it (5.9).
 * `splat_hit.dart` (`hitSplats`) casts a line of sight through the
   ellipsoids and adds up their opacity from the front; the hit is where it
   is mostly opaque.
@@ -3850,7 +3867,8 @@ globe, ray tests on shapes built in the test, loading once with a fake
 loader, events, dragging, region downloads; `model_layer_test.dart`), and
 Gaussian splats (SPZ, PLY and glTF files built in the test, files changed at
 random, their place on the map, harmonics that turn with them, hits, and the
-two layers with fake servers; `splats_test.dart`).
+two layers with fake servers; `splats_test.dart`; the ground of a scan with a
+block, a pit, a slope, stray splats and gaps; `splat_ground_test.dart`).
 `tooling_test.dart` tests the scripts in `tool/`.
 
 Also: retries (`retry_test.dart`), what the renderers load and when they try
@@ -3937,7 +3955,7 @@ command line at every `&`.
 | `overlay` | A second sample tileset on top, same names |
 | `google` | `key`: Google's tiles from Google's own server; with a token of ion they come through ion otherwise |
 | `asset` | A Cesium ion asset id, put on top |
-| `cut` | Meters: with `asset`, cuts the layers below away in a circle of that radius around the middle of the asset; for a scan as Gaussian splats, which has no outline of its own |
+| `cut` | Meters: with `asset`, cuts a hole of that radius into the layers below, around the middle of the asset, instead of lowering them; `0` for a hole along the outline of the asset |
 | `replace` | `0`: tilesets on top do not replace what is under them |
 | `flat` | `1`: no globe |
 | `download` | `1`: save the first view for offline use |
@@ -4407,9 +4425,8 @@ shortest complete example, and the store tests in
   sorted within a tile or a copy; tiles and copies among each other by their
   distance as a whole, so where two overlap the order can be wrong. They
   write no depth: labels and other translucent things do not hide behind
-  them. They are not cut or lowered by the tilesets above them, have no
-  outline for `replaceBelow` (a `footprint` cuts the layers below away, but
-  does not lower them), are no ground for `isGround`, do not fade into
+  them. They are not cut or lowered by the tilesets above them, are no
+  ground for `isGround`, do not fade into
   the haze and do not bend with the globe. On the web they are decoded and
   sorted on the main thread, which stutters with large scans. On the web and
   on other platforms than Windows they have not been looked at. An Intel UHD
