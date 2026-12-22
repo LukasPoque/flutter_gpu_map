@@ -79,7 +79,7 @@ State: version 0.2.0.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 1322 tests, no GPU and no network needed |
+| Tests | `test/`, 1324 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 | Performance | `benchmark/`: the map measured beside flutter_map (6.12) |
@@ -952,6 +952,20 @@ be set:
 Tiles3DLayer(url: 'https://example.com/scan/tileset.json', onTap: print)
 ```
 
+To make such a tileset with the REST API of ion, upload a `.ply` file as an
+asset of `type` `3DTILES` with the `options` `sourceType: 'POINT_CLOUD'`,
+`gaussianSplats: true` and `position: [longitude, latitude, height]`. The file
+is in meters with `x` east, `y` north and `z` up; the height is above the
+ellipsoid, as `Tiles3DHit.altitude` tells it for a point of Google's model.
+Leave `geometryCompression` out: the tiles are SPZ anyway, and with
+`geometryCompression: 'SPZ'` the tiling ended in an error (December 2026).
+
+A scan on top of another tileset, such as Google's, leaves that as it is
+unless the layer has a `footprint`: inside it the layers below are cut away.
+Without one, what stands there shows through the scan. With one, the
+background of the map shows through where the scan is thin, so the footprint
+should be no larger than the ground the scan covers well.
+
 One small scan in a file of its own is shown with a `ModelLayer` (4.25). A
 tap hits a splat where it is mostly opaque.
 
@@ -972,6 +986,21 @@ turns around the point of it in the middle of the view, and gestures and
 data providers in view, as Google's terms ask. Sessions that run out after
 some hours are renewed. Show it without a vector or raster map underneath:
 those layers do not lie on the model.
+
+Cesium ion hands out the same model as asset 2275207, to accounts that have
+it among their assets. It then needs a token of ion and no key of
+Google. Say that it is the ground, and keep as many tiles as the layer above
+does:
+
+```dart
+const Tiles3DLayer.ion(
+  assetId: 2275207,
+  accessToken: '...',
+  isGround: true,
+  maxLoadedTiles: 400,
+  features: false,
+)
+```
 
 **A later tileset replaces the earlier ones.** Layers are ordered. Where a
 3D Tiles layer has models, the 3D Tiles layers before it give way: a survey
@@ -3906,7 +3935,9 @@ command line at every `&`.
 | `tiles` | `google`, `city`, `dragon`, `trees`, `quadtree`, `octree`, `contents`, `splats` (a radio mast as Gaussian splats, a test file of CesiumJS, Apache 2.0) |
 | `tileset` | With `demo=tiles3d`: the address of the `tileset.json` of another tileset |
 | `overlay` | A second sample tileset on top, same names |
+| `google` | `key`: Google's tiles from Google's own server; with a token of ion they come through ion otherwise |
 | `asset` | A Cesium ion asset id, put on top |
+| `cut` | Meters: with `asset`, cuts the layers below away in a circle of that radius around the middle of the asset; for a scan as Gaussian splats, which has no outline of its own |
 | `replace` | `0`: tilesets on top do not replace what is under them |
 | `flat` | `1`: no globe |
 | `download` | `1`: save the first view for offline use |
@@ -4377,7 +4408,8 @@ shortest complete example, and the store tests in
   distance as a whole, so where two overlap the order can be wrong. They
   write no depth: labels and other translucent things do not hide behind
   them. They are not cut or lowered by the tilesets above them, have no
-  outline for `replaceBelow`, are no ground for `isGround`, do not fade into
+  outline for `replaceBelow` (a `footprint` cuts the layers below away, but
+  does not lower them), are no ground for `isGround`, do not fade into
   the haze and do not bend with the globe. On the web they are decoded and
   sorted on the main thread, which stutters with large scans. On the web and
   on other platforms than Windows they have not been looked at. An Intel UHD

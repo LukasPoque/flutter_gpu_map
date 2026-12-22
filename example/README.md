@@ -107,7 +107,8 @@ and seats the cluster holds.
 ## Keys
 
 Google's Photorealistic 3D Tiles need a Google Maps Platform key with the
-Map Tiles API enabled, Cesium ion assets an ion access token, indoor maps a
+Map Tiles API enabled or an ion access token (which comes first when there
+are both; `google=key` turns that around), Cesium ion assets an ion access token, indoor maps a
 free key of [indoor=](https://indoorequal.com). Put them in a file that
 stays out of version control (the repository ignores `.env`):
 
@@ -125,8 +126,9 @@ flutter run -d macos --dart-define-from-file=../.env \
 ```
 
 `tiles=google` starts on Google's tiles, `asset=<id>` puts a Cesium ion
-asset on top (a mesh or a point cloud), and `replace=0` leaves what is under
-that asset in place, to compare. Without the keys the menu entries are left
+asset on top (a mesh, a point cloud or Gaussian splats), `cut=<meters>` cuts
+what is under it away in a circle of that radius, and `replace=0` leaves
+what is under that asset in place, to compare. Without the keys the menu entries are left
 out.
 
 `indoor=1` starts in Berlin's main station at zoom 18 (unless `lat`, `lng`
