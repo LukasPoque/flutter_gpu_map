@@ -18,6 +18,11 @@ const lineEndProperty = r'$end';
 /// for the points of the line, as [encodeColorStops] writes them.
 const lineColorsProperty = r'$colors';
 
+/// The property of a piece of a line in a tile that says how far along the
+/// whole line the places of the piece are, as [encodeProgress] writes it:
+/// only of a piece whose own length does not tell well enough.
+const lineAlongProperty = r'$along';
+
 /// Colors by how far along a line they are: stops in ascending order of
 /// progress, with the colors (in their own space, sRGB) mixed in between.
 /// Two stops at the same progress make a sudden change; the later one
@@ -155,10 +160,88 @@ ColorStops? decodeColorStops(String code) {
   return ColorStops(progress, rgba);
 }
 
+/// How far along the whole line the points of a piece of it are, for a
+/// property of a tile: pairs of the share of the length of the piece and the
+/// progress there (32-bit floats), in base64. [points] are the piece
+/// (interleaved `x, y`), [values] the progress of each.
+///
+/// Null when going by the distance along the piece from its first to its
+/// last value is no more than [slack] units off anywhere. It is where the
+/// line was simplified or snapped to the grid of the tile, and a part of it
+/// was more tangled than the rest.
+String? encodeProgress(
+  List<double> points,
+  List<double> values, {
+  double slack = 4,
+}) {
+  final n = values.length;
+  if (n < 3) return null;
+  final lengths = Float64List(n);
+  for (var i = 1; i < n; i++) {
+    final dx = points[i * 2] - points[i * 2 - 2];
+    final dy = points[i * 2 + 1] - points[i * 2 - 1];
+    lengths[i] = lengths[i - 1] + math.sqrt(dx * dx + dy * dy);
+  }
+  final total = lengths[n - 1], span = values[n - 1] - values[0];
+  if (!(total > 0) || span == 0) return null;
+  bool strays(int from, int to) {
+    final share = (values[to] - values[from]) / span * total;
+    return (lengths[to] - lengths[from] - share).abs() > slack;
+  }
+
+  var any = false;
+  for (var i = 1; !any && i < n - 1; i++) {
+    any = strays(0, i);
+  }
+  if (!any) return null;
+  // A pair wherever the two have come apart by half of that.
+  final at = <int>[0];
+  slack /= 2;
+  for (var i = 1; i < n - 1; i++) {
+    if (!strays(at.last, i)) continue;
+    if (at.last != i - 1) at.add(i - 1);
+    at.add(i);
+  }
+  at.add(n - 1);
+  final bytes = ByteData(at.length * 8);
+  for (var i = 0; i < at.length; i++) {
+    bytes
+      ..setFloat32(i * 8, lengths[at[i]] / total, Endian.little)
+      ..setFloat32(i * 8 + 4, values[at[i]], Endian.little);
+  }
+  return base64.encode(bytes.buffer.asUint8List());
+}
+
+/// The pairs [encodeProgress] wrote: the shares of the length and the
+/// progress there. Null when [code] is not such.
+({Float64List shares, Float64List values})? decodeProgress(String code) {
+  final Uint8List raw;
+  try {
+    raw = base64.decode(code);
+  } on FormatException {
+    return null;
+  }
+  if (raw.length < 16 || raw.length % 8 != 0) return null;
+  final bytes = ByteData.sublistView(raw);
+  final n = raw.length ~/ 8;
+  final shares = Float64List(n), values = Float64List(n);
+  for (var i = 0; i < n; i++) {
+    shares[i] = bytes.getFloat32(i * 8, Endian.little);
+    values[i] = bytes.getFloat32(i * 8 + 4, Endian.little);
+  }
+  return (shares: shares, values: values);
+}
+
 /// For every point of [line] (interleaved `x, z`) how far along the whole
 /// line it is, for a piece of line that runs from progress [start] to
-/// [end]: in proportion to the distance along the piece.
-Float64List progressAlong(Float64List line, double start, double end) {
+/// [end]: in proportion to the distance along the piece, or between the
+/// pairs of [known] where there are any.
+Float64List progressAlong(
+  Float64List line,
+  double start,
+  double end, {
+  ({Float64List shares, Float64List values})? known,
+}) {
   final n = line.length ~/ 2;
   final out = Float64List(n);
   var total = 0.0;
@@ -168,8 +251,20 @@ Float64List progressAlong(Float64List line, double start, double end) {
     total += math.sqrt(dx * dx + dz * dz);
     out[i] = total;
   }
+  var k = 1;
   for (var i = 0; i < n; i++) {
-    out[i] = total > 0 ? start + (end - start) * out[i] / total : start;
+    final share = total > 0 ? out[i] / total : 0.0;
+    if (known == null || i == 0 || i == n - 1) {
+      out[i] = start + (end - start) * share;
+      continue;
+    }
+    final (:shares, :values) = known;
+    while (k < shares.length - 1 && shares[k] < share) {
+      k++;
+    }
+    final span = shares[k] - shares[k - 1];
+    final t = span > 0 ? ((share - shares[k - 1]) / span).clamp(0.0, 1.0) : 1.0;
+    out[i] = values[k - 1] + (values[k] - values[k - 1]) * t;
   }
   return out;
 }
