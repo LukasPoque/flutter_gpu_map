@@ -78,9 +78,10 @@ State: version 0.2.0.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 1135 tests, no GPU and no network needed |
+| Tests | `test/`, 1286 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
+| Performance | `benchmark/`: the map measured beside flutter_map (6.12) |
 
 ```sh
 flutter pub get                       # root
@@ -151,7 +152,10 @@ flutter_scene_generated/      compiled shader bundles; written by the hook,
 test/                         unit and widget tests, test/fixtures/ real tiles
 tool/                         scripts of the workflows: coverage report, release check
 .github/                      workflows (CI, demo, release) and Dependabot settings
-example/                      the demo app (lib/main.dart) with all platform folders
+example/                      the demo app (lib/main.dart) with all platform folders;
+                              integration_test/ runs it on a real GPU
+benchmark/                    an app for Windows that measures scenes of this map and
+                              of flutter_map; not part of the published package
 doc/images/                   images of the README
 README.md  CHANGELOG.md  LICENSE  AGENTS.md
 ```
@@ -206,6 +210,11 @@ Where things are, by task:
 | 3D Tiles: what to load and draw | `lib/src/tiles3d/tile_selection.dart` |
 | 3D Tiles file formats | `lib/src/tiles3d/tile_content.dart`, `draco_points.dart` |
 | 3D Tiles drawing, Google sessions, credits | `lib/src/tiles3d/tiles3d_renderer.dart` |
+| Addresses of the files of a tileset or model, which server gets a key | `lib/src/tiles3d/tile_uri.dart` |
+| Trying failed downloads again | `lib/src/render/retry.dart` |
+| Keys and tokens kept out of messages and the cache | `lib/src/tiles/url_privacy.dart`, `cache/cache_control.dart` |
+| Multisampling on or off | `lib/src/widgets/edge_smoothing.dart`, `style/hard_edges.dart` |
+| Fewer points of own data when zoomed out | `weighPoints` and `ProjectedFeature.simplified` in `lib/src/data/data_tiles.dart` |
 | Tileset replacing tilesets below | `lib/src/tiles3d/surface.dart`, `cutout.dart` |
 | Cache and offline | `lib/src/cache/` |
 
@@ -897,8 +906,12 @@ GpuMap(
 | `footprint`, `footprintInset` | The outline used for replacing, or meters to draw the automatic one in. |
 | `origin`, `originHeight`, `heading`, `scale` | Place for a tileset in its own coordinates. |
 
-Keys and session tokens in the tileset's address are passed on to every
-tile request and never printed in error messages.
+Keys and session tokens in the tileset's address, and the `headers`, are
+passed on to every request to the server of the tileset and never printed
+in error messages. Files on another server get neither: name them with the
+key that server wants, or add it with an `httpClient`. A tile that is
+missing on the server (404, 410) or cannot be read is reported once and not
+asked for again until the layer is made anew.
 
 What is read of 3D Tiles 1.0 and 1.1:
 
@@ -994,8 +1007,13 @@ cached: `MapStyleJson.load(url, httpClient: cache.client)`, a single layer's
 | `maxAge` | How old an entry may be before the network is asked again. An old entry is still used when the network does not answer. Unchanged data is confirmed with an `ETag`. |
 | `honorServerExpiry` | Keep to the `Cache-Control` of the servers: `max-age` and `no-store`. |
 | `shouldCache` | Leave services out, for example by host. |
-| `keyOf` | The name an answer is stored under. By default the address without keys, tokens, sessions and the signatures of presigned addresses (`X-Amz-…`, `X-Goog-…`): tiles are found again after a token was renewed, and no secret is written to disk. |
+| `keyOf` | The name an answer is stored under. By default the address without keys, tokens, sessions and the signatures of presigned addresses (`X-Amz-…`, `X-Goog-…`, CloudFront's), and without a user name and password: tiles are found again after a token was renewed, and no secret is written to disk. |
 | `stats` | Counts of hits, downloads, downloaded bytes and failures. |
+
+An old entry is used where the server answers with an error of its own
+(5xx), with 429, with an exception report, or with a web page in the place
+of a file, as the login page of a hotel's network is. Such a page is never
+stored. Answers 401 and 403 are given on as they are.
 
 **Offline regions.** `download` fetches everything the given layers need
 for an area and keeps it until the region is removed:
@@ -1112,6 +1130,7 @@ What a renderer can use:
 | `host.requestFrame()` | Ask for another frame. The map stops drawing when nothing changes. |
 | `isLoading`, `host.report(event)` | Whether the layer still waits for data of the view (the map's `MapRendered` waits for it), and reporting `MapLayerReady` and `MapLoadError` to `controller.events`. |
 | `host.layerMetadataChanged()` | Tell the map that `attribution` or `background` changed. |
+| `hasHardEdges` | Whether edges of triangles show in what the layer draws (true by default). A layer of pictures, or one whose material fades its edges out, answers false: a flat map on which no layer needs it is drawn without multisampling, which is much faster on a graphics chip in the processor. |
 | `order`, `groundRenderOrder`, `overlayRenderOrder` | The layer's place in the list, and the `Node.renderOrder` for content on the ground and for content over everything. |
 | `attribution`, `background` | Credit line and background color the layer asks for. |
 | `surface` | A `MapGroundSurface`, when the layer is the ground. |
@@ -1409,7 +1428,11 @@ GpuMap(
 The style layers are those of a vector map (4.5) and need no
 `sourceLayer`. Style layers, zoom values and filters compare by value, so
 a `DataLayer` that is built again with equal styles keeps its tiles;
-`data` is compared by identity. `data.bounds` is the area of the features
+`data` is compared by identity. Zoomed out, lines and areas are drawn with
+fewer points: none lies more than `tolerance` (0.25) logical pixels from
+where it is, and at `maxZoom` every point is kept. `tolerance: 0` keeps
+them all at every zoom, which a `CircleStyle` on the points of a line
+needs. `data.bounds` is the area of the features
 (for `controller.fitBounds`), `data.source` is the data as a
 `VectorTileSource` (for a `HeatmapLayer` of own points, or a `MapStyle`).
 `images` takes a `SpriteSheet` made in the app (`SpriteSheet.fromImages`,
@@ -2526,6 +2549,22 @@ objects is none. Renderers report
 `MapLayerReady` and `MapLoadError` through `host.report` where they
 already print their failures.
 
+Failed downloads wait by a `RetryClock` (`render/retry.dart`): it goes on
+with the frames and, while the map stands still, with a timer that asks for
+a frame when the time of a retry has come. So the map draws nothing just to
+wait. `RetryingLoad` is what a renderer needs once (a tile source, a sprite
+sheet, a tileset), with the same retries.
+
+**Multisampling.** `EdgeSmoothing` (`widgets/edge_smoothing.dart`) decides
+in every frame whether the scene is drawn with it, the most costly part of
+a flat map on a graphics chip without memory of its own. It is on with
+terrain, on the globe, with the horizon in view, and when a renderer
+`hasHardEdges`; it goes off after half a second without a need. Image
+tiles, lines, circles, labels and markers do without, since their materials
+fade them out over their last pixel. A vector layer needs it for buildings
+and for fills, except fills under an opaque outline of 2 pixels or more
+with the same filter (`showHardEdges` in `style/hard_edges.dart`).
+
 `MapViewport` is immutable and holds the geometry of one camera pose:
 eye position, conversions between screen, map and scene, the list of tiles
 in view (`coverTiles`), visible bounds, far plane. The far end of the view
@@ -2603,7 +2642,8 @@ depth. Labels and other overlays use `overlayRenderOrder`
    the UI thread: `compute` (an isolate) on native platforms, time slices on
    the web (`render/mesh_worker.dart`).
 4. `VectorTileRenderer` keeps one scene node per visible tile, up to 8
-   downloads and 3 builds at a time, and a bounded cache of meshes. While a
+   downloads and 3 builds at a time, and a bounded cache of meshes (by their
+   number, and 128 MB for those that are not drawn). While a
    tile loads, its parent or children stand in, clipped to the tile's
    rectangle (the `clip` material parameter).
 
@@ -2627,6 +2667,13 @@ slots are the `trims` parameter of `flat.fmat`, set every frame from the
 style (`style/line_trims.dart`). A style that differs from the last one
 only in its trims keeps the tiles (`onlyTrimsDiffer`).
 
+Round corners and ends get as many vertices as their width needs to look
+round, and a round corner whose tip would stand out by less than a quarter
+of a pixel is a mitered one. A circle is one square (`circleKind`,
+`LineMesher.addCircle`): the fragment shader cuts it round and softens its
+edge. A closed line has a join at its first point like at any other. At a
+sudden change of color a gradient has two corners in one place.
+
 Every tile on screen has its own material instance, because parameters such
 as the clip rectangle differ per tile. `FmatTemplate` loads a compiled
 material once and creates instances without waiting.
@@ -2639,7 +2686,10 @@ and holds one quad per label (one quad per letter for text that bends along
 a line) and each label's fade state; `LabelPlacer` chooses which labels show
 so that none overlap, the most important first. `label.fmat` draws them as
 screen-aligned or line-aligned quads. Contour labels reuse the same three
-classes.
+classes. The letters of a name along a bend are quads of the kind `ground`
+(`bentLetterKind`), turned by the path alone, so that none of them stands
+upside down by itself. When the labels of a tile do not fit into one
+picture, the most important ones that fit are drawn.
 
 **Icons of their own.** A label on a point whose icon is turned
 (`iconRotate`), translucent, turns with the map or lies on the ground
@@ -2713,6 +2763,11 @@ layers together, once per frame, as MapLibre does
   labels after it have to find room at all: markers over an image map cost
   nothing more than before. A label with `ignorePlacement` puts nothing
   into the grid; one without `allowOverlap` still has to find room.
+* A group of labels that all overlap freely
+  (`PlaceableLabels.overlapsFreely`), with nothing after them that has to
+  find room and no ground that may hide them, is not measured at all: all
+  its labels are shown (`placeFreely`), also those out of view. That is
+  what makes 100 000 markers over an image map possible.
 * The same name close by (a street crossing a tile edge) is left out
   within one layer only: a street name of the base map does not hide the
   same name in the app's data.
@@ -2837,7 +2892,9 @@ in step:
 * in Dart: `MapGlobe.bend`, `onSphere`, `hit`, `isHidden`, used by the
   viewport for hit-testing, tile cover, bounds and the far plane;
 * in GLSL: `GlobeBend` in `flat.fmat`, `raster.fmat`, `label.fmat`,
-  `terrain.fmat` and `tiles3d.fmat`, fed by `setGlobe(material, globe)`.
+  `terrain.fmat`, `tiles3d.fmat`, `globe.fmat` and `puck.fmat`, fed by
+  `setGlobe(material, globe)`. `materials_test.dart` checks that the copies
+  are the same.
 
 The fragment shaders discard the far side of the globe and the repeats of
 the world. Low-zoom tiles are subdivided so that their straight edges follow
@@ -2868,6 +2925,12 @@ bounds are those of the flat map.
 * `tiles3d_renderer.dart`: `Tiles3DRenderer` runs the selection, downloads,
   builds nodes, evicts, handles Google sessions and credits, and is the
   ground surface when `isGround`.
+  A session that ran out is renewed by loading the root anew, past the
+  cache (`reloadHeader` in `cache/cache_control.dart`). Nested tilesets out
+  of use are dropped beyond 256. Tiles in view are cut open for a layer
+  above for at most 6 ms a frame.
+* `tile_uri.dart`: resolves the files a tileset or a `.gltf` file names,
+  and passes the query of the base on to the same server only.
 * `surface.dart`, `cutout.dart`: footprints and floors for replacing layers.
 
 **Placing a round-Earth model on a flat map.** A tile up to 2.5 km in
@@ -2901,8 +2964,13 @@ cutout has no floor.
 `MapCache.client` is a caching `http.Client`; every fetcher in the package
 takes a client, so caching needs no special code path. The key of an entry
 is the URL without volatile parameters (`key`, `token`, `session`, the
-signatures of presigned addresses, ...); a name that cannot be decoded
-(`%FF`) is compared as written. Region downloads note their errors with
+signatures of presigned addresses, ...: `secretParameters` in
+`tiles/url_privacy.dart`) and without its user part; a name that cannot be
+decoded (`%FF`) is compared as written. Session tokens inside the answers of
+Cesium ion are left out of the store. A request with `reloadHeader`
+(`cache/cache_control.dart`) asks the server however fresh the entry is;
+the cache takes that header off. An answer that cannot be written (a full
+disk) is still given to the map. Region downloads note their errors with
 addresses cut at their query.
 `MapCacheStore` is the storage interface; entries can belong to named
 regions, which protects them from eviction. `cache.download` works out the
@@ -2973,7 +3041,8 @@ layer keeps features:
 * the property tables: the batch table of a `.b3dm` (JSON arrays and
   binary columns), or the tables of `EXT_structural_metadata` (numbers,
   vectors, strings, booleans, enums, arrays, with normalization, offset
-  and scale).
+  and scale, `noData` and `default`, and a schema in a file of its own,
+  `schemaUri`).
 
 The importer keeps no custom attributes, so ids and drawn meshes are
 matched by order: the meshes of the file, node by node as the scene lists
@@ -2997,12 +3066,24 @@ unnamed layer. Every feature carries its place in the data as the property
 nothing knows that the tile was not downloaded: meshing in the isolate,
 terrain draping, the globe, labels, stand-ins while zooming.
 
+The features lie in runs with their bounds side by side
+(`ProjectedFeatures`), so that those of a tile are found quickly, and a tile
+is cut in turns of two milliseconds, between which frames are drawn.
+
+Zoomed out, a tile is cut from features with fewer points. The first time a
+line or a ring is simplified, `weighPoints` gives each of its points a
+weight, once for all zoom levels (Douglas-Peucker, with the weight of a
+point no greater than that of the one that split its stretch, so that the
+error stays within the tolerance). A zoom level keeps the points that weigh
+enough for `MapData.tolerance`; `maxZoom` keeps them all.
+
 A `DataLayer` is a `VectorTileLayer` whose style is made from its data and
 its style layers and kept (per data, by value of the style layers), since
 the renderer tells styles apart by identity. `PolylineLayer`,
 `PolygonLayer` and `MarkerLayer` make their features and style layers from
 their shapes, one style layer per distinct look with a filter on a `look`
-property, and keep the result for the last few lists of shapes.
+property, and keep the result (`ShapeMemo` in `layers/shape_memo.dart`) for
+the last few lists of shapes and for as long as a map shows them.
 
 Only the layers of a style go to the build isolate (`MapStyle.layersOnly`,
 applied by `TileBuildJob`): a sprite sheet is a `ui.Image` and cannot be
@@ -3015,7 +3096,9 @@ point of a line `ProjectedFeature.of` notes how far along the line it is
 (`greatCircleLine`, with longitudes that run on past ±180). `sliceFeatures`
 makes every piece of such a line a feature of its own, with `$start` and
 `$end`, the progress where the piece begins and ends (`clipLineAlong`);
-within the piece the tile builder goes by the distance on the flat map.
+within the piece the tile builder goes by the distance on the flat map,
+unless points were left out of it: then `$along` holds the progress of each
+point that is left, in base64.
 Colors given per point travel as `$colors`: the stops of the piece in
 base64, where of points closer together than a unit of the tile the first
 is kept. A shape that reaches past the east or west edge of the world is
@@ -3117,12 +3200,13 @@ that is updated in place:
   is drawn and where it glides from and to (normalized Mercator; across
   the antimeridian the short way, x may run past 0 or 1), its turn from
   and to, the glide's progress, the height of the ground, its fade, and a
-  `LabelSprite` with a `LabelIcon` for the placement and hit tests. Quad
-  `2 i` is the icon of marker `i`, quad `2 i + 1` its text (empty when it
-  has none), so a marker keeps its place in the streams (`LabelQuads`);
+  `LabelSprite` with a `LabelIcon` for the placement and hit tests. While
+  no marker has a text, quad `i` is the icon of marker `i`; otherwise quad
+  `2 i` is the icon and quad `2 i + 1` the text (empty when it has none).
+  So a marker keeps its place in the streams (`LabelQuads`);
   the draw order is the order of the indices: by `zIndex`, then by where
   the marker goes (south in front: a glide does not change the order),
-  then by place in the list.
+  then by place in the list, sorted with a radix sort (`sortedByKey`).
 * `update` matches the new list to the entries by `MapPin.id`, else by
   place (an entry with an id is never taken by place), and writes only the
   markers that differ from their pin of before. Flags tell the renderer
@@ -3564,7 +3648,10 @@ flutter test               # root
 cd example && flutter build web
 ```
 
-All four are clean on `main`. Lints are `flutter_lints`. Format with
+All four are clean on `main`. On a computer with a GPU,
+`cd example && flutter test integration_test -d windows` runs the example's
+map in a window with simulated input (fingers, mouse, wheel); it needs the
+network and is not part of CI. Lints are `flutter_lints`. Format with
 `dart format`.
 
 **CI.** `.github/workflows/ci.yml` runs on every push to `main`, on every
@@ -3641,6 +3728,14 @@ markers), and 3D models (placement, the turn, sizes on the screen, the
 globe, ray tests on shapes built in the test, loading once with a fake
 loader, events, dragging, region downloads; `model_layer_test.dart`).
 `tooling_test.dart` tests the scripts in `tool/`.
+
+Also: retries (`retry_test.dart`), what the renderers load and when they try
+again, with a fake server (`renderer_loading_test.dart`,
+`terrain_loading_test.dart`, `tiles3d_loading_test.dart`), addresses and the
+server a key goes to (`tile_uri_test.dart`), rules that hold for all
+materials (`materials_test.dart`), the points left out of own data and their
+error (`simplified_data_test.dart`) and when the map is drawn with
+multisampling (`edge_smoothing_test.dart`).
 
 The readers of files, the DEFLATE decoder and the PMTiles reader are also
 fed bytes changed at random (seeded `Random`), and may throw only their
@@ -3785,8 +3880,8 @@ Pass the file with `--dart-define-from-file=../.env`. Rules:
 
 * Never commit a key, and never put one in a test, a comment or a document.
 * Never print a key. The package drops the query of every URL it puts in
-  an error or a log line (`TileRequestException`, `_shown` in
-  `tiles3d_renderer.dart`); do the same in new code, and remove `key`,
+  an error or a log line: use `shownUri` for an address and
+  `withoutSecrets` for a text (`tiles/url_privacy.dart`). Remove `key`,
   `session` and `access_token` values when copying logs.
 * The cache never stores keys (see `MapCache.defaultKey`). Keep it so.
 
@@ -3900,6 +3995,26 @@ Set up once:
 A version that is published cannot be taken back, only retracted or
 followed by a new one.
 
+### 6.12 Performance
+
+`benchmark/` is an app that shows one scene in this map or in
+[flutter_map](https://pub.dev/packages/flutter_map), moves the camera along
+the same path and writes how long the frames took. Its README says how to
+run it and has the results. `tool/run.dart` runs all scenes in both maps,
+each in a process of its own, `tool/profile.dart` lists the functions that
+take the time of the UI thread. Measure profile builds only, with nothing
+else running.
+
+What to know before changing something for speed:
+
+* On a graphics chip in the processor the GPU is the limit: the pixels
+  first (multisampling, 5.2), then the vertices. Count vertices before
+  tuning Dart code.
+* A static layer costs the UI thread next to nothing. Keep it so: compare
+  by identity first, write only what changed, upload only the streams that
+  changed.
+* Garbage of large lists shows as single long frames. Reuse typed lists.
+
 ## 7. Recipes
 
 **Add a ready-made raster source.** Add a constant or a factory to
@@ -3929,15 +4044,16 @@ into `TileContents`. When the importer of flutter_scene does not know an
 extension, rewrite the glb in `prepareGlb`. Test with a file built in the
 test (`test/tiles3d_formats_test.dart` has helpers that build tile files).
 
-**Change the globe.** Change `MapGlobe` and `GlobeBend` in all five
-materials together, then run `test/globe_test.dart` and look at zoom 2,
+**Change the globe.** Change `MapGlobe` and `GlobeBend` in all seven
+materials that have it together, then run `test/globe_test.dart` and
+`test/materials_test.dart` (which compares the copies) and look at zoom 2,
 zoom 5.8 and a tilted view at zoom 4, with a vector map, an image map and
 Google's tiles.
 
 **Add a kind of shape layer.** Follow `PolylineLayer` in
 `layers/data_layer.dart`: turn the shapes into `MapFeature`s with a `look`
-property, make one style layer per look, and return both through the
-`_Shapes` cache so that equal lists are not cut again. Give the shape class
+property, make one style layer per look, and return both through
+`_Shapes.of` (the layer comes first) so that equal lists are not cut again. Give the shape class
 `==` and `hashCode` by value.
 
 **Add a cache store.** Implement `MapCacheStore`
@@ -4048,8 +4164,10 @@ shortest complete example, and the store tests in
   relief, point clouds and lit 3D models are not bent; none of them shows at
   the zooms where the map is round. Some labels at the limb of the globe
   reach over space. No atmosphere or stars, only `spaceColor`.
-* **Own data:** cut into tiles on the UI thread, one tile at a time: fine
-  for some hundred thousand points, not for millions. A change of the data
+* **Own data:** cut into tiles on the UI thread, in turns of two
+  milliseconds: a million points of lines work, with a pause while the data
+  is taken in. Many areas take much memory: 10 000 polygons about 1.3 GB,
+  since each keeps its triangles for every tile that is loaded. A change of the data
   cuts everything again. A shape crosses the antimeridian only when its
   longitudes run on past ±180 (lines with `geodesic` do so by themselves);
   from 170 to -170 it goes the long way around the world, and one that
@@ -4067,8 +4185,9 @@ shortest complete example, and the store tests in
   not mipmapped. Gradients and colors per point mix as light between
   corners at most an eighth of a channel apart, which is close to the mix
   of the style; `interpolate-hcl` and `interpolate-lab` mix like
-  `interpolate`. Within the piece of a line in one tile the progress goes
-  by the distance on the flat map, not on the ground: zoomed far out, a
+  `interpolate`. Within the piece of a line in one tile that kept
+  all its points the progress goes by the distance on the flat map, not on
+  the ground: zoomed far out, a
   color or the end of a trim can sit a little off along the line. Eight
   trims per map layer (a `MapPolyline` with a border takes two); a tap
   still finds the hidden part of a trimmed line. A great-circle line over a
@@ -4127,8 +4246,8 @@ shortest complete example, and the store tests in
   `MapStyleJson` reads GeoJSON sources without their `cluster` and
   `clusterProperties`.
 * **Taps on vector layers:** a label of a line or an area is matched to its
-  feature by its text, so of two streets of one name in a tile the first
-  is reported. Buildings are flat-roofed prisms on a flat ground; on
+  feature by its text and, among several of one name, by which of them lies
+  under it. Buildings are flat-roofed prisms on a flat ground; on
   terrain with steep slopes a tap near a building's foot can miss it. No
   buildings are hit while the map is a globe. Circles are tested where
   they lie on the ground.
@@ -4186,7 +4305,9 @@ shortest complete example, and the store tests in
   of its own. A WMS error report shows only its code. A raster layer does
   not load a tile again while it is in view, so traffic overlays show the
   state of when their tiles were loaded.
-* **Cache:** files on every platform but the web, where the built-in cache
+* **Cache:** a key that a server writes into a TileJSON or tileset
+  document is stored as part of that document. An answer 401 or 403 is not
+  replaced by an old entry. Files on every platform but the web, where the built-in cache
   is in memory and gone with the page. A region download reads the layers
   the package knows; for custom layers pass their URLs.
 * **PMTiles:** version 3 only; brotli and zstd compression and MapLibre
@@ -4200,7 +4321,13 @@ shortest complete example, and the store tests in
   metadata. Tiles have no size limit: a broken tile length in a directory
   makes a range request for it (only directories and metadata are limited,
   to 16 MiB). Metadata larger than 16 MiB makes the archive unreadable.
-* **Not verified by hand:** pinch, twist and two-finger tilt (scripts
-  cannot send them; the controller and the gesture switches are tested in
-  widget tests), live drag on the globe, indoor maps from indoor='s server
-  on screen.
+* **Speed:** measured on Windows only (6.12). A vector map with fills that
+  have no outline, buildings, terrain and the globe are drawn with
+  multisampling, which a graphics chip in the processor feels. The first
+  frame takes about a second on Windows, while the engine links its
+  shaders. The map takes about 90 MB more memory than flutter_map.
+* **Buildings:** `ExtrusionStyle.opacity` only shows (above 0) or hides
+  them. **Point clouds** are not cut by the tilesets above them.
+* **Not verified by hand:** pinch, twist and two-finger tilt with real
+  fingers (the integration test simulates them on a real GPU), live drag on
+  the globe, indoor maps from indoor='s server on screen.
