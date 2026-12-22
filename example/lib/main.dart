@@ -86,6 +86,13 @@ const _truck = ModelSource.url(
   'Models/CesiumMilkTruck/glTF-Binary/CesiumMilkTruck.glb',
 );
 
+/// The scan of a statue of a horned lizard as Gaussian splats, from the
+/// samples of the SPZ format (Niantic, MIT License).
+const _statue = ModelSource.url(
+  'https://raw.githubusercontent.com/nianticlabs/spz/main/samples/'
+  'hornedlizard.spz',
+);
+
 /// Keys for the services that need one. Keep them out of the source: put
 /// `GOOGLE_MAPS_API_KEY=...`, `CESIUM_ION_TOKEN=...` and
 /// `INDOOREQUAL_API_KEY=...` in a file and run with
@@ -105,9 +112,18 @@ enum Tileset {
   trees('Instanced trees', '1.0/TilesetWithTreeBillboards'),
   quadtree('Implicit quadtree', '1.1/SparseImplicitQuadtree', local: true),
   octree('Implicit octree', '1.1/SparseImplicitOctree', local: true),
-  contents('Several contents', '1.1/MultipleContents', local: true);
+  contents('Several contents', '1.1/MultipleContents', local: true),
 
-  const Tileset(this.label, this.path, {this.local = false});
+  /// A radio mast as Gaussian splats, a test file of CesiumJS (Apache 2.0).
+  /// The file has it 2.5 km up in the air.
+  splats('Gaussian splats', '', heightOffset: -2815.5);
+
+  const Tileset(
+    this.label,
+    this.path, {
+    this.local = false,
+    this.heightOffset = 0,
+  });
 
   final String label;
   final String path;
@@ -115,9 +131,29 @@ enum Tileset {
   /// Whether the tileset is a model in its own coordinates.
   final bool local;
 
-  String get url =>
-      'https://raw.githubusercontent.com/CesiumGS/3d-tiles-samples/main/'
-      '$path/tileset.json';
+  /// Meters to put the tileset on the flat map.
+  final double heightOffset;
+
+  String get url => this == splats
+      ? 'https://raw.githubusercontent.com/CesiumGS/cesium/main/Specs/Data/'
+            'Cesium3DTiles/GaussianSplats/tower/tileset.json'
+      : 'https://raw.githubusercontent.com/CesiumGS/3d-tiles-samples/main/'
+            '$path/tileset.json';
+
+  /// Where to look at it from.
+  MapCamera get camera => this == splats
+      ? const MapCamera(
+          center: LatLng(44.516825, -93.17152),
+          zoom: 19.6,
+          pitch: 72,
+          bearing: 25,
+        )
+      : const MapCamera(
+          center: _sampleTilesetCenter,
+          zoom: 18.2,
+          pitch: 60,
+          bearing: 25,
+        );
 }
 
 const _sampleTilesetCenter = LatLng(40.0425, -75.6125);
@@ -155,6 +191,12 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   /// replaces it where it stands.
   Tileset _tileset = Tileset.city;
   Tileset? _overlay;
+
+  /// The address of a tileset to show instead of the samples.
+  String? _tilesetUrl;
+
+  /// Whether the start parameters say where to look at first.
+  bool _placed = false;
 
   /// A Cesium ion asset put on top of everything (a survey of a building,
   /// say), replacing what is under it.
@@ -536,7 +578,21 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   /// that is loaded once. They face different ways, one stands in the air
   /// leaning into a turn, one flies at 60 m above sea level, and the one
   /// in front of the Brandenburg Gate can be dragged.
-  List<MapModel> _trucks = const [];
+  List<MapModel> _models = const [];
+  String? _modelCredit;
+
+  /// `&splats=1`: the scan of a statue and what stands around it as Gaussian
+  /// splats, on the open field of Berlin's old airport. It can be dragged.
+  static const _statues = [
+    MapModel(
+      source: _statue,
+      position: LatLng(52.4750, 13.4030),
+      altitude: 6,
+      scale: 6,
+      draggable: true,
+      data: 'Statue',
+    ),
+  ];
 
   static const _fleet = [
     MapModel(
@@ -1159,6 +1215,8 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
       _tileset = Tileset.city;
     }
     _overlay = Tileset.values.asNameMap()[query['overlay']];
+    // &tileset=<address of a tileset.json>
+    _tilesetUrl = query['tileset'];
     if (_ionToken.isNotEmpty) _ionAsset = int.tryParse(query['asset'] ?? '');
     _replace = query['replace'] != '0';
     _offline = query['offline'] == '1';
@@ -1245,7 +1303,14 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     );
     _cluster = query['cluster'] != '0';
     _ignorePlacement = query['ignore'] == '1';
-    if (query['models'] == '1') _trucks = _fleet;
+    if (query['models'] == '1') {
+      _models = _fleet;
+      _modelCredit = 'Cesium Milk Truck: © Cesium, CC BY 4.0';
+    }
+    if (query['splats'] == '1') {
+      _models = _statues;
+      _modelCredit = 'Statue: Niantic, SPZ samples';
+    }
     // &probe=1 asks, once the map has loaded, what lies under the middle of
     // the screen, as a tap there would: for trying picking without a
     // finger. &probe=x,y asks about that point of the map instead.
@@ -1276,7 +1341,14 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     }
     final start = _indoor
         ? const MapCamera(center: _hauptbahnhof, zoom: 18)
-        : _trucks.isNotEmpty
+        : query['splats'] == '1'
+        ? const MapCamera(
+            center: LatLng(52.4751, 13.4030),
+            zoom: 19.4,
+            pitch: 65,
+            bearing: 20,
+          )
+        : _models.isNotEmpty
         // Looking west over the trucks, at the Brandenburg Gate.
         ? const MapCamera(
             center: LatLng(52.51630, 13.37905),
@@ -1286,6 +1358,26 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
           )
         : _cameraFor(_demo);
     final lat = number('lat'), lng = number('lng');
+    // &model=<address>,<address>: 3D models or files of Gaussian splats,
+    // side by side from the place the map starts at.
+    if (query['model'] case final urls?) {
+      _models = [
+        for (final (i, url) in urls.split(',').indexed)
+          MapModel(
+            source: ModelSource.url(url),
+            position: LatLng(
+              lat ?? start.center.latitude,
+              (lng ?? start.center.longitude) + i * 0.0003,
+            ),
+            altitude: number('up') ?? 0,
+            scale: number('scale') ?? 1,
+            draggable: true,
+            data: url,
+          ),
+      ];
+      _modelCredit = null;
+    }
+    _placed = lat != null && lng != null;
     _ui = query['ui'] != '0';
     // &file=gpx: a small file of the app's own, read into MapData.
     if (query['file'] case final format?) {
@@ -1774,18 +1866,15 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
       pitch: 58,
       bearing: -20,
     ),
-    Demo.tiles3d => const MapCamera(
-      center: _sampleTilesetCenter,
-      zoom: 18.2,
-      pitch: 60,
-      bearing: 25,
-    ),
+    Demo.tiles3d => _tileset.camera,
   };
 
-  /// Whether [place] is where the sample tilesets stand.
-  static bool _atSamples(LatLng place) =>
-      (place.latitude - _sampleTilesetCenter.latitude).abs() < 0.03 &&
-      (place.longitude - _sampleTilesetCenter.longitude).abs() < 0.03;
+  /// Whether [place] is where the chosen sample tileset stands.
+  bool _atSamples(LatLng place) {
+    final center = _tileset.camera.center;
+    return (place.latitude - center.latitude).abs() < 0.03 &&
+        (place.longitude - center.longitude).abs() < 0.03;
+  }
 
   /// Switches between the kinds of map without leaving the place: the
   /// camera keeps looking at the same point, and only tilts as far as the
@@ -1964,6 +2053,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
           // 60 m wide and put beside the tower.
           origin: tileset.local ? const LatLng(40.0420, -75.6131) : null,
           scale: tileset.local ? 60 : 1,
+          heightOffset: tileset.heightOffset,
         );
 
   /// Whether the map is Google's model of the Earth, which needs no other
@@ -2302,10 +2392,10 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         onMarkerTap: (vehicle) =>
             setState(() => _cacheStatus = 'Vehicle ${vehicle.id}'),
       ),
-    if (_trucks.isNotEmpty)
+    if (_models.isNotEmpty)
       ModelLayer(
-        models: _trucks,
-        attribution: 'Cesium Milk Truck: © Cesium, CC BY 4.0',
+        models: _models,
+        attribution: _modelCredit,
         onTap: (hit) {
           debugPrint('Model: $hit');
           setState(
@@ -2318,8 +2408,8 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         onModelDragEnd: (model, position) {
           debugPrint('Dropped: ${model.data} at $position');
           setState(() {
-            _trucks = [
-              for (final m in _trucks)
+            _models = [
+              for (final m in _models)
                 m == model ? m.copyWith(position: position) : m,
             ];
           });
@@ -2331,7 +2421,15 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     if (_trails case final kind? when !_photorealistic)
       RasterTileLayer(source: RasterSources.waymarkedTrails(kind)),
     if (_demo == Demo.tiles3d) ...[
-      _tilesLayer(_tileset),
+      if (_tilesetUrl case final url?)
+        Tiles3DLayer(
+          url: url,
+          onTap: _onModelTap,
+          replaceBelow: _replace,
+          moveCameraOnLoad: !_placed,
+        )
+      else
+        _tilesLayer(_tileset),
       // A later layer replaces the earlier ones where it stands.
       if (_overlay case final overlay?) _tilesLayer(overlay),
       if (_ionAsset case final asset?)
