@@ -19,6 +19,15 @@ class _Labels implements PlaceableLabels {
   @override
   final Uint8List shown;
 
+  @override
+  bool get overlapsFreely => sprites.every((sprite) => sprite.overlap);
+
+  /// How often the placement decided what shows.
+  int placements = 0;
+
+  @override
+  void placed() => placements++;
+
   /// How often [advance] was called.
   int advanced = 0;
 

@@ -45,15 +45,18 @@ class _Entry {
   /// How far it has faded in.
   double alpha = 0;
 
+  /// Its place in the list of the set, -1 for one that is new.
+  int index = -1;
+
   late LabelSprite sprite;
 
   bool get moving => t < 1;
 }
 
 /// The markers of a `MarkerLayer` without clusters, drawn as one set of
-/// quads that is updated in place: every marker is the quad of its icon and
-/// the quad of its text, at fixed places in the vertex streams, and the
-/// draw order is the order of the indices.
+/// quads that is updated in place: every marker is the quad of its icon and,
+/// when any marker has a text, the quad of its text, at fixed places in the
+/// vertex streams, and the draw order is the order of the indices.
 ///
 /// Plain data, without a GPU: the renderer uploads what changed
 /// ([rebuildNeeded], [positionsDirty], ...). Positions are scene units
@@ -61,12 +64,16 @@ class _Entry {
 /// camera so that 32-bit floats keep them exact.
 class MarkerSet implements PlaceableLabels {
   List<_Entry> _entries = [];
-  List<int> _order = const [];
+  Int32List _order = Int32List(0);
   MarkerCells? _cells;
 
-  /// The vertex streams: quad `2 i` is the icon of marker `i`, quad
-  /// `2 i + 1` its text.
+  /// The vertex streams. With [quadsPerMarker] 2, quad `2 i` is the icon of
+  /// marker `i` and quad `2 i + 1` its text; with 1, quad `i` is its icon.
   LabelQuads quads = LabelQuads(0);
+
+  /// How many quads every marker has: 2 while any of them has a text, else 1.
+  int get quadsPerMarker => _per;
+  int _per = 1;
 
   /// The quads in the order they are drawn: later ones over earlier ones.
   Uint32List indices = Uint32List(0);
@@ -100,6 +107,10 @@ class MarkerSet implements PlaceableLabels {
   // Whether a marker is new or jumped since the heights were last read.
   bool _ungrounded = false;
 
+  // How many markers glide, and whether any may still have to fade.
+  int _gliding = 0;
+  bool _fading = false;
+
   /// Called when [advance] changed the fade of a marker.
   void Function()? onColorsChanged;
 
@@ -110,7 +121,7 @@ class MarkerSet implements PlaceableLabels {
   List<int> get drawOrder => _order;
 
   /// Whether a marker is still gliding or turning.
-  bool get isGliding => _entries.any((e) => e.moving);
+  bool get isGliding => _gliding > 0;
 
   /// The marker at [index] of the list it was last given.
   MapPin pinAt(int index) => _entries[index].pin;
@@ -148,70 +159,99 @@ class MarkerSet implements PlaceableLabels {
     _cells = cells;
     this.ignorePlacement = ignorePlacement;
     final old = _entries;
-    final byId = <Object, _Entry>{
-      for (final e in old)
-        if (e.pin.id case final Object id) id: e,
-    };
     final next = <_Entry>[];
-    final changed = <int>[];
+    // Markers to write anew, and whether one has another place in the order.
+    final rewrite = <int>[];
+    var reorder = false, changed = false, texts = false;
+    // Mostly the list holds the same markers in the same places. The first
+    // one that does not match its place makes the search by id worth it.
+    Map<Object, _Entry>? byId;
     for (var i = 0; i < pins.length; i++) {
       final pin = pins[i];
       final id = pin.id;
-      final entry = id != null
-          ? byId.remove(id)
-          : i < old.length && old[i].pin.id == null
-          ? old[i]
-          : null;
+      if (pin.label != null) texts = true;
+      _Entry? entry;
+      if (i < old.length &&
+          (byId == null || id == null) &&
+          old[i].pin.id == id) {
+        entry = old[i];
+      } else if (id != null) {
+        if (byId == null) {
+          byId = {};
+          for (var k = i; k < old.length; k++) {
+            final e = old[k];
+            if (e.pin.id case final Object id) byId[id] = e;
+          }
+        }
+        entry = byId.remove(id);
+      }
       if (entry == null) {
         final p = WebMercator.project(pin.position);
         next.add(_Entry(pin, p.x, p.y));
-        _ungrounded = true;
-        changed.add(i);
+        _ungrounded = _fading = true;
         continue;
       }
       next.add(entry);
       final before = entry.pin;
       entry.pin = pin;
       if (before == pin) {
-        if (allChanged) changed.add(i);
+        if (allChanged) rewrite.add(i);
         continue;
       }
+      changed = true;
+      final toY = entry.toY;
       _retarget(entry, before, glideSeconds, farApart, jumps);
-      changed.add(i);
+      if (entry.toY != toY || pin.zIndex != before.zIndex) reorder = true;
+      if (allChanged ||
+          pin.icon != before.icon ||
+          pin.label != before.label ||
+          pin.flat != before.flat ||
+          pin.opacity != before.opacity ||
+          (pin.rotation == null) != (before.rotation == null)) {
+        rewrite.add(i);
+      } else if (i == entry.index) {
+        // Only its place or its turn: gliding moves it from here on, and a
+        // jump is written at once.
+        if (!entry.moving) _place(i, entry);
+        if (pin.rotation != before.rotation) _turn(i, entry);
+      }
     }
+    changed |= rewrite.isNotEmpty;
 
-    var structural = next.length != old.length;
+    final per = texts ? 2 : 1;
+    var structural = next.length != old.length || per != _per;
     for (var i = 0; !structural && i < next.length; i++) {
-      structural = !identical(next[i], old[i]);
+      structural = next[i].index != i;
     }
     _entries = next;
+    _per = per;
     if (structural) {
-      quads = LabelQuads(next.length * 2);
+      quads = LabelQuads(next.length * per);
+      // Markers that stay keep showing until the placement looks again.
       final fades = shown;
       shown = Uint8List(next.length);
-      // Markers that stay keep showing until the placement looks again.
-      final places = <_Entry, int>{
-        for (var i = 0; i < old.length; i++) old[i]: i,
-      };
       for (var i = 0; i < next.length; i++) {
-        final at = places[next[i]];
-        if (at != null && at < fades.length) shown[i] = fades[at];
-      }
-      for (var i = 0; i < next.length; i++) {
+        final e = next[i];
+        if (e.index >= 0) shown[i] = fades[e.index];
+        e.index = i;
         _write(i);
       }
       sprites = [for (final e in next) e.sprite];
       rebuildNeeded = true;
-    } else if (changed.isNotEmpty) {
-      for (final i in changed) {
+    } else if (rewrite.isNotEmpty) {
+      for (final i in rewrite) {
         _write(i);
         sprites[i] = next[i].sprite;
       }
       positionsDirty = shapesDirty = directionsDirty = colorsDirty = true;
     }
-    if (structural || changed.isNotEmpty) {
+    if (structural || changed) {
       placementChanged = true;
-      _sort();
+      _gliding = 0;
+      for (final e in next) {
+        if (e.moving) _gliding++;
+      }
+      if (structural || reorder) _sort();
     }
   }
 
@@ -283,23 +323,36 @@ class MarkerSet implements PlaceableLabels {
   /// (where the marker goes, so that a glide does not change the order),
   /// then by place in the list.
   void _sort() {
-    final order = List<int>.generate(_entries.length, (i) => i);
-    order.sort((a, b) {
-      final ea = _entries[a], eb = _entries[b];
-      final byZ = ea.pin.zIndex.compareTo(eb.pin.zIndex);
-      if (byZ != 0) return byZ;
-      final bySouth = ea.toY.compareTo(eb.toY);
-      return bySouth != 0 ? bySouth : a.compareTo(b);
-    });
+    final n = _entries.length;
+    // Where each goes, in steps of a hundredth of a meter.
+    final keys = Uint32List(n);
+    final levels = <int>{};
+    for (var i = 0; i < n; i++) {
+      final e = _entries[i];
+      final y = e.toY;
+      // A place that is none (NaN) goes first.
+      keys[i] = y > 0 ? (math.min(y, 1) * 0xFFFFFFFF).round() : 0;
+      levels.add(e.pin.zIndex);
+    }
+    var order = sortedByKey(keys);
+    if (levels.length > 1) {
+      // Stable, so markers of one z order stay sorted by where they are.
+      final ranks = {
+        for (final (rank, level) in (levels.toList()..sort()).indexed)
+          level: rank,
+      };
+      for (var i = 0; i < n; i++) {
+        keys[i] = ranks[_entries[i].pin.zIndex]!;
+      }
+      order = sortedByKey(keys, order);
+    }
     var same = order.length == _order.length;
-    for (var i = 0; same && i < order.length; i++) {
+    for (var i = 0; same && i < n; i++) {
       same = order[i] == _order[i];
     }
     if (same && !rebuildNeeded) return;
     _order = order;
-    indices = LabelQuads.indicesOf([
-      for (final i in order) ...[i * 2, i * 2 + 1],
-    ]);
+    indices = LabelQuads.indicesOf(order, _per);
     rebuildNeeded = true;
   }
 
@@ -314,7 +367,7 @@ class MarkerSet implements PlaceableLabels {
     );
   }
 
-  /// Writes both quads and the sprite of the marker at [index]. A marker
+  /// Writes the quads and the sprite of the marker at [index]. A marker
   /// whose icon is not in the pictures is left out: its quads are empty,
   /// and its sprite has nothing to place or to hit.
   void _write(int index) {
@@ -374,7 +427,7 @@ class MarkerSet implements PlaceableLabels {
     );
     final (dx, dy) = iconSprite?.direction ?? (0.0, 1.0);
     quads.write(
-      index * 2,
+      index * _per,
       x: x,
       y: e.height,
       z: z,
@@ -392,8 +445,9 @@ class MarkerSet implements PlaceableLabels {
       opacity: pin.opacity,
       fade: e.alpha,
     );
+    if (_per == 1) return;
     quads.write(
-      index * 2 + 1,
+      index * _per + 1,
       x: x,
       y: e.height,
       z: z,
@@ -411,18 +465,28 @@ class MarkerSet implements PlaceableLabels {
     );
   }
 
-  /// Moves the quads and the sprite of the marker at [index] to where it
-  /// is drawn now.
-  void _place(int index) {
-    final e = _entries[index];
+  /// Moves the quads and the sprite of [e], the marker at [index], to where
+  /// it is drawn now.
+  void _place(int index, _Entry e) {
     final (x, z) = _sceneOf(e);
     e.sprite
       ..x = x
       ..z = z
       ..y = e.height;
-    quads
-      ..moveTo(index * 2, x, e.height, z)
-      ..moveTo(index * 2 + 1, x, e.height, z);
+    for (var q = index * _per; q < (index + 1) * _per; q++) {
+      quads.moveTo(q, x, e.height, z);
+    }
+    positionsDirty = true;
+  }
+
+  /// Turns the icon of [e], the marker at [index], as it is drawn now.
+  void _turn(int index, _Entry e) {
+    final icon = e.sprite.icon;
+    if (icon == null || icon.kind == LabelQuadKind.screen) return;
+    icon.rotate = e.rotation;
+    final (dx, dy) = icon.direction;
+    quads.pointTo(index * _per, dx, dy);
+    directionsDirty = true;
   }
 
   /// Glides and turns the markers that move by [deltaSeconds], with the
@@ -433,18 +497,21 @@ class MarkerSet implements PlaceableLabels {
     double deltaSeconds, {
     double Function(double x, double z)? heightAt,
   }) {
-    var moved = false;
+    if (_gliding == 0) return false;
     for (var i = 0; i < _entries.length; i++) {
       final e = _entries[i];
       if (!e.moving) continue;
       e.t = e.seconds <= 0 ? 1 : math.min(1, e.t + deltaSeconds / e.seconds);
-      // Fast at first, gently at the end.
-      final k = 1 - math.pow(1 - e.t, 3).toDouble();
-      e
-        ..x = e.fromX + (e.toX - e.fromX) * k
-        ..y = e.fromY + (e.toY - e.fromY) * k
-        ..rotation = e.fromRotation + (e.toRotation - e.fromRotation) * k;
-      if (!e.moving) {
+      if (e.moving) {
+        // Fast at first, gently at the end.
+        final left = 1 - e.t;
+        final k = 1 - left * left * left;
+        e
+          ..x = e.fromX + (e.toX - e.fromX) * k
+          ..y = e.fromY + (e.toY - e.fromY) * k
+          ..rotation = e.fromRotation + (e.toRotation - e.fromRotation) * k;
+      } else {
+        _gliding--;
         e
           ..x = e.toX
           ..y = e.toY
@@ -454,22 +521,13 @@ class MarkerSet implements PlaceableLabels {
         final (x, z) = _sceneOf(e);
         e.height = heightAt(x, z);
       }
-      _place(i);
-      final icon = e.sprite.icon;
-      if (icon != null && icon.kind != LabelQuadKind.screen) {
-        icon.rotate = e.rotation;
-        final (dx, dy) = icon.direction;
-        quads.pointTo(i * 2, dx, dy);
-        directionsDirty = true;
-      }
-      moved = true;
+      _place(i, e);
+      _turn(i, e);
     }
-    if (moved) {
-      positionsDirty = true;
-      // Where it shows changed: the labels under it, whether it is in view.
-      placementChanged = true;
-    }
-    return moved;
+    // Where they show changed: the labels under them, whether they are in
+    // view.
+    placementChanged = true;
+    return true;
   }
 
   /// Puts the positions relative to a new origin ([x], [y] in normalized
@@ -478,12 +536,9 @@ class MarkerSet implements PlaceableLabels {
     originX = x;
     originY = y;
     for (var i = 0; i < _entries.length; i++) {
-      _place(i);
+      _place(i, _entries[i]);
     }
-    if (_entries.isNotEmpty) {
-      positionsDirty = true;
-      placementChanged = true;
-    }
+    if (_entries.isNotEmpty) placementChanged = true;
   }
 
   /// Puts the markers that are new or jumped since the heights were last
@@ -500,13 +555,10 @@ class MarkerSet implements PlaceableLabels {
       e
         ..height = heightAt(x, z)
         ..grounded = true;
-      _place(i);
+      _place(i, e);
       any = true;
     }
-    if (any) {
-      positionsDirty = true;
-      placementChanged = true;
-    }
+    if (any) placementChanged = true;
     return any;
   }
 
@@ -524,18 +576,22 @@ class MarkerSet implements PlaceableLabels {
       final height = heightAt(x, z);
       if ((height - e.height).abs() <= tolerance) continue;
       e.height = height;
-      _place(i);
+      _place(i, e);
       moved = true;
     }
-    if (moved) {
-      positionsDirty = true;
-      placementChanged = true;
-    }
+    if (moved) placementChanged = true;
     return moved;
   }
 
   @override
+  bool get overlapsFreely => true;
+
+  @override
+  void placed() => _fading = true;
+
+  @override
   bool advance(double deltaSeconds) {
+    if (!_fading) return false;
     final step = deltaSeconds / 0.2;
     var fading = false, changed = false;
     for (var i = 0; i < _entries.length; i++) {
@@ -546,15 +602,59 @@ class MarkerSet implements PlaceableLabels {
           ? math.min(e.alpha + step, target)
           : math.max(e.alpha - step, target);
       if (e.alpha != target) fading = true;
-      quads
-        ..setFade(i * 2, e.alpha)
-        ..setFade(i * 2 + 1, e.alpha);
+      for (var q = i * _per; q < (i + 1) * _per; q++) {
+        quads.setFade(q, e.alpha);
+      }
       changed = true;
     }
+    _fading = fading;
     if (changed) {
       colorsDirty = true;
       onColorsChanged?.call();
     }
     return fading;
   }
+}
+
+/// The places 0, 1, 2, ... of [keys] sorted by their key, those of one key in
+/// the order of [from] (or of their place): a radix sort, which takes the
+/// same few passes over the keys whatever their order.
+Int32List sortedByKey(Uint32List keys, [Int32List? from]) {
+  final n = keys.length;
+  var order = Int32List(n);
+  if (from != null) {
+    order.setAll(0, from);
+  } else {
+    for (var i = 0; i < n; i++) {
+      order[i] = i;
+    }
+  }
+  var all = 0, common = 0xFFFFFFFF;
+  for (var i = 0; i < n; i++) {
+    all |= keys[i];
+    common &= keys[i];
+  }
+  // The bits in which any two keys differ.
+  final differ = n == 0 ? 0 : all ^ common;
+  var other = Int32List(n);
+  final starts = Int32List(2048);
+  for (var shift = 0; shift < 32; shift += 11) {
+    if ((differ >>> shift) & 2047 == 0) continue;
+    starts.fillRange(0, 2048, 0);
+    for (var i = 0; i < n; i++) {
+      starts[(keys[i] >>> shift) & 2047]++;
+    }
+    var sum = 0;
+    for (var b = 0; b < 2048; b++) {
+      final count = starts[b];
+      starts[b] = sum;
+      sum += count;
+    }
+    for (var i = 0; i < n; i++) {
+      final at = order[i];
+      other[starts[(keys[at] >>> shift) & 2047]++] = at;
+    }
+    (order, other) = (other, order);
+  }
+  return order;
 }

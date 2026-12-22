@@ -203,19 +203,22 @@ class LabelQuads {
     }
   }
 
-  /// The two triangles of each of [quads], drawn in that order: later ones
-  /// over earlier ones.
-  static Uint32List indicesOf(Iterable<int> quads) {
-    final list = quads.toList();
-    final indices = Uint32List(list.length * 6);
-    for (var i = 0; i < list.length; i++) {
-      final b = list[i] * 4, o = i * 6;
-      indices[o] = b;
-      indices[o + 1] = b + 2;
-      indices[o + 2] = b + 1;
-      indices[o + 3] = b + 1;
-      indices[o + 4] = b + 2;
-      indices[o + 5] = b + 3;
+  /// The two triangles of every quad of the labels [order], which have
+  /// [per] quads each, drawn in that order: later ones over earlier ones.
+  static Uint32List indicesOf(List<int> order, [int per = 1]) {
+    final indices = Uint32List(order.length * per * 6);
+    var o = 0;
+    for (var i = 0; i < order.length; i++) {
+      final first = order[i] * per * 4;
+      for (var b = first; b < first + per * 4; b += 4) {
+        indices[o] = b;
+        indices[o + 1] = b + 2;
+        indices[o + 2] = b + 1;
+        indices[o + 3] = b + 1;
+        indices[o + 4] = b + 2;
+        indices[o + 5] = b + 3;
+        o += 6;
+      }
     }
     return indices;
   }
@@ -364,7 +367,7 @@ class LabelSet implements PlaceableLabels {
       texCoords: streams.uvs,
       tangents: streams.directions,
       colors: streams.colors,
-      indices: LabelQuads.indicesOf(Iterable.generate(quads)),
+      indices: LabelQuads.indicesOf(List.generate(quads, (i) => i)),
       storage: GeometryStorage.updatable,
     );
   }
@@ -475,7 +478,16 @@ class LabelSet implements PlaceableLabels {
   int? heightsOf;
 
   @override
+  late final bool overlapsFreely = sprites.every((sprite) => sprite.overlap);
+
+  bool _fading = false;
+
+  @override
+  void placed() => _fading = true;
+
+  @override
   bool advance(double deltaSeconds) {
+    if (!_fading) return false;
     final step = deltaSeconds / 0.2;
     var changed = false;
     var fading = false;
@@ -494,6 +506,7 @@ class LabelSet implements PlaceableLabels {
         _quads.colors[c] = next;
       }
     }
+    _fading = fading;
     if (changed) geometry.updateColors(_quads.colors);
     return fading;
   }

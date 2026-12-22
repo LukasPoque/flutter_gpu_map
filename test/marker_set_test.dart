@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
@@ -93,6 +94,26 @@ LabelSprite _icon({
   ),
 );
 
+/// Names under the markers.
+class _Names implements PlaceableLabels {
+  _Names(this.sprites) : shown = Uint8List(sprites.length);
+
+  @override
+  final List<LabelSprite> sprites;
+
+  @override
+  final Uint8List shown;
+
+  @override
+  bool get overlapsFreely => false;
+
+  @override
+  void placed() {}
+
+  @override
+  bool advance(double deltaSeconds) => false;
+}
+
 /// The width and height of the box [measured] covers.
 (double, double) _size(List<double> box) => (box[2] - box[0], box[3] - box[1]);
 
@@ -100,32 +121,35 @@ void main() {
   final cells = _Cells();
 
   group('MarkerSet', () {
-    test('two quads per marker, drawn by z order, then south in front', () {
-      final set = MarkerSet()
-        ..update(const [
-          MapPin(position: LatLng(52.50, 13.40), zIndex: 1),
-          MapPin(position: LatLng(52.52, 13.40), label: 'North'),
-          MapPin(position: LatLng(52.51, 13.40), label: 'South'),
-        ], cells);
-      expect(set.length, 3);
-      expect(set.quads.count, 6);
-      expect(set.rebuildNeeded, isTrue);
-      // The north one, then the south one, then the one with z order 1.
-      expect(set.drawOrder, [1, 2, 0]);
-      expect(set.indices.take(6), [2 * 4, 2 * 4 + 2, 2 * 4 + 1, 9, 10, 11]);
-      expect(set.sprites.map((s) => s.text), ['', 'North', 'South']);
-      // A pin stands on its tip; its text hangs under it.
-      final sprite = set.sprites[1];
-      expect(sprite.icon!.anchorY, 30);
-      expect(sprite.icon!.kind, LabelQuadKind.screen);
-      expect((sprite.width, sprite.height), (50, 20));
-      expect(sprite.anchorY, 0, reason: 'the text starts at the tip');
-      expect(sprite.overlap, isTrue);
-      // Corners of the icon: x right, y up from the anchor, kind 0.
-      final corners = set.quads.corners;
-      expect(corners.sublist(0, 3), [-10, 30, 0]);
-      expect(corners.sublist(9, 12), [10, 0, 0]);
-    });
+    test(
+      'two quads per marker with texts, drawn by z order, then south in front',
+      () {
+        final set = MarkerSet()
+          ..update(const [
+            MapPin(position: LatLng(52.50, 13.40), zIndex: 1),
+            MapPin(position: LatLng(52.52, 13.40), label: 'North'),
+            MapPin(position: LatLng(52.51, 13.40), label: 'South'),
+          ], cells);
+        expect(set.length, 3);
+        expect(set.quads.count, 6);
+        expect(set.rebuildNeeded, isTrue);
+        // The north one, then the south one, then the one with z order 1.
+        expect(set.drawOrder, [1, 2, 0]);
+        expect(set.indices.take(6), [2 * 4, 2 * 4 + 2, 2 * 4 + 1, 9, 10, 11]);
+        expect(set.sprites.map((s) => s.text), ['', 'North', 'South']);
+        // A pin stands on its tip; its text hangs under it.
+        final sprite = set.sprites[1];
+        expect(sprite.icon!.anchorY, 30);
+        expect(sprite.icon!.kind, LabelQuadKind.screen);
+        expect((sprite.width, sprite.height), (50, 20));
+        expect(sprite.anchorY, 0, reason: 'the text starts at the tip');
+        expect(sprite.overlap, isTrue);
+        // Corners of the icon: x right, y up from the anchor, kind 0.
+        final corners = set.quads.corners;
+        expect(corners.sublist(0, 3), [-10, 30, 0]);
+        expect(corners.sublist(9, 12), [10, 0, 0]);
+      },
+    );
 
     test('a change of one marker writes that marker only', () {
       final pins = [
@@ -149,10 +173,10 @@ void main() {
       expect(set.quads.positions, positions);
       for (var c = 0; c < before.length; c += 4) {
         final quad = c ~/ 16;
-        // The opacity of both quads of the second marker.
+        // The opacity of the second marker.
         expect(
           set.quads.colors[c],
-          quad == 2 || quad == 3 ? 0.5 : before[c],
+          quad == 1 ? 0.5 : before[c],
           reason: 'quad $quad',
         );
       }
@@ -175,6 +199,135 @@ void main() {
       ], cells);
       expect(set.drawOrder, [0, 3, 2, 1]);
       expect(set.rebuildNeeded, isTrue, reason: 'new indices');
+    });
+
+    test('markers without texts have one quad each', () {
+      const plain = [
+        MapPin(position: LatLng(52.50, 13.40)),
+        MapPin(position: LatLng(52.52, 13.40)),
+      ];
+      final set = MarkerSet()..update(plain, cells);
+      expect((set.quadsPerMarker, set.quads.count), (1, 2));
+      expect(set.indices, [4, 6, 5, 5, 6, 7, 0, 2, 1, 1, 2, 3]);
+      _sent(set);
+      // The first text gives all of them a second one ...
+      set.update([
+        plain[0],
+        const MapPin(position: LatLng(52.52, 13.40), label: 'North'),
+      ], cells);
+      expect((set.quadsPerMarker, set.quads.count), (2, 4));
+      expect(set.rebuildNeeded, isTrue);
+      expect(set.indices.length, 4 * 6);
+      _sent(set);
+      // ... and the last one that goes takes it away.
+      set.update(plain, cells);
+      expect((set.quadsPerMarker, set.quads.count), (1, 2));
+      expect(set.rebuildNeeded, isTrue);
+      expect(set.indices.length, 2 * 6);
+    });
+
+    test('markers that only move keep their pictures as they are', () {
+      const pins = [
+        MapPin(position: LatLng(52.50, 13.40), rotation: 10),
+        MapPin(position: LatLng(52.52, 13.40), rotation: 20),
+      ];
+      final set = MarkerSet()..update(pins, cells);
+      _sent(set);
+      final sprite = set.sprites[1];
+      set.update(
+        [pins[0], const MapPin(position: LatLng(52.521, 13.40), rotation: 40)],
+        cells,
+        glideSeconds: 0,
+      );
+      expect(set.rebuildNeeded, isFalse, reason: 'the same order');
+      expect((set.positionsDirty, set.directionsDirty), (true, true));
+      expect((set.shapesDirty, set.colorsDirty), (false, false));
+      expect(set.sprites[1], same(sprite));
+      final (x, z) = _sceneOf(set, const LatLng(52.521, 13.40));
+      final (qx, _, qz) = _at(set, 1);
+      expect(qx, closeTo(x, 1));
+      expect(qz, closeTo(z, 1));
+      expect(sprite.icon!.rotate, 40);
+    });
+
+    test('ids that change places in the list keep their markers', () {
+      MapPin pin(int id) =>
+          MapPin(position: LatLng(52 + id * 0.01, 13.4), id: id);
+      final set = MarkerSet()
+        ..update([for (var i = 0; i < 6; i++) pin(i)], cells);
+      for (var i = 0; i < 6; i++) {
+        set.shown[i] = 1;
+      }
+      set
+        ..placed()
+        ..advance(1);
+      for (final ids in [
+        [5, 4, 3, 2, 1, 0],
+        [0, 2, 4, 6],
+        [6, 1, 0],
+        [0, 0, 1],
+        <int>[],
+        [3],
+      ]) {
+        set.update([for (final id in ids) pin(id)], cells);
+        expect(set.length, ids.length);
+        expect(set.isGliding, isFalse, reason: '$ids: every id at its place');
+        for (var i = 0; i < ids.length; i++) {
+          expect(set.pinAt(i).id, ids[i]);
+          final (x, z) = _sceneOf(set, pin(ids[i]).position);
+          final (qx, _, qz) = _at(set, i);
+          expect(qx, closeTo(x, 1));
+          expect(qz, closeTo(z, 1));
+        }
+        // Further south is drawn later, of one place the later in the list.
+        final order = List.generate(ids.length, (i) => i)
+          ..sort((a, b) {
+            final south = ids[b].compareTo(ids[a]);
+            return south != 0 ? south : a.compareTo(b);
+          });
+        expect(set.drawOrder, order);
+      }
+    });
+
+    test('a marker without a place breaks nothing', () {
+      final set = MarkerSet()
+        ..update(const [
+          MapPin(position: _berlin),
+          MapPin(position: LatLng(double.nan, 13.4)),
+          MapPin(position: LatLng(90, 0)),
+          MapPin(position: LatLng(-90, 0)),
+        ], cells);
+      expect(set.drawOrder.toSet(), {0, 1, 2, 3});
+      expect(set.drawOrder.last, 3);
+    });
+
+    test('sorting by key is stable, for all kinds of keys', () {
+      final random = math.Random(7);
+      for (final most in [1, 2, 300, 5000, 1 << 24, 0xFFFFFFFF]) {
+        for (final n in [0, 1, 2, 777]) {
+          final keys = Uint32List.fromList([
+            for (var i = 0; i < n; i++) (random.nextDouble() * most).floor(),
+          ]);
+          final sorted = List.generate(n, (i) => i)
+            ..sort((a, b) {
+              final byKey = keys[a].compareTo(keys[b]);
+              return byKey != 0 ? byKey : a.compareTo(b);
+            });
+          expect(sortedByKey(keys), sorted, reason: '$n keys up to $most');
+          // From another order: equal keys keep that one.
+          final from = Int32List.fromList(sorted.reversed.toList());
+          final place = Int32List(n);
+          for (var i = 0; i < n; i++) {
+            place[from[i]] = i;
+          }
+          final again = [...sorted]
+            ..sort((a, b) {
+              final byKey = keys[a].compareTo(keys[b]);
+              return byKey != 0 ? byKey : place[a].compareTo(place[b]);
+            });
+          expect(sortedByKey(keys, from), again);
+        }
+      }
     });
 
     test('a moved marker glides there and turns the short way', () {
@@ -314,12 +467,15 @@ void main() {
     });
 
     test('markers stand on the ground, also while they glide', () {
-      final set = MarkerSet()..update(const [MapPin(position: _berlin)], cells);
+      final set = MarkerSet()
+        ..update(const [MapPin(position: _berlin, label: 'Bus')], cells);
       expect(set.setHeights((x, z) => 42), isTrue);
       expect(_at(set, 0).$2, 42);
       expect(set.sprites[0].y, 42);
       expect(set.setHeights((x, z) => 42.001), isFalse);
-      set.update(const [MapPin(position: LatLng(52.53, 13.41))], cells);
+      set.update(const [
+        MapPin(position: LatLng(52.53, 13.41), label: 'Bus'),
+      ], cells);
       set.advanceGlides(0.1, heightAt: (x, z) => 7);
       expect(_at(set, 0).$2, 7);
       expect(_at(set, 1).$2, 7, reason: 'the text too');
@@ -328,7 +484,7 @@ void main() {
     test('a flat marker lies on the ground, turned or pointing north', () {
       final set = MarkerSet()
         ..update(const [
-          MapPin(position: _berlin, flat: true),
+          MapPin(position: _berlin, flat: true, label: 'Car'),
           MapPin(position: _berlin, flat: true, rotation: 90),
         ], cells);
       expect(set.sprites[0].icon!.kind, LabelQuadKind.ground);
@@ -394,7 +550,11 @@ void main() {
       for (var i = 0; i < 60; i++) {
         frame();
       }
-      expect(set.shown[0], 0, reason: 'out of view');
+      expect(
+        LabelPlacer.measure(set.sprites[0], 0, 0, viewport),
+        isNull,
+        reason: 'out of view',
+      );
       // ... drives 300 pixels into it: less than the view is wide, so it
       // glides.
       final inside = viewport.screenToLatLng(const Offset(200, 300))!;
@@ -415,6 +575,147 @@ void main() {
       );
       expect(set.shown[0], 1, reason: 'markers always show');
       expect(set.quads.colors[3], 1, reason: 'its fade');
+    });
+  });
+
+  group('markers in the placement, in the quick way', () {
+    // A name every 25 pixels, under markers of every kind.
+    final names = [
+      for (var y = 0; y < 24; y++)
+        for (var x = 0; x < 32; x++) ('$x $y', x * 25.0, y * 25.0),
+    ];
+
+    /// The names that show under [pins], and what `measure` says they cover.
+    (Set<String>, Set<String>) placed(List<MapPin> pins, MapViewport viewport) {
+      final center = WebMercator.project(viewport.camera.center);
+      final set = MarkerSet()
+        ..rebase(center.x, center.y)
+        ..update(pins, cells);
+      LabelSprite name(String text, double x, double y) {
+        final at = viewport.screenToScene(Offset(x, y))!;
+        return LabelSprite(
+          text: text,
+          x: at.x,
+          z: at.z,
+          rank: 0,
+          width: 4,
+          height: 4,
+          anchorX: 2,
+          anchorY: 2,
+          u0: 0,
+          v0: 0,
+          u1: 0,
+          v1: 0,
+          padding: 0,
+        );
+      }
+
+      final labels = [for (final (text, x, y) in names) name(text, x, y)];
+      final under = _Names(labels);
+      LabelPlacement().frame(
+        [LayerLabels()..add(set, 0, 0), LayerLabels()..add(under, 0, 0)],
+        viewport,
+        1 / 60,
+      );
+      final boxes = <List<double>>[
+        for (final sprite in set.sprites)
+          ?LabelPlacer.measure(sprite, 0, 0, viewport)?.boxes,
+      ];
+      bool free(LabelSprite label) {
+        final box = LabelPlacer.measure(label, 0, 0, viewport)!.boxes;
+        for (final other in boxes) {
+          for (var b = 0; b < other.length; b += 4) {
+            if (box[0] < other[b + 2] &&
+                box[2] > other[b] &&
+                box[1] < other[b + 3] &&
+                box[3] > other[b + 1]) {
+              return false;
+            }
+          }
+        }
+        return true;
+      }
+
+      return (
+        {
+          for (var i = 0; i < labels.length; i++)
+            if (under.shown[i] == 1) labels[i].text,
+        },
+        {
+          for (final label in labels)
+            if (free(label)) label.text,
+        },
+      );
+    }
+
+    for (final pitch in [0.0, 40.0]) {
+      test('they keep the room that measure gives them, tilted $pitch', () {
+        final viewport = MapViewport(
+          MapCamera(center: _berlin, zoom: 15, bearing: 30, pitch: pitch),
+          const Size(800, 600),
+        );
+        final random = math.Random(3);
+        final (shown, free) = placed([
+          for (var i = 0; i < 60; i++)
+            MapPin(
+              position: viewport.screenToLatLng(
+                Offset(
+                  random.nextDouble() * 900 - 50,
+                  random.nextDouble() * 700 - 50,
+                ),
+              )!,
+              label: i % 3 == 0 ? 'Text' : null,
+              rotation: i % 4 == 1 ? i * 6.0 : null,
+              flat: i % 4 == 2,
+            ),
+        ], viewport);
+        expect(free.length, inExclusiveRange(200, names.length));
+        expect(free.difference(shown), isEmpty);
+        expect(shown.difference(free), isEmpty);
+      });
+    }
+
+    test('a quick look never misses what covers a point', () {
+      final viewport = MapViewport(
+        const MapCamera(center: _berlin, zoom: 15, bearing: 30, pitch: 55),
+        const Size(800, 600),
+      );
+      final center = WebMercator.project(_berlin);
+      final random = math.Random(5);
+      final set = MarkerSet()
+        ..rebase(center.x, center.y)
+        ..update([
+          for (var i = 0; i < 200; i++)
+            MapPin(
+              position: viewport.screenToLatLng(
+                Offset(random.nextDouble() * 800, random.nextDouble() * 600),
+              )!,
+              label: i.isEven ? 'Text' : null,
+              rotation: i % 3 == 1 ? i * 5.0 : null,
+              flat: i % 5 == 2,
+            ),
+        ], cells);
+      var covered = 0, skipped = 0;
+      for (var k = 0; k < 300; k++) {
+        final point = Offset(
+          random.nextDouble() * 800,
+          random.nextDouble() * 600,
+        );
+        for (final sprite in set.sprites) {
+          final may = LabelPlacer.mayCover(sprite, 0, 0, viewport, point, 2);
+          final measured = LabelPlacer.measure(sprite, 0, 0, viewport);
+          final covers =
+              measured != null && LabelPlacer.covers(measured, point, 2);
+          if (covers) {
+            covered++;
+            expect(may, isTrue);
+          } else if (!may) {
+            skipped++;
+          }
+        }
+      }
+      expect(covered, greaterThan(100));
+      expect(skipped, greaterThan(300 * 200 * 0.8), reason: 'it saves work');
     });
   });
 

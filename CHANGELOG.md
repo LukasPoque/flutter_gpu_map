@@ -69,6 +69,10 @@
   tiles are made.
 * Fixed: two fingers side by side that moved up or down turned the map
   instead of tilting it when the left finger was down first.
+* Markers without clusters are drawn faster: a layer of markers without texts
+  takes half the vertices, markers that did not change cost nothing when the
+  layer is built again, and markers over an image map are placed without
+  measuring each one.
 
 ## 0.2.0
 
