@@ -211,6 +211,16 @@ Flutter 3.47 or a later version is necessary.
    `android.permission.INTERNET` permission. macOS uses the
    `com.apple.security.network.client` entitlement.
 
+4. Optional, for Windows computers with two GPUs: use the fast GPU. Without
+   this step, Windows can select the slow GPU in the processor. Add this line
+   to `windows/runner/main.cpp`, after `set_enable_flutter_gpu`:
+
+   ```cpp
+   project.set_gpu_preference(flutter::GpuPreference::HighPerformancePreference);
+   ```
+
+   The fast GPU uses more battery power on a laptop.
+
 A build hook compiles the shaders of the map during the build of your
 application. If Flutter GPU is not available, the widget shows its
 background color and a short note.
