@@ -12,10 +12,15 @@ Linux, and Windows.
 
 The widget draws all map content on the GPU with the
 [flutter_scene](https://github.com/bdero/flutter_scene) 3D engine. One widget
-shows vector maps, image maps, 3D buildings, terrain, and 3D Tiles in one
-scene.
+shows vector maps, image maps, 3D buildings, terrain, 3D Tiles, and Gaussian
+splats in one scene.
 
-![The map as 3D Tiles, as terrain with contour lines, as a city with 3D buildings, and as a globe](doc/images/tour.webp)
+![A bridge as Gaussian splats in 3D Tiles, 200,000 markers, moving markers, terrain with contour lines, a city with 3D buildings, and a globe](doc/images/tour.webp)
+
+The scan of the bridge uses the
+[Stillwater Lift Bridge photo set](https://huggingface.co/datasets/Matt1up/stillwater-lift-bridge-photogrammetry)
+by Matt1Up ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). A plain
+surface replaces the water in the scan.
 
 Try the [live demo](https://lukaspoque.github.io/flutter_gpu_map/) in your browser.
 
