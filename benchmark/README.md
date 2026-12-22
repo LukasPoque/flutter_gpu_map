@@ -34,6 +34,7 @@ process of its own, warms up for three seconds and is measured after that.
 | `lines` | That many lines of 100 points each |
 | `track` | One line with that many points |
 | `polygons` | That many areas with an outline |
+| `splats` | A hill of that many Gaussian splats in a tilted view that turns (`gpu` only) |
 
 The app itself takes the same words (`map=gpu scene=lines n=1000`), and
 `picture=file.png` for a picture of the last frame, `still=1` for a camera
@@ -86,6 +87,10 @@ Everything in view, same computer:
 | lines | 10 000 (1 000 000 points) | 87 |
 | track | 1 000 000 | 88 |
 | polygons | 30 000 | 64 (3.3 GB) |
+| splats | 100 000 | 131 |
+| splats | 500 000 | 97 |
+| splats | 1 000 000 | 78 |
+| splats | 2 000 000 | 53 (1 GB) |
 
 * The graphics chip is the limit, not the UI thread, which needs about a
   millisecond per frame.

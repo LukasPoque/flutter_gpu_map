@@ -23,8 +23,15 @@ class GpuMapScene extends StatefulWidget {
 }
 
 class _GpuMapSceneState extends State<GpuMapScene> {
-  static MapCamera _camera(Pose pose) =>
-      MapCamera(center: LatLng(pose.lat, pose.lng), zoom: pose.zoom);
+  // Splats are for tilted views, and are sorted anew when the view turns.
+  MapCamera _camera(Pose pose) => widget.data.scene == 'splats'
+      ? MapCamera(
+          center: LatLng(middle.lat, middle.lng),
+          zoom: pose.zoom + 1.5,
+          pitch: 60,
+          bearing: (pose.lng - middle.lng) * 1500,
+        )
+      : MapCamera(center: LatLng(pose.lat, pose.lng), zoom: pose.zoom);
 
   late final _controller = MapController(camera: _camera(widget.pose.value));
   late final _tiles = RasterTileLayer(
@@ -110,6 +117,16 @@ class _GpuMapSceneState extends State<GpuMapScene> {
                 borderColor: const Color(0xFF2E7D32),
                 borderWidth: 2,
               ),
+          ],
+        ),
+      ],
+      'splats' => [
+        ModelLayer(
+          models: [
+            MapModel(
+              source: ModelSource.bytes(data.splats),
+              position: LatLng(middle.lat, middle.lng),
+            ),
           ],
         ),
       ],
