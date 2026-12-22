@@ -85,6 +85,10 @@ More start parameters:
 | `drag=1` | The red marker (a widget) and, with `markers=`, the violet marker on the Brandenburg Gate (on the GPU) can be dragged. |
 | `popup=1` | A tap on the vector map opens a popup with what was tapped (`MapPopup`). |
 | `models=1` | Six 3D models of a truck on Pariser Platz (`ModelLayer`), from one glTF file: the Cesium Milk Truck of the glTF sample models, © Cesium, CC BY 4.0. They face different ways; one stands 25 m up and leans into a turn; one is twice as large, 60 m above sea level. Drag the truck in front of the Brandenburg Gate. A tap shows what was hit. |
+| `splats=1` | A scan of a statue as Gaussian splats on the field of Berlin's old airport (`ModelLayer` with an `.spz` file of 18 MB): the horned lizard of the [SPZ](https://github.com/nianticlabs/spz) samples, © Niantic, MIT. It can be dragged. |
+| `tiles=splats` | With `demo=tiles3d`: a radio mast as Gaussian splats from 3D Tiles, a test file of CesiumJS (Apache 2.0). |
+| `tileset=<url>` | With `demo=tiles3d`: the 3D Tiles tileset at that address of a `tileset.json`. |
+| `model=<url>,<url>` | 3D models or files of Gaussian splats (`.glb`, `.gltf`, `.spz`, `.ply`, `.splat`), side by side where the map starts; `up=6` lifts them by 6 m, `scale=2` makes them twice as large. |
 | `snapshot=1` | Prints the size of a picture of the first view that is completely drawn (`MapController.snapshot`). |
 | `location=1` | A made-up walk around the Tiergarten as the location of the user (`UserLocationLayer`), with a button that makes the camera follow it. |
 | `features=1` | Prints how many features of each style layer are drawn, whenever a view is drawn (`renderedFeatures`). |
