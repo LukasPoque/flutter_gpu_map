@@ -11,6 +11,7 @@ import 'package:flutter/scheduler.dart';
 import 'fm_scene.dart';
 import 'gpu_scene.dart';
 import 'scene_data.dart';
+import 'world_app.dart';
 
 /// Runs one scene in one of the two map packages, moves the camera along a
 /// fixed path and writes how long the frames took. See the README.
@@ -22,6 +23,11 @@ Future<void> main(List<String> args) async {
       if (arg.split('=') case [final key, final value]) key: value,
   };
   WidgetsFlutterBinding.ensureInitialized();
+  // Scenes of 3D Tiles, which come from a server.
+  if (options.containsKey('server')) {
+    runApp(WorldBenchmark(options: options));
+    return;
+  }
   final data = await SceneData.make(
     scene: options['scene'] ?? 'tiles',
     count: int.parse(options['n'] ?? '1000'),

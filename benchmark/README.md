@@ -15,7 +15,8 @@ dart tool/run.dart                                    # all scenes, both maps
 dart tool/run.dart maps=gpu scenes=markers:100000 seconds=6
 ```
 
-Leave the computer alone meanwhile, on mains power. Every scene runs in a
+Leave the computer alone meanwhile, on mains power: on battery the driver of
+the graphics card holds the frames at 30 a second. Every scene runs in a
 process of its own, warms up for three seconds and is measured after that.
 
 | Option | |
@@ -47,6 +48,41 @@ graphics card.
 `dart tool/profile.dart map=gpu scene=markers n=10000` lists the functions
 that take the time of the UI thread; `at=setup` looks at the first seconds,
 `under=name` shows who calls a function.
+
+## 3D Tiles
+
+```powershell
+dart tool/run3d.dart card=fast                        # all scenes
+dart tool/run3d.dart scenes=time:mesh,time:points:1000000 mbit=20
+```
+
+The tiles come from a server on this computer that answers like one far
+away: after 40 ms, at 50 megabits a second. It has a made-up city, 4 km wide,
+as a photogrammetry (a tree of textured meshes, 3 200 triangles and a picture
+of 512 pixels each), and a building site in it, 256 m wide, captured in twelve
+months as meshes, point clouds and Gaussian splats.
+
+| Scene | Measures |
+| --- | --- |
+| `flight` | A flight of 1.5 km over the city in 15 seconds, everything new, then once more with all of it in the cache |
+| `on:mesh`, `on:points:1000000`, `on:splats:1000000` | A capture of the site on top of the city, and the camera turns around it |
+| `time:mesh`, `time:points:1000000`, `time:splats:1000000` | A time slider: from month to month, each as soon as the one before is there; the same months again; then twelve months in three seconds, twice |
+| `look:mesh`, ... | Nothing: for a picture |
+
+A change of the month is timed in the app: how long the place was empty, when
+the first of the new capture was drawn, and when all of it was, with the city
+around it pressed down.
+
+| Option | |
+| --- | --- |
+| `mbit`, `latency` | The line to the server: 50 megabits a second, 40 ms |
+| `cache` | `0`: the map without a cache |
+| `months` | How many captures: 12 |
+| `save`, `pictures` | A file for the results as JSON, a folder for a picture of the end of each scene |
+| `files`, `base` | Captures of your own, on Google's Photorealistic 3D Tiles with `base=google`; see the comment of `tool/run3d.dart` |
+
+The files of the made-up world are kept in `build/world`. A scene that needs
+files that are not there yet runs again when they are made.
 
 ## Results
 
