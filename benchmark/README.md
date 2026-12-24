@@ -112,6 +112,48 @@ Windows 11, Intel Core i9-11900H, its Intel UHD graphics, 2560 × 1440 pixels
 at 165 Hz (no map can be faster than that), Flutter 3.50.3, flutter_map 8.4.
 The numbers of two runs differ by a few percent.
 
+### 3D Tiles
+
+The graphics card (`card=fast`), an NVIDIA RTX 3070 Laptop:
+
+| Scene | fps | p99 ms | longest ms | first view s | MB |
+| --- | --: | --: | --: | --: | --: |
+| flight | 149 | 14 | 17 | 4.7 | 1294 |
+| flight, from the cache | 158 | 12 | 20 | 4.7 | 1341 |
+| on:mesh | 158 | 11 | 92 | 5.2 | 883 |
+| on:points:1000000 | 164 | 9 | 17 | 6.1 | 1044 |
+| on:splats:1000000 | 124 | 20 | 217 | 7.5 | 988 |
+
+| Scene | new month s | same month again s | fps | p99 ms | empty % | incomplete % |
+| --- | --: | --: | --: | --: | --: | --: |
+| time:mesh | 0.7 | 0.52 | 63 | 60 | 10 | 66 |
+| time:points:1000000 | 2.5 | 0.51 | 35 | 47 | 13 | 83 |
+| time:splats:1000000 | 1.9 | 0.86 | 37 | 89 | 5 | 90 |
+
+*New month* and *same month again* are the times until all of a capture is
+drawn, the first with 50 megabits a second, the second from the cache. The
+other columns are those of twelve months in three seconds: the frames, and how
+much of the time the site is empty or a part of the capture is missing.
+
+The Intel UHD graphics of the processor:
+
+| Scene | fps | p99 ms | longest ms | first view s | MB |
+| --- | --: | --: | --: | --: | --: |
+| flight | 134 | 20 | 27 | 4.4 | 2822 |
+| flight, from the cache | 137 | 21 | 31 | 4.4 | 2894 |
+| on:mesh | 125 | 25 | 170 | 4.8 | 1881 |
+| on:points:1000000 | 65 | 50 | 55 | 6.1 | 2253 |
+| on:splats:1000000 | 12 | 397 | 397 | 10.3 | 1944 |
+
+| Scene | new month s | same month again s | fps | p99 ms | empty % | incomplete % |
+| --- | --: | --: | --: | --: | --: | --: |
+| time:mesh | 0.7 | 0.55 | 60 | 58 | 14 | 74 |
+| time:points:1000000 | 2.5 | 0.62 | 30 | 61 | 13 | 83 |
+| time:splats:1000000 | 2.6 | 1.39 | 21 | 215 | 18 | 77 |
+
+The times and the fps of two runs differ by up to 10 %, the p99 and the longest
+frames by up to a quarter.
+
 ## Limits
 
 Everything in view, same computer:
