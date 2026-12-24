@@ -4159,9 +4159,11 @@ followed by a new one.
 [flutter_map](https://pub.dev/packages/flutter_map), moves the camera along
 the same path and writes how long the frames took. Its README says how to
 run it and has the results. `tool/run.dart` runs all scenes in both maps,
-each in a process of its own, `tool/profile.dart` lists the functions that
-take the time of the UI thread. Measure profile builds only, with nothing
-else running.
+each in a process of its own, `tool/run3d.dart` the scenes of 3D Tiles (a
+flight over a city, captures on top of it, a time slider through twelve of
+them) from a server with the speed of a real one, `tool/profile.dart` lists
+the functions that take the time of the UI thread. Measure profile builds
+only, on mains power, with nothing else running.
 
 What to know before changing something for speed:
 

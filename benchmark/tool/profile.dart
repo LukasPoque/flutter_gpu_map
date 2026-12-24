@@ -7,7 +7,9 @@ import 'dart:io';
 ///     dart tool/profile.dart map=gpu scene=markers n=10000 [at=setup] [exe=path]
 ///
 /// `at=setup` looks at the first seconds instead of the moving camera,
-/// `under=name` prints who calls the function with that name.
+/// `under=name` prints who calls the function with that name. For a scene of
+/// 3D Tiles run `tool/world/server.dart` first and add `server=address` and
+/// `wait=20000`: how many milliseconds after its start to look at the app.
 Future<void> main(List<String> args) async {
   final options = {
     for (final arg in args)
@@ -67,7 +69,9 @@ Future<void> main(List<String> args) async {
   }
 
   // The camera starts to move after three seconds.
-  await Future<void>.delayed(Duration(milliseconds: setup ? 2800 : 4000));
+  await Future<void>.delayed(
+    Duration(milliseconds: setup ? 2800 : int.parse(options['wait'] ?? '4000')),
+  );
   final vm = await call('getVM');
   final isolate = (vm['isolates']! as List).cast<Map<String, Object?>>().first;
   final id = isolate['id']! as String;

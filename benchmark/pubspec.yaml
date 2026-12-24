@@ -15,6 +15,7 @@ dependencies:
   latlong2: ^0.10.1
 
 dev_dependencies:
+  image: ^4.13.1
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
