@@ -9,6 +9,7 @@ import 'package:vector_math/vector_math.dart';
 
 import '../cache/cache_control.dart';
 import '../camera/map_camera.dart';
+import '../camera/map_controller.dart';
 import '../camera/map_viewport.dart';
 import '../geo/lat_lng.dart';
 import '../geo/web_mercator.dart';
@@ -113,8 +114,12 @@ typedef _Access = ({Uri server, Map<String, String> headers});
 class _TilesSurface implements MapGroundSurface, ChangingGround {
   _TilesSurface(this._renderer);
 
+  // One count for all of them: the ground of the map may become another
+  // layer, or another capture of a timeline, from one frame to the next.
+  static int _changes = 0;
+
   @override
-  int groundChange = 0;
+  int groundChange = ++_changes;
 
   // The tiles the heights were last read from.
   int _tiles = 0;
@@ -127,7 +132,7 @@ class _TilesSurface implements MapGroundSurface, ChangingGround {
     }
     if (signature != _tiles) {
       _tiles = signature;
-      groundChange++;
+      groundChange = ++_changes;
     }
   }
 
@@ -352,6 +357,10 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   /// shown: it then does without what only the eye needs.
   bool isHidden = false;
 
+  /// Takes where the tileset is once it is loaded, in place of the layer: a
+  /// timeline moves the camera only once for all its captures.
+  void Function(Tileset3DInfo info)? onInfo;
+
   /// How many files are on their way.
   int get activeLoads => _activeLoads + (_rootLoad.isLoading ? 1 : 0);
 
@@ -461,11 +470,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     if (!showsSameTiles(oldLayer, layer)) {
       _reset();
       _loadRoot();
-    } else if (oldLayer.replaceBelow != layer.replaceBelow ||
-        oldLayer.cutBelow != layer.cutBelow ||
-        oldLayer.footprintInset != layer.footprintInset ||
-        oldLayer.heightOffset != layer.heightOffset ||
-        !listEquals(oldLayer.footprint, layer.footprint)) {
+    } else if (!clearsSame(oldLayer, layer)) {
       // Raised or lowered, the layer sits differently on those below, and
       // on those above.
       _cutVersion++;
@@ -491,6 +496,15 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
           // The features are read while a tile loads.
           (before.keepsFeatures || !after.keepsFeatures) &&
           mapEquals(before.headers, after.headers);
+
+  /// Whether the layers [before] and [after], of the same tiles, clear the
+  /// same in the layers below them.
+  static bool clearsSame(Tiles3DLayer before, Tiles3DLayer after) =>
+      before.replaceBelow == after.replaceBelow &&
+      before.cutBelow == after.cutBelow &&
+      before.footprintInset == after.footprintInset &&
+      before.heightOffset == after.heightOffset &&
+      listEquals(before.footprint, after.footprint);
 
   void _requestFrame() {
     if (isAttached) host.requestFrame();
@@ -648,19 +662,22 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     // A new session is nothing new to the app.
     if (_refreshed) return;
     final info = loaded.info;
-    if (layer.moveCameraOnLoad) {
-      final size = host.controller.size;
-      host.controller.jumpTo(
-        MapCamera(
-          center: info.center,
-          zoom: info.zoomToFit(size?.shortestSide ?? 600),
-          pitch: 55,
-          bearing: host.controller.camera.bearing,
-        ),
-      );
-    }
+    final onInfo = this.onInfo;
+    if (onInfo != null) return onInfo(info);
+    if (layer.moveCameraOnLoad) lookAt(info, host.controller);
     layer.onLoaded?.call(info);
   }
+
+  /// Moves the camera of [controller] to the tileset at [info].
+  static void lookAt(Tileset3DInfo info, MapController controller) =>
+      controller.jumpTo(
+        MapCamera(
+          center: info.center,
+          zoom: info.zoomToFit(controller.size?.shortestSide ?? 600),
+          pitch: 55,
+          bearing: controller.camera.bearing,
+        ),
+      );
 
   /// Works out what this layer clears in the layers below it: the outline
   /// the layer states, or else the ground its own models cover, which is
@@ -1071,7 +1088,10 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     }
     _trimming.add(tile);
     try {
-      final (:meshes, complete: _, others: _) = _meshesOf(holder, before: before);
+      final (:meshes, complete: _, others: _) = _meshesOf(
+        holder,
+        before: before,
+      );
       final work = cuts.isEmpty
           ? null
           : await _background.run(
@@ -1138,7 +1158,9 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       _updateCutout();
     }
     if (!isHidden) _unseen.clear();
-    _coversView = _selection.select(root);
+    // What has failed for now is not waited for, when there is something else.
+    _coversView =
+        _selection.select(root) || _requests.isEmpty && _visible.isNotEmpty;
     _isComplete = _requests.isEmpty;
     if (_outlinePending) _findOutline(root);
 

@@ -952,7 +952,7 @@ class _GpuMapState extends State<GpuMap>
   }
 
   void _reportHover(MapLayerRenderer renderer, MapHit? hit) =>
-      renderer.layer.handleHover(hit, _controller);
+      renderer.reportHover(hit);
 
   /// Asks the layers that want it what the mouse is over now.
   void _updateHover(MapViewport viewport) {

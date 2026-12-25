@@ -83,6 +83,13 @@ class Tiles3DTimelineRenderer extends MapLayerRenderer<Tiles3DTimelineLayer> {
   double _time = 0;
   bool _loading = true;
 
+  // Whether the camera was moved to the first capture that was asked for and
+  // loaded, if that wants it to.
+  bool _isPlaced = false;
+
+  // The capture that was told that the mouse is over it.
+  _Capture? _hovered;
+
   // What the layers below leave out, and the areas of the captures it was made
   // of.
   List<MapCutout> _ground = const [];
@@ -149,6 +156,8 @@ class Tiles3DTimelineRenderer extends MapLayerRenderer<Tiles3DTimelineLayer> {
         ?..update(each);
     }
     before.forEach(_drop);
+    // Captures of another place.
+    if (after.every((capture) => capture == null)) _isPlaced = false;
     _captures = [
       for (final (i, each) in wanted.indexed) after[i] ?? _Capture(this, each),
     ];
@@ -160,7 +169,7 @@ class Tiles3DTimelineRenderer extends MapLayerRenderer<Tiles3DTimelineLayer> {
     final renderer = capture.renderer;
     if (renderer == null) return;
     capture
-      ..size = renderer.gpuBytes
+      ..noteSize()
       ..renderer = null
       ..needsFrame = true;
     node.remove(renderer.node);
@@ -171,7 +180,9 @@ class Tiles3DTimelineRenderer extends MapLayerRenderer<Tiles3DTimelineLayer> {
   Tiles3DRenderer _rendererOf(_Capture capture) {
     final existing = capture.renderer;
     if (existing != null) return existing;
-    final renderer = capture.renderer = _create(capture.layer)..order = order;
+    final renderer = capture.renderer = _create(capture.layer)
+      ..order = order
+      ..onInfo = capture.takeInfo;
     renderer.node.visible = false;
     node.add(renderer.node);
     return renderer..attach(capture);
@@ -181,6 +192,8 @@ class Tiles3DTimelineRenderer extends MapLayerRenderer<Tiles3DTimelineLayer> {
   void frame(MapFrame frame) {
     _time += frame.deltaSeconds;
     final viewport = frame.viewport;
+    // What the layers below have seen in this frame.
+    final cutoutsBefore = cutouts;
     final view = (viewport.camera, viewport.size);
     if (view != _viewOf) {
       _viewOf = view;
@@ -207,8 +220,13 @@ class Tiles3DTimelineRenderer extends MapLayerRenderer<Tiles3DTimelineLayer> {
       _loading = false;
     } else {
       final renderer = _draw(wanted, frame, loads: Tiles3DRenderer.usualLoads);
-      if (renderer.isComplete) wanted.wasComplete = true;
       final waits = !identical(wanted, _shown) && _shown != null;
+      if (wanted.info case final info? when !_isPlaced) {
+        _isPlaced = true;
+        if (wanted.layer.moveCameraOnLoad) {
+          Tiles3DRenderer.lookAt(info, host.controller);
+        }
+      }
       if (!waits ||
           renderer.isComplete ||
           renderer.coversView && (wanted.wasComplete || _waited >= _patience)) {
@@ -221,11 +239,18 @@ class Tiles3DTimelineRenderer extends MapLayerRenderer<Tiles3DTimelineLayer> {
       }
       _loading = renderer.isLoading;
     }
-    final planned = _planned();
+    final budget = layer.maxBytes ?? Tiles3DTimelineLayer.defaultMaxBytes;
+    final (:order, :fixed) = _order();
+    final planned = _planned(order, fixed, budget);
     _loadAhead(frame, wanted, planned);
     _warm(viewport);
-    _keepWithin(layer.maxBytes ?? Tiles3DTimelineLayer.defaultMaxBytes);
+    _keepWithin(budget, order.skip(fixed).toList());
     _makeGround(planned);
+    if (!listEquals(cutouts, cutoutsBefore)) {
+      // The layers below come to know in the next frame.
+      _loading = true;
+      host.requestFrame();
+    }
 
     final shown = _shown;
     if (!identical(before, shown) &&
@@ -241,11 +266,27 @@ class Tiles3DTimelineRenderer extends MapLayerRenderer<Tiles3DTimelineLayer> {
   }
 
   void _show(_Capture? capture) {
+    if (capture == null) _told = null;
+    if (!identical(capture, _hovered)) _hover(null, null);
     if (identical(capture, _shown)) return;
     _shown?.renderer?.node.visible = false;
     capture?.renderer?.node.visible = true;
     _shown = capture;
   }
+
+  /// Tells [capture] that the mouse is over it at [hit], and the one it was
+  /// over before that it has left.
+  void _hover(_Capture? capture, MapHit? hit) {
+    final before = _hovered;
+    _hovered = capture;
+    if (before != null && !identical(before, capture)) {
+      before.layer.handleHover(null, host.controller);
+    }
+    capture?.layer.handleHover(hit, host.controller);
+  }
+
+  @override
+  void reportHover(MapHit? hit) => _hover(hit == null ? null : _shown, hit);
 
   /// Lets [capture] look at the view of [frame] and ask for what it needs,
   /// with up to [loads] files on their way.
@@ -272,28 +313,41 @@ class Tiles3DTimelineRenderer extends MapLayerRenderer<Tiles3DTimelineLayer> {
         ),
       );
     capture.drawnAt = _time;
-    if (renderer.knowsCutouts) capture.cutouts = renderer.cutouts;
+    if (renderer.isComplete) {
+      capture
+        ..wasComplete = true
+        ..noteSize();
+    }
+    if (renderer.knowsCutouts) capture.takeCutouts(renderer.cutouts);
     return renderer;
   }
 
-  /// The captures worth having now, most wanted first.
-  List<_Capture> _planned() {
-    if (_captures.isEmpty) return const [];
-    var order = [
+  /// All captures, the most wanted first. The first [fixed] of them are kept
+  /// whatever they take: the one that is asked for and the one on screen.
+  ({List<_Capture> order, int fixed}) _order() {
+    final fixed = {?_wanted, ?_shown};
+    if (_captures.isEmpty) return (order: const [], fixed: 0);
+    final all = {
+      ...fixed,
       for (final place in captureOrder(
         _captures.length,
         _lastIndex.clamp(0, _captures.length - 1),
         direction: _direction,
       ))
         _captures[place],
-    ];
-    final preload = layer.preload;
-    if (preload != null) order = order.take(1 + preload).toList();
-    final budget = layer.maxBytes ?? Tiles3DTimelineLayer.defaultMaxBytes;
-    final fit = capturesThatFit([
-      for (final capture in order) capture.sizeOnGpu,
-    ], budget);
-    return order.sublist(0, fit);
+    };
+    return (order: all.toList(), fixed: fixed.length);
+  }
+
+  /// The captures worth having now: those of [order], of which the first
+  /// [fixed] are there anyway, that fit into [budget].
+  List<_Capture> _planned(List<_Capture> order, int fixed, int budget) {
+    final fit = capturesThatFit(
+      [for (final capture in order) capture.sizeOnGpu],
+      budget,
+      always: fixed,
+    );
+    return order.sublist(0, math.min(fit, fixed + (layer.preload ?? fit)));
   }
 
   /// Loads the captures of [planned] around the one that is [wanted], once that
@@ -340,7 +394,6 @@ class Tiles3DTimelineRenderer extends MapLayerRenderer<Tiles3DTimelineLayer> {
         loads: active + math.max(free, 0),
         isHidden: true,
       );
-      if (drawn.isComplete) capture.wasComplete = true;
       free -= drawn.activeLoads - active;
     }
     if (isMore) host.requestFrame();
@@ -377,8 +430,11 @@ class Tiles3DTimelineRenderer extends MapLayerRenderer<Tiles3DTimelineLayer> {
           geometry.isWarmingUp = true;
           _warmingSplats.add(geometry);
         }
+        // Without the place and the size it has in its tile, so it is made a
+        // speck, which cannot reach into the view.
         warmUp.add(
           Node()
+            ..scale = Vector3.all(1e-6)
             ..frustumCulled = false
             ..mesh = mesh,
         );
@@ -391,27 +447,18 @@ class Tiles3DTimelineRenderer extends MapLayerRenderer<Tiles3DTimelineLayer> {
     host.requestFrame();
   }
 
-  /// Lets captures go until the others fit into [budget], the least wanted
-  /// ones first.
-  void _keepWithin(int budget) {
+  /// Lets the last of [others] go until all captures fit into [budget].
+  ///
+  /// The order is that of [_planned], which counts at least what every one of
+  /// them takes now: so none is dropped here to be loaded again there.
+  void _keepWithin(int budget, List<_Capture> others) {
     var sum = _gpuBytes;
-    if (sum <= budget) return;
-    final order = captureOrder(
-      _captures.length,
-      _lastIndex.clamp(0, _captures.length - 1),
-      direction: _direction,
-    );
-    for (final place in order.reversed) {
-      final capture = _captures[place];
+    for (final capture in others.reversed) {
+      if (sum <= budget) return;
       final renderer = capture.renderer;
-      if (renderer == null ||
-          identical(capture, _shown) ||
-          identical(capture, _wanted)) {
-        continue;
-      }
+      if (renderer == null) continue;
       sum -= renderer.gpuBytes;
       _drop(capture);
-      if (sum <= budget) return;
     }
   }
 
@@ -436,16 +483,17 @@ class Tiles3DTimelineRenderer extends MapLayerRenderer<Tiles3DTimelineLayer> {
             !(capture.renderer?.isLoading ?? true),
       );
       if (!isAllKnown) return;
-      // An area more than there has to be does no harm.
-      if (_groundOf.containsAll(areas)) return;
+      if (areas.length == _groundOf.length && _groundOf.containsAll(areas)) {
+        return;
+      }
     }
     _join(areas);
   }
 
   Future<void> _join(Set<List<MapCutout>> areas) async {
     final all = [for (final area in areas) ...area];
-    if (areas.length == 1) {
-      _ground = areas.single;
+    if (areas.length <= 1) {
+      _ground = all;
       _groundOf = areas;
       return;
     }
@@ -521,25 +569,57 @@ class _Capture implements MapLayerHost {
   /// is asked for.
   bool wasComplete = false;
 
-  /// The size it had when it was dropped.
-  int? size;
+  // The size it had when all of a view was there, or else the last time.
+  CaptureSize _size = (bytes: 0, isAll: false);
+
+  /// Where it is, once its tileset was loaded.
+  Tileset3DInfo? info;
 
   /// The areas it clears in the layers below, once they are known. They stay
   /// known when it is dropped.
   List<MapCutout>? cutouts;
 
-  /// About how much memory it takes, or will take, on the GPU; null when
-  /// nothing is known about that.
-  int? get sizeOnGpu {
+  // The areas as its renderer has them.
+  List<MapCutout>? _found;
+
+  /// About how much memory it takes on the GPU, or will take.
+  CaptureSize get sizeOnGpu {
     final renderer = this.renderer;
-    if (renderer == null) return size;
-    if (renderer.isComplete) return renderer.gpuBytes;
-    final before = size;
-    return before == null ? null : math.max(before, renderer.gpuBytes);
+    if (renderer == null) return _size;
+    final bytes = renderer.gpuBytes;
+    if (renderer.isComplete) return (bytes: bytes, isAll: true);
+    return (
+      bytes: math.max(_size.bytes, bytes),
+      // One that failed takes no more than it does.
+      isAll: _size.isAll || !renderer.isLoading && !renderer.coversView,
+    );
+  }
+
+  /// Remembers how much it takes, for when it is dropped.
+  void noteSize() => _size = sizeOnGpu;
+
+  /// Takes the areas that its renderer worked out. A capture that is loaded
+  /// again clears what it did before: the layers below then stay as they are.
+  void takeCutouts(List<MapCutout> found) {
+    if (identical(found, _found)) return;
+    _found = found;
+    final known = cutouts;
+    if (known == null || !sameCutouts(known, found)) cutouts = found;
+  }
+
+  /// Tells the app that the tileset is loaded, the first time.
+  void takeInfo(Tileset3DInfo info) {
+    final isNew = this.info == null;
+    this.info = info;
+    if (isNew) layer.onLoaded?.call(info);
   }
 
   void update(Tiles3DLayer newLayer) {
+    final before = layer;
     layer = newLayer;
+    if (renderer == null && !Tiles3DRenderer.clearsSame(before, newLayer)) {
+      cutouts = null;
+    }
     renderer?.updateLayer(newLayer);
     needsFrame = true;
   }

@@ -16,18 +16,28 @@ List<int> captureOrder(int count, int wanted, {int direction = 1}) {
   ];
 }
 
+/// What a capture takes in memory as far as it is known: [bytes] in all when
+/// [isAll], and else at least.
+typedef CaptureSize = ({int bytes, bool isAll});
+
 /// How many captures, from the first on, fit into [budget] together. [sizes]
-/// holds what each of them takes, null for one that is not known yet: it is
-/// taken to be like the others. The first one always counts.
-int capturesThatFit(List<int?> sizes, int budget) {
-  final known = [for (final size in sizes) ?size];
+/// holds what each of them takes; one that is not known in all is taken to be
+/// like the others. While none is known, one after the other is loaded. The
+/// first [always] of them count whatever they take.
+int capturesThatFit(List<CaptureSize> sizes, int budget, {int always = 0}) {
+  final known = [
+    for (final (:bytes, :isAll) in sizes)
+      if (isAll) bytes,
+  ];
   final usual = known.isEmpty
-      ? 0
+      ? null
       : known.reduce((sum, size) => sum + size) ~/ known.length;
   var sum = 0;
-  for (final (i, size) in sizes.indexed) {
-    sum += size ?? usual;
-    if (i > 0 && sum > budget) return i;
+  for (final (i, (:bytes, :isAll)) in sizes.indexed) {
+    sum += isAll ? bytes : math.max(bytes, usual ?? 0);
+    if (i < always) continue;
+    if (sum > budget) return i;
+    if (!isAll && usual == null) return i + 1;
   }
   return sizes.length;
 }

@@ -7,6 +7,7 @@ import 'dart:ui' show Offset, Size;
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 import 'package:flutter_gpu_map/src/render/background.dart';
 import 'package:flutter_gpu_map/src/splats/splat_sorter.dart';
+import 'package:flutter_gpu_map/src/tiles3d/cutout.dart' show sameCutouts;
 import 'package:flutter_gpu_map/src/tiles3d/ecef.dart';
 import 'package:flutter_gpu_map/src/tiles3d/mesh_work.dart';
 import 'package:flutter_gpu_map/src/tiles3d/tiles3d_renderer.dart';
@@ -28,8 +29,9 @@ final _y = WebMercator.yFromLat(_munich.latitude);
 final _unit = 1 / math.cos(_munich.latitude * math.pi / 180);
 
 /// A tileset at [_munich]: a coarse tile, and a fine one in its place unless
-/// it is [flat].
-String _tileset({bool flat = false}) {
+/// it is [flat]. With [adds] the coarse tile is the only child of a root that
+/// has no models and keeps its children beside it.
+String _tileset({bool flat = false, bool adds = false}) {
   const volume = {
     'box': [0, 0, 0, 20, 0, 0, 0, 20, 0, 0, 0, 20],
   };
@@ -42,11 +44,19 @@ String _tileset({bool flat = false}) {
         _munich.longitude * math.pi / 180,
         0,
       ),
-      'refine': 'REPLACE',
-      'geometricError': flat ? 0 : 1000,
+      'refine': adds ? 'ADD' : 'REPLACE',
+      'geometricError': flat && !adds ? 0 : 1000,
       'boundingVolume': volume,
-      'content': {'uri': 'coarse.glb'},
-      if (!flat)
+      if (!adds) 'content': {'uri': 'coarse.glb'},
+      if (adds)
+        'children': [
+          {
+            'geometricError': 0,
+            'boundingVolume': volume,
+            'content': {'uri': 'coarse.glb'},
+          },
+        ],
+      if (!flat && !adds)
         'children': [
           {
             'geometricError': 0,
@@ -81,6 +91,12 @@ class _Captures extends LoadingHost {
 
   /// Whether all tilesets have a single tile.
   set flat(bool value) => _server.flat = value;
+
+  /// The captures whose models hang under a root without any.
+  Set<int> get adding => _server.adding;
+
+  /// How far the models of a capture reach, when not 4 meters.
+  Map<int, double> get halves => _server.halves;
 
   bool isOverModels = false;
 
@@ -136,18 +152,29 @@ class _Server {
   final asked = <String>[];
   final missing = <String>{};
   final gates = <String, Completer<void>>{};
+  final adding = <int>{};
+  final halves = <int, double>{};
   bool flat = false;
 
   Future<http.Response> answer(http.Request request) async {
     final path = request.url.path;
+    final place = int.parse(path.split('/')[1]);
     asked.add(path);
     await gates[path]?.future;
     if (missing.contains(path)) return http.Response('', 404);
-    if (path.endsWith('.json')) return http.Response(_tileset(flat: flat), 200);
+    if (path.endsWith('.json')) {
+      return http.Response(
+        _tileset(flat: flat, adds: adding.contains(place)),
+        200,
+      );
+    }
     // Each capture lies a meter higher than the one before, and further east.
-    final place = int.parse(path.split('/')[1]);
     return http.Response.bytes(
-      splatField(height: 2.0 + place, half: 4, east: place.toDouble()),
+      splatField(
+        height: 2.0 + place,
+        half: halves[place] ?? 4,
+        east: place.toDouble(),
+      ),
       200,
     );
   }
@@ -195,14 +222,23 @@ void main() {
     });
 
     test('keeps to the memory there is', () {
-      expect(capturesThatFit([10, 10, 10], 30), 3);
-      expect(capturesThatFit([10, 10, 10], 29), 2);
+      CaptureSize all(int bytes) => (bytes: bytes, isAll: true);
+      CaptureSize some(int bytes) => (bytes: bytes, isAll: false);
+      final three = [all(10), all(10), all(10)];
+      expect(capturesThatFit(three, 30), 3);
+      expect(capturesThatFit(three, 29), 2);
+      expect(capturesThatFit(three, 5), 0);
       // The one that is asked for is loaded whatever it takes.
-      expect(capturesThatFit([100, 1], 10), 1);
-      // One that is not known is taken to be like the others.
-      expect(capturesThatFit([10, null, 20, null], 60), 4);
-      expect(capturesThatFit([10, null, 20, null], 59), 3);
-      expect(capturesThatFit([null, null], 0), 2);
+      expect(capturesThatFit([all(100), all(1)], 10, always: 1), 1);
+      expect(capturesThatFit([all(100), all(100)], 10, always: 2), 2);
+      // One that is not known is taken to be like the others, but no smaller
+      // than what is there of it.
+      expect(capturesThatFit([all(10), some(0), all(20), some(3)], 60), 4);
+      expect(capturesThatFit([all(10), some(0), all(20), some(3)], 59), 3);
+      expect(capturesThatFit([all(10), some(30)], 39), 1);
+      // One after the other while none is known.
+      expect(capturesThatFit([some(0), some(0), some(0)], 10), 1);
+      expect(capturesThatFit([some(0), some(0)], 10, always: 1), 2);
       expect(capturesThatFit(const [], 0), 0);
     });
   });
@@ -274,6 +310,32 @@ void main() {
       expect(joinCutouts(const []), isEmpty);
       final single = _square();
       expect(joinCutouts([single]), [same(single)]);
+    });
+
+    test('is the same when it is made again', () {
+      expect(
+        sameCutouts([_square(floor: double.nan)], [_square(floor: double.nan)]),
+        isTrue,
+      );
+      final square = [_square(floor: 1)];
+      expect(sameCutouts(square, [_square(floor: 1)]), isTrue);
+      for (final other in [
+        <MapCutout>[],
+        [_square(floor: 2)],
+        [_square()],
+        [_square(floor: 1, east: 1)],
+        [_square(floor: 1), _square(floor: 1)],
+        [
+          MapCutout(
+            square.single.outline,
+            holes: [square.single.outline],
+            floor: square.single.floor,
+          ),
+        ],
+      ]) {
+        expect(sameCutouts(square, other), isFalse);
+        expect(sameCutouts(other, square), isFalse);
+      }
     });
 
     test('is in one piece across the antimeridian', () {
@@ -574,6 +636,363 @@ void main() {
         renderer.cutouts.single.floor!.at(_x, _y) / _unit,
         closeTo(1.8, 0.15),
       );
+    });
+
+    /// How much one flat capture takes on the GPU.
+    Future<int> sizeOfOne(_Captures host) async {
+      final one = host.show(
+        Tiles3DTimelineLayer(captures: [host.capture(9)], index: 0),
+      );
+      await host.settle(one);
+      final size = one.debugGpuBytes;
+      expect(size, greaterThan(1000));
+      host.asked.clear();
+      return size;
+    }
+
+    /// Draws until [renderer] rests, which it has to, and checks that nothing
+    /// was downloaded more than [times] times.
+    Future<void> expectRest(
+      _Captures host,
+      Tiles3DTimelineRenderer renderer, {
+      int times = 1,
+    }) async {
+      await host.settle(renderer);
+      final asked = host.asked.length;
+      for (var i = 0; i < 40; i++) {
+        host.frames = 0;
+        host.draw(renderer);
+        await pumpEventQueue();
+      }
+      expect(host.frames, 0);
+      expect(host.asked, hasLength(asked));
+      for (final path in host.asked.toSet()) {
+        expect(
+          host.asked.where((each) => each == path).length,
+          lessThanOrEqualTo(times),
+          reason: path,
+        );
+      }
+    }
+
+    test('loads ahead within the memory while none is shown', () async {
+      final host = _Captures()..flat = true;
+      final size = await sizeOfOne(host);
+      Tiles3DTimelineLayer none({int? maxBytes, int? preload}) =>
+          Tiles3DTimelineLayer(
+            captures: host.captures(4),
+            index: null,
+            maxBytes: maxBytes,
+            preload: preload,
+          );
+      final small = host.show(none(maxBytes: size ~/ 2));
+      await expectRest(host, small);
+      expect(small.debugKept, isEmpty);
+
+      host.asked.clear();
+      final two = host.show(none(maxBytes: size * 5 ~/ 2));
+      await expectRest(host, two);
+      expect(two.debugKept, [0, 1]);
+      expect(two.debugShown, isNull);
+
+      host.asked.clear();
+      await expectRest(host, host.show(none(preload: 0)));
+      expect(host.asked, isEmpty);
+      await expectRest(host, host.show(none(preload: 2)));
+      expect(host.askedOf(1), 2);
+      expect(host.askedOf(2), 0);
+    });
+
+    test('drops nothing only to load it again', () async {
+      final host = _Captures()..flat = true;
+      final size = await sizeOfOne(host);
+      // One is much larger than the others, which shows when it is there.
+      host.halves[1] = 7;
+      final large = host.show(
+        Tiles3DTimelineLayer(
+          captures: host.captures(5),
+          index: 0,
+          maxBytes: 5 * size,
+        ),
+      );
+      await expectRest(host, large, times: 2);
+      expect(large.debugKept, containsAll([0, 1]));
+      expect(large.debugGpuBytes, lessThanOrEqualTo(5 * size));
+
+      // The one on screen, far away in the timeline, takes its part while
+      // another one cannot be loaded.
+      host
+        ..halves.clear()
+        ..asked.clear()
+        ..missing.add('/6/tileset.json');
+      final captures = host.captures(9);
+      Tiles3DTimelineLayer at(int index) => Tiles3DTimelineLayer(
+        captures: captures,
+        index: index,
+        maxBytes: size * 5 ~/ 2,
+      );
+      final renderer = host.show(at(0));
+      await host.settle(renderer);
+      host.asked.clear();
+      renderer.updateLayer(at(6));
+      await expectRest(host, renderer, times: 2);
+      expect(renderer.debugShown, 0);
+      expect(renderer.debugGpuBytes, lessThanOrEqualTo(size * 5 ~/ 2));
+    });
+
+    test('moves the camera to the first capture only', () async {
+      final host = _Captures()..flat = true;
+      final loaded = <int>[];
+      final gate = host.gates['/1/tileset.json'] = Completer();
+      final captures = [
+        for (var i = 0; i < 3; i++)
+          Tiles3DLayer(
+            url: 'https://site.test/$i/tileset.json',
+            moveCameraOnLoad: true,
+            onLoaded: (_) => loaded.add(i),
+          ),
+      ];
+      final renderer = host.show(
+        Tiles3DTimelineLayer(captures: captures, index: 0),
+      );
+      await host.settle(renderer);
+      final fitted = host.controller.camera;
+      expect(fitted.pitch, 55);
+      expect(loaded, [0, 2]);
+
+      const user = MapCamera(center: _munich, zoom: 18, pitch: 20);
+      host.controller.jumpTo(user);
+      gate.complete();
+      await host.settle(renderer);
+      expect(loaded, [0, 2, 1]);
+      expect(host.controller.camera, user);
+      for (final index in [1, 2]) {
+        renderer.updateLayer(
+          Tiles3DTimelineLayer(captures: captures, index: index, maxBytes: 0),
+        );
+        await host.settle(renderer);
+      }
+      renderer.updateLayer(
+        Tiles3DTimelineLayer(captures: captures, index: 0, maxBytes: 0),
+      );
+      await host.settle(renderer);
+      expect(renderer.debugShown, 0);
+      // Loaded anew, which is nothing new to the app.
+      expect(host.askedOf(0), greaterThan(2));
+      expect(loaded, [0, 2, 1]);
+      expect(host.controller.camera, user);
+
+      // Captures of another place.
+      renderer.updateLayer(
+        Tiles3DTimelineLayer(
+          captures: [
+            Tiles3DLayer(
+              url: 'https://site.test/7/tileset.json',
+              moveCameraOnLoad: true,
+            ),
+          ],
+          index: 0,
+        ),
+      );
+      await host.settle(renderer);
+      expect(host.controller.camera, fitted);
+    });
+
+    test('never shows a capture of which nothing is there', () async {
+      final host = _Captures()
+        ..flat = true
+        ..adding.add(1);
+      final gate = host.gates['/1/coarse.glb'] = Completer();
+      final captures = host.captures(2);
+      Tiles3DTimelineLayer at(int index) =>
+          Tiles3DTimelineLayer(captures: captures, index: index, preload: 0);
+      final renderer = host.show(at(0));
+      await host.settle(renderer);
+      renderer.updateLayer(at(1));
+      for (var i = 0; i < 40; i++) {
+        host.draw(renderer);
+        await pumpEventQueue();
+        expect(renderer.debugShown, 0);
+      }
+      gate.complete();
+      await host.settle(renderer);
+      expect(renderer.debugShown, 1);
+      expect(renderer.debugVisibleTiles, 1);
+    });
+
+    test('shows a capture of which a part cannot be loaded', () async {
+      final host = _Captures()..missing.add('/1/coarse.glb');
+      final captures = host.captures(2);
+      Tiles3DTimelineLayer at(int index) =>
+          Tiles3DTimelineLayer(captures: captures, index: index);
+      final renderer = host.show(at(0));
+      await host.settle(renderer);
+      renderer.updateLayer(at(1));
+      await host.settle(renderer);
+      expect(renderer.debugShown, 1);
+      expect(renderer.debugVisibleTiles, 1);
+    });
+
+    test('tells of a capture again after none was shown', () async {
+      final host = _Captures()..flat = true;
+      final shown = <int>[];
+      final captures = host.captures(2);
+      final renderer = host.show(
+        Tiles3DTimelineLayer(captures: captures, index: 0, onShown: shown.add),
+      );
+      await host.settle(renderer);
+      for (final index in [null, 0]) {
+        renderer.updateLayer(
+          Tiles3DTimelineLayer(
+            captures: captures,
+            index: index,
+            onShown: shown.add,
+          ),
+        );
+        host.draw(renderer);
+      }
+      expect(shown, [0, 0]);
+    });
+
+    test('waits until the layers below have made room', () async {
+      final host = _Captures()
+        ..flat = true
+        ..isOverModels = true;
+      final captures = host.captures(2);
+      Tiles3DTimelineLayer at(int index) => Tiles3DTimelineLayer(
+        captures: captures,
+        index: index,
+        sharedGround: false,
+      );
+      final renderer = host.show(at(0));
+      await host.settle(renderer);
+      expect(renderer.isLoading, isFalse);
+      host.frames = 0;
+      renderer.updateLayer(at(1));
+      final before = renderer.cutouts;
+      host
+        ..frames = 0
+        ..draw(renderer);
+      // They have seen what was there before this frame.
+      expect(renderer.cutouts, isNot(same(before)));
+      expect(renderer.isLoading, isTrue);
+      expect(host.frames, greaterThan(0));
+      host.draw(renderer);
+      expect(renderer.isLoading, isFalse);
+    });
+
+    test('gives back the ground of captures that are gone', () async {
+      final host = _Captures()
+        ..flat = true
+        ..isOverModels = true;
+      final renderer = host.show(
+        Tiles3DTimelineLayer(captures: host.captures(3), index: 2),
+      );
+      await host.settle(renderer);
+      double floor() => renderer.cutouts.single.floor!.at(_x, _y) / _unit;
+      expect(floor(), closeTo(1.8, 0.15));
+      renderer.updateLayer(
+        Tiles3DTimelineLayer(captures: host.captures(3).sublist(1), index: 1),
+      );
+      await host.settle(renderer);
+      expect(floor(), closeTo(2.8, 0.15));
+      renderer.updateLayer(
+        Tiles3DTimelineLayer(
+          captures: [
+            for (final capture in host.captures(3).sublist(1))
+              Tiles3DLayer(url: capture.url, replaceBelow: false),
+          ],
+          index: 1,
+        ),
+      );
+      await host.settle(renderer);
+      expect(renderer.cutouts, isEmpty);
+    });
+
+    test('keeps the ground when a capture is loaded again', () async {
+      final host = _Captures()..flat = true;
+      final size = await sizeOfOne(host);
+      host.isOverModels = true;
+      final captures = host.captures(4);
+      Tiles3DTimelineLayer at(int index) => Tiles3DTimelineLayer(
+        captures: captures,
+        index: index,
+        maxBytes: size * 5 ~/ 2,
+      );
+      final renderer = host.show(at(0));
+      await host.settle(renderer);
+      for (var i = 1; i < 4; i++) {
+        renderer.updateLayer(at(i));
+        await host.settle(renderer);
+      }
+      final ground = renderer.cutouts;
+      expect(ground, hasLength(1));
+      host.asked.clear();
+      for (final i in [2, 1, 0, 1, 2, 3]) {
+        renderer.updateLayer(at(i));
+        await host.settle(renderer);
+        expect(renderer.cutouts, same(ground));
+      }
+      expect(host.asked, isNotEmpty);
+    });
+
+    test('tells the capture that was left that the mouse is gone', () async {
+      final host = _Captures()..flat = true;
+      final hovered = <(int, bool)>[];
+      final captures = [
+        for (var i = 0; i < 3; i++)
+          Tiles3DLayer(
+            url: 'https://site.test/$i/tileset.json',
+            onHover: (hit) => hovered.add((i, hit != null)),
+          ),
+      ];
+      Tiles3DTimelineLayer at(int index) =>
+          Tiles3DTimelineLayer(captures: captures, index: index);
+      final renderer = host.show(at(0));
+      await host.settle(renderer);
+      MapHit hit() =>
+          renderer.hitTest(host.controller.viewport!, const Offset(400, 300))!;
+      renderer
+        ..reportHover(hit())
+        ..reportHover(hit());
+      expect(hovered, [(0, true), (0, true)]);
+      hovered.clear();
+      renderer.updateLayer(at(1));
+      host.draw(renderer);
+      expect(hovered, [(0, false)]);
+      renderer
+        ..reportHover(hit())
+        ..reportHover(null)
+        ..reportHover(null);
+      expect(hovered, [(0, false), (1, true), (1, false)]);
+
+      // It is gone altogether.
+      renderer.reportHover(hit());
+      hovered.clear();
+      renderer.updateLayer(Tiles3DTimelineLayer(captures: const [], index: 0));
+      host.draw(renderer);
+      expect(hovered, [(1, false)]);
+    });
+
+    test('takes in what is loaded ahead without showing it', () async {
+      final host = _Captures()..flat = true;
+      final renderer = host.show(
+        Tiles3DTimelineLayer(captures: host.captures(3), index: 0),
+      );
+      var seen = 0;
+      for (var i = 0; i < 60; i++) {
+        host.draw(renderer);
+        await pumpEventQueue();
+        for (final node in renderer.node.children) {
+          if (node.name != 'warm up') continue;
+          for (final child in node.children) {
+            seen++;
+            // Whatever the size of the numbers in a file, it is a speck.
+            expect(child.globalTransform.getMaxScaleOnAxis(), lessThan(1e-5));
+          }
+        }
+      }
+      expect(seen, 2);
     });
 
     test('is tapped where the capture on screen is', () async {

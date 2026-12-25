@@ -251,3 +251,39 @@ class MapCutout {
     return (outline: local(outline), holes: [for (final h in holes) local(h)]);
   }
 }
+
+/// Whether [a] and [b] are the same areas with the same floors.
+bool sameCutouts(List<MapCutout> a, List<MapCutout> b) {
+  bool isSameFloor(MapCutoutFloor? a, MapCutoutFloor? b) {
+    if (identical(a, b)) return true;
+    if (a == null || b == null) return false;
+    if (a.mercatorX != b.mercatorX ||
+        a.mercatorY != b.mercatorY ||
+        a.east != b.east ||
+        a.north != b.north ||
+        a.cell != b.cell ||
+        a.columns != b.columns ||
+        a.heights.length != b.heights.length) {
+      return false;
+    }
+    for (var i = 0; i < a.heights.length; i++) {
+      final one = a.heights[i], other = b.heights[i];
+      // Cells without a floor hold NaN.
+      if (one != other && !(one.isNaN && other.isNaN)) return false;
+    }
+    return true;
+  }
+
+  bool isSame(MapCutout a, MapCutout b) =>
+      identical(a, b) ||
+      listEquals(a.outline, b.outline) &&
+          a.holes.length == b.holes.length &&
+          a.holes.indexed.every(
+            (hole) => listEquals(hole.$2, b.holes[hole.$1]),
+          ) &&
+          isSameFloor(a.floor, b.floor);
+
+  return identical(a, b) ||
+      a.length == b.length &&
+          a.indexed.every((each) => isSame(each.$2, b[each.$1]));
+}

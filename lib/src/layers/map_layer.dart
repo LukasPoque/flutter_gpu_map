@@ -237,6 +237,10 @@ abstract class MapLayerRenderer<T extends MapLayer> {
   @internal
   bool get isPlaying => false;
 
+  /// Tells the layer that the mouse is over it at [hit], or has left it.
+  @internal
+  void reportHover(MapHit? hit) => layer.handleHover(hit, host.controller);
+
   /// Whether edges of triangles show in what this layer draws, so that the
   /// map has to smooth them (multisampling, which costs much on a graphics
   /// chip without memory of its own). True by default. A layer that draws
