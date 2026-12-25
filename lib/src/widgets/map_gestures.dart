@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -158,6 +159,12 @@ class _MapGesturesState extends State<MapGestures> {
   bool _rotating = false;
   bool _orbit = false;
   bool _trackpad = false;
+
+  /// Where the mouse pointer was when two fingers came down on a trackpad.
+  Offset _trackpadAt = Offset.zero;
+
+  /// Whether the gesture on a trackpad of Windows has turned out to zoom.
+  bool _trackpadZooms = false;
   int _buttons = 0;
   int _pointers = 0;
   _TwoFingerMode _mode = _TwoFingerMode.undecided;
@@ -282,6 +289,30 @@ class _MapGesturesState extends State<MapGestures> {
     }
   }
 
+  void _onPanZoomStart(PointerPanZoomStartEvent event) {
+    _trackpad = true;
+    _trackpadAt = event.localPosition;
+    _trackpadZooms = false;
+  }
+
+  /// Whether the fingers of [details] zoom on a trackpad of Windows, where a
+  /// zoom is one about the pointer and nothing else.
+  ///
+  /// Windows tells how the content has moved, as a scale about its top left
+  /// corner and a shift. A zoom about the pointer has a shift as well, away
+  /// from that corner, which is not a move of the fingers: taken for one, it
+  /// would zoom the map about a place twice as far from the corner. How much
+  /// of the shift the fingers made cannot be told apart, so none of it counts
+  /// from the first change of the scale on, as in browsers.
+  bool _zoomsOnWindows(ScaleUpdateDetails details) {
+    if (!_trackpad ||
+        kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.windows) {
+      return false;
+    }
+    return _trackpadZooms |= (details.scale - 1).abs() > 1e-4;
+  }
+
   void _onScaleStart(ScaleStartDetails details) {
     final keyboard = HardwareKeyboard.instance;
     final dragAt = widget.dragAt;
@@ -322,7 +353,8 @@ class _MapGesturesState extends State<MapGestures> {
       angle - (angle / (2 * math.pi)).roundToDouble() * 2 * math.pi;
 
   void _onScaleUpdate(ScaleUpdateDetails details) {
-    final focal = details.localFocalPoint;
+    final zoomsOnly = _zoomsOnWindows(details);
+    final focal = zoomsOnly ? _trackpadAt : details.localFocalPoint;
     final itemDrag = _itemDrag;
     if (itemDrag != null) {
       _lastFocal = focal;
@@ -371,7 +403,9 @@ class _MapGesturesState extends State<MapGestures> {
 
     // While the camera follows the user's location, two fingers zoom and
     // turn around it and do not pan.
-    if (_on.drag && _controller.followMode == MapFollowMode.none) {
+    if (_on.drag &&
+        !zoomsOnly &&
+        _controller.followMode == MapFollowMode.none) {
       _controller.drag(_lastFocal, focal);
     }
     if (_on.pinchZoom && details.scale > 0 && _lastScale > 0) {
@@ -542,7 +576,7 @@ class _MapGesturesState extends State<MapGestures> {
         onPointerUp: _onPointerUp,
         onPointerCancel: _onPointerUp,
         onPointerHover: _onPointerHover,
-        onPointerPanZoomStart: (_) => _trackpad = true,
+        onPointerPanZoomStart: _onPanZoomStart,
         onPointerSignal: enabled ? _onPointerSignal : null,
         child: RawGestureDetector(
           key: ValueKey(_epoch),
