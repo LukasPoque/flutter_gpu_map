@@ -21,6 +21,11 @@
 * A point of a point cloud takes 16 bytes on the GPU instead of 312.
 * Gaussian splats show once they are sorted, not in the wrong order for a
   moment, and two isolates sort all of them instead of one for each tile.
+* On Windows the graphics card gets the next picture before it is done with the
+  last one, so it draws up to half as many pictures again.
+* While the map moves, it is drawn without multisampling where the graphics chip
+  is too slow for it and where that helps: a chip in the processor draws Gaussian
+  splats three times as fast. A map at rest is drawn in full quality as before.
 * Fixed: credits that Cesium ion sends as pictures (its own and Google's) were
   missing in the credit line. A credit that several layers share is shown once,
   and `attributionBuilder` gets the credits one by one.

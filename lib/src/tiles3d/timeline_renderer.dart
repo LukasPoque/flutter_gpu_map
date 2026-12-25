@@ -66,6 +66,9 @@ class Tiles3DTimelineRenderer extends MapLayerRenderer<Tiles3DTimelineLayer> {
   // For how long [_wanted] has been asked for, in seconds, and which way the
   // timeline moved the last time.
   double _waited = 0;
+
+  // Whether another capture was asked for in the last frame.
+  bool _turned = false;
   int _direction = 1;
   int _lastIndex = 0;
 
@@ -191,6 +194,7 @@ class Tiles3DTimelineRenderer extends MapLayerRenderer<Tiles3DTimelineLayer> {
       _direction = index - _lastIndex;
       _lastIndex = index;
     }
+    _turned = !identical(wanted, _wanted) && _wanted != null;
     if (!identical(wanted, _wanted)) {
       _wanted = wanted;
       _waited = 0;
@@ -462,6 +466,9 @@ class Tiles3DTimelineRenderer extends MapLayerRenderer<Tiles3DTimelineLayer> {
 
   @override
   bool get isLoading => _loading || _groundBusy;
+
+  @override
+  bool get isPlaying => _turned;
 
   @override
   bool get hasHardEdges => _shown?.renderer?.hasHardEdges ?? false;
