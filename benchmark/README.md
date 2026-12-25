@@ -69,6 +69,9 @@ months as meshes, point clouds and Gaussian splats.
 | `time:mesh`, `time:points:1000000`, `time:splats:1000000` | A time slider: from month to month, each as soon as the one before is there; the same months again; then twelve months in three seconds, twice |
 | `look:mesh`, ... | Nothing: for a picture |
 
+The app counts new pictures, not frames: while the graphics chip is behind, the
+engine shows the last picture once more, and such a frame is none.
+
 A change of the month is timed in the app: how long the place was empty, when
 the first of the new capture was drawn, and when all of it was, with the city
 around it pressed down.
@@ -78,6 +81,8 @@ around it pressed down.
 | `mbit`, `latency` | The line to the server: 50 megabits a second, 40 ms |
 | `cache` | `0`: the map without a cache |
 | `months` | How many captures: 12 |
+| `timeline`, `preload`, `budget` | `timeline=0`: a `Tiles3DLayer` whose address changes instead of a `Tiles3DTimelineLayer`. How many captures that one loads ahead, and its memory in bytes: as many as fit into its default |
+| `exe` | Another build of the app, to compare two versions: in turns, since the graphics card clocks itself up and down |
 | `save`, `pictures` | A file for the results as JSON, a folder for a picture of the end of each scene |
 | `files`, `base` | Captures of your own, on Google's Photorealistic 3D Tiles with `base=google`; see the comment of `tool/run3d.dart` |
 
@@ -112,47 +117,71 @@ Windows 11, Intel Core i9-11900H, its Intel UHD graphics, 2560 × 1440 pixels
 at 165 Hz (no map can be faster than that), Flutter 3.50.3, flutter_map 8.4.
 The numbers of two runs differ by a few percent.
 
+This table and the one under *Limits* were measured before the app counted new
+pictures: they count every frame, also one that shows the last picture again
+because the graphics chip is behind.
+
 ### 3D Tiles
+
+New pictures per second, and the time from one to the next that 99 % of them
+stay under. *Before* is this package before the work on its speed in 3D, at
+commit `ccf57ba`.
 
 The graphics card (`card=fast`), an NVIDIA RTX 3070 Laptop:
 
-| Scene | fps | p99 ms | longest ms | first view s | MB |
-| --- | --: | --: | --: | --: | --: |
-| flight | 149 | 14 | 17 | 4.7 | 1294 |
-| flight, from the cache | 158 | 12 | 20 | 4.7 | 1341 |
-| on:mesh | 158 | 11 | 92 | 5.2 | 883 |
-| on:points:1000000 | 164 | 9 | 17 | 6.1 | 1044 |
-| on:splats:1000000 | 124 | 20 | 217 | 7.5 | 988 |
+| Scene | pictures/s | before | p99 ms | before | longest ms | before | first view s | before |
+| --- | --: | --: | --: | --: | --: | --: | --: | --: |
+| flight | **166** | 148 | 10 | 16 | 14 | 21 | 4.2 | 4.4 |
+| flight, from the cache | **163** | 146 | 12 | 19 | 20 | 27 | | |
+| on:mesh | **164** | 144 | 9 | 18 | 47 | 195 | 4.1 | 5.5 |
+| on:points:1000000 | **150** | 143 | 14 | 15 | 25 | 20 | 5.9 | 6.2 |
+| on:splats:1000000 | **117** | 91 | 23 | 26 | 26 | 225 | 5.0 | 7.4 |
 
-| Scene | new month s | same month again s | fps | p99 ms | empty % | incomplete % |
-| --- | --: | --: | --: | --: | --: | --: |
-| time:mesh | 0.7 | 0.52 | 63 | 60 | 10 | 66 |
-| time:points:1000000 | 2.5 | 0.51 | 35 | 47 | 13 | 83 |
-| time:splats:1000000 | 1.9 | 0.86 | 37 | 89 | 5 | 90 |
+A time slider through twelve months in three seconds, and one month after the
+other. Before, the app gave a `Tiles3DLayer` another address; now it has a
+`Tiles3DTimelineLayer`, which has loaded all twelve.
 
-*New month* and *same month again* are the times until all of a capture is
-drawn, the first with 50 megabits a second, the second from the cache. The
-other columns are those of twelve months in three seconds: the frames, and how
-much of the time the site is empty or a part of the capture is missing.
+| Scene | pictures/s | before | p99 ms | before | incomplete % | before | a loaded month s | before |
+| --- | --: | --: | --: | --: | --: | --: | --: | --: |
+| time:mesh | **165** | 38 | 8 | 78 | 0 | 70 | 0.012 | 0.54 |
+| time:points:1000000 | **142** | 20 | 13 | 87 | 0 | 83 | 0.013 | 0.53 |
+| time:splats:1000000 | **116** | 20 | 20 | 118 | 0 | 89 | 0.013 | 0.90 |
+
+*Incomplete* is how much of the time a part of the capture is missing. *A loaded
+month* is the time until all of a month is drawn that was shown before. The
+twelve captures take 329 MB (meshes), 192 MB (points) and 1020 MB (splats) on
+the graphics card, and are loaded 0.3, 25 and 14 seconds after the first view at
+50 megabits a second.
 
 The Intel UHD graphics of the processor:
 
-| Scene | fps | p99 ms | longest ms | first view s | MB |
-| --- | --: | --: | --: | --: | --: |
-| flight | 134 | 20 | 27 | 4.4 | 2822 |
-| flight, from the cache | 137 | 21 | 31 | 4.4 | 2894 |
-| on:mesh | 125 | 25 | 170 | 4.8 | 1881 |
-| on:points:1000000 | 65 | 50 | 55 | 6.1 | 2253 |
-| on:splats:1000000 | 12 | 397 | 397 | 10.3 | 1944 |
-
-| Scene | new month s | same month again s | fps | p99 ms | empty % | incomplete % |
+| Scene | pictures/s | before | p99 ms | before | first view s | before |
 | --- | --: | --: | --: | --: | --: | --: |
-| time:mesh | 0.7 | 0.55 | 60 | 58 | 14 | 74 |
-| time:points:1000000 | 2.5 | 0.62 | 30 | 61 | 13 | 83 |
-| time:splats:1000000 | 2.6 | 1.39 | 21 | 215 | 18 | 77 |
+| flight | **77** | 63 | 34 | 31 | 4.6 | 4.2 |
+| flight, from the cache | **79** | 63 | 33 | 33 | | |
+| on:mesh | **76** | 61 | 36 | 36 | 4.4 | 5.2 |
+| on:points:1000000 | **54** | 30 | 56 | 68 | 6.1 | 6.3 |
+| on:splats:1000000 | **21** | 6 | 187 | 325 | 11.3 | 11.5 |
 
-The times and the fps of two runs differ by up to 10 %, the p99 and the longest
-frames by up to a quarter.
+| Scene | pictures/s | before | p99 ms | before | incomplete % | before | a loaded month s | before |
+| --- | --: | --: | --: | --: | --: | --: | --: | --: |
+| time:mesh | **83** | 28 | 31 | 82 | 0 | 76 | 0.013 | 0.58 |
+| time:points:1000000 | **55** | 15 | 48 | 88 | 0 | 82 | 0.020 | 0.61 |
+| time:splats:1000000 | **19** | 12 | 369 | 267 | 0 | 76 | 0.016 | 1.49 |
+
+A million splats over a city are too much for this chip: it draws them, but not
+smoothly, and only 6 pictures a second while twelve such captures load.
+
+Points take less memory: on:points 953 MB instead of 1242 on the graphics card,
+and the process 785 MB instead of 1053.
+
+The numbers of two runs differ by up to 10 %, the p99 and the longest times by
+up to a quarter.
+
+Real captures on Google's Photorealistic 3D Tiles, on the graphics card, twelve
+months in three seconds: the Mud Creek landslide (USGS) as meshes, points and
+splats 165 pictures a second with a p99 of 9 to 12 ms, a site in Madeira (USGS)
+as splats 136 with a p99 of 20 ms. Another month is there after 13 to 16 ms.
 
 ## Limits
 

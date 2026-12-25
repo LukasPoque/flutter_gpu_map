@@ -24,9 +24,9 @@ Future<void> main(List<String> args) async {
   final maps = (options['maps'] ?? 'gpu,fm').split(',');
   final folder = Directory.systemTemp.createTempSync('map_benchmark');
   stdout.writeln(
-    '| scene | n | map | fps | UI p50 | UI p99 | raster p50 | raster p99 '
+    '| scene | n | map | fps | frames | UI p50 | UI p99 | raster p50 | raster p99 '
     '| frame p99 | worst UI at start | MB |\n'
-    '|---|---|---|---|---|---|---|---|---|---|---|',
+    '|---|---|---|---|---|---|---|---|---|---|---|---|',
   );
   for (final scene in (options['scenes'] ?? _scenes).split(',')) {
     final [name, count, ...rest] = scene.split(':');
@@ -67,7 +67,7 @@ Future<void> main(List<String> args) async {
       String number(String key) => (r[key]! as num).toStringAsFixed(0);
       stdout.writeln(
         '| $name${rest.isEmpty ? '' : ' x${rest.first}'} | $count | $map '
-        '| ${number('fps')} | ${of('ui', 'p50')} | ${of('ui', 'p99')} '
+        '| ${number('fps')} | ${number('frames')} | ${of('ui', 'p50')} | ${of('ui', 'p99')} '
         '| ${of('raster', 'p50')} | ${of('raster', 'p99')} '
         '| ${of('interval', 'p99')} | ${number('setUpWorstUi')} '
         '| ${number('memoryMb')} |',
