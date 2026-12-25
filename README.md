@@ -133,6 +133,22 @@ surface replaces the water in the scan.
 The statue is from the [SPZ samples](https://github.com/nianticlabs/spz) of
 Niantic (MIT License).
 
+### Captures of a place at different times
+
+Show how a place changes. Move a time slider through point clouds, 3D models,
+or Gaussian splats of the same place.
+
+![A landslide on the coast of California in ten captures from 1967 to 2018, on the Google 3D model](doc/images/timeline.webp)
+
+- One layer has all captures. It shows one of them.
+- The layer loads the adjacent captures before the user selects them. Then the
+  next capture shows in the next frame. The place does not become empty.
+- You set the memory limit for the loaded captures.
+- [Time slider](#time-slider) shows the code.
+
+The captures show the Mud Creek landslide. The data is from the
+[U.S. Geological Survey](https://doi.org/10.5066/P973FQ3M) (public domain).
+
 ### Your data
 
 | Lines and areas | Markers and clusters | Tap on a feature |
@@ -631,6 +647,46 @@ Tiles3DLayer(
 ```
 
 `MapController.hitTest` gives the same data for each point of the screen.
+
+### Time slider
+
+Use `Tiles3DTimelineLayer` for captures of the same place at different times.
+Each capture is a `Tiles3DLayer`: a point cloud, a 3D model, or Gaussian
+splats. Give the layer a new `index` to show a different capture:
+
+```dart
+GpuMap(
+  layers: [
+    const Tiles3DLayer.google(apiKey: '...'),
+    Tiles3DTimelineLayer(
+      captures: captures, // Keep this list in a field.
+      index: selected,
+      onShown: (index) => print('Capture $index is on the screen'),
+    ),
+  ],
+)
+
+Slider(
+  max: captures.length - 1,
+  divisions: captures.length - 1,
+  value: selected.toDouble(),
+  onChanged: (value) => setState(() => selected = value.round()),
+)
+```
+
+- The layer keeps captures in the memory of the GPU. The limit is 1.5 GB on
+  desktop computers and 400 MB on phones and on the web. Change it with
+  `maxBytes`.
+- `preload` is the number of captures that load in advance. Without it, the
+  layer loads as many captures as the memory limit permits. To download only
+  the selected capture, set `preload: 0`.
+- If the selected capture is not loaded, the previous capture stays until the
+  new capture covers the view.
+- The 3D Tiles below make room one time for all captures. If the captures do
+  not cover the same area, set `sharedGround: false`.
+
+One million points use 16 MB of GPU memory. One million Gaussian splats use
+70 to 120 MB.
 
 ### 3D models
 
@@ -1232,6 +1288,14 @@ for the results. To get the best speed for a flat map:
 - Keep the `MapData` object. Do not make it again in each build.
 - Give areas an opaque outline of 2 pixels or more. The map then does not
   have to smooth their edges.
+
+To get the best speed for 3D Tiles, point clouds, and Gaussian splats:
+
+- On Windows, use the fast GPU of the computer. Refer to step 4 of the
+  [installation](#installation).
+- Use one `Tiles3DTimelineLayer` for the captures of a place. Do not change the
+  `url` of a `Tiles3DLayer`.
+- Keep the list of captures. Do not make it again in each build.
 
 ## Documentation
 

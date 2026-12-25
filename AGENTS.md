@@ -49,6 +49,7 @@ What it draws:
 | Hillshade, contours | Shaded relief and contour lines with their heights, traced from elevation tiles |
 | 3D Tiles | OGC 3D Tiles 1.0 and 1.1, Cesium ion assets, Google's Photorealistic 3D Tiles, point clouds; a later tileset replaces the earlier ones where it stands |
 | Gaussian splats | Photo-realistic scans, streamed from 3D Tiles (glTF with `KHR_gaussian_splatting`, plain or as SPZ), or one file as a 3D model (`.spz`, `.ply`, `.splat`, glTF) |
+| Captures over time | Many captures of one place (3D Tiles, point clouds, Gaussian splats), one shown at a time, for a time slider: loaded ahead, changed between two frames |
 | Globe | Zoomed out, the same map on a sphere |
 | Sky | A sky above the horizon of a tilted map: built in, or any sky of flutter_scene |
 | Circles, heatmap | Points as circles, and the density of points as a heatmap |
@@ -79,7 +80,7 @@ State: version 0.2.0.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 1335 tests, no GPU and no network needed |
+| Tests | `test/`, 1403 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 | Performance | `benchmark/`: the map measured beside flutter_map (6.12) |
@@ -215,14 +216,18 @@ Where things are, by task:
 | Gaussian splats: files, glTF extensions | `lib/src/splats/splat_files.dart`, `spz.dart`, `gltf_splats.dart` |
 | Gaussian splats: placement, view-dependent color, hits | `lib/src/splats/splat_placement.dart`, `splat_hit.dart` |
 | Gaussian splats: their ground, for the layers below | `lib/src/splats/splat_ground.dart` |
-| Gaussian splats: what is given to the engine | `lib/src/splats/packed_splats.dart` |
+| Gaussian splats: what is given to the engine | `lib/src/splats/packed_splats.dart`, `splat_set.dart` |
+| Gaussian splats: their order | `lib/src/splats/splat_sorter.dart` |
 | 3D Tiles drawing, Google sessions, credits | `lib/src/tiles3d/tiles3d_renderer.dart` |
 | Addresses of the files of a tileset or model, which server gets a key | `lib/src/tiles3d/tile_uri.dart` |
 | Trying failed downloads again | `lib/src/render/retry.dart` |
 | Keys and tokens kept out of messages and the cache | `lib/src/tiles/url_privacy.dart`, `cache/cache_control.dart` |
-| Multisampling on or off | `lib/src/widgets/edge_smoothing.dart`, `style/hard_edges.dart` |
+| Multisampling on or off | `lib/src/widgets/edge_smoothing.dart`, `style/hard_edges.dart`, and while the map moves `widgets/motion_smoothing.dart` |
 | Fewer points of own data when zoomed out | `weighPoints` and `ProjectedFeature.simplified` in `lib/src/data/data_tiles.dart` |
-| Tileset replacing tilesets below | `lib/src/tiles3d/surface.dart`, `cutout.dart` |
+| Tileset replacing tilesets below | `lib/src/tiles3d/surface.dart`, `cutout.dart`, `trim.dart` |
+| Captures of a place over time | `lib/src/layers/tiles3d_timeline_layer.dart`, `tiles3d/timeline_renderer.dart`, `tiles3d/timeline_plan.dart` |
+| Work on 3D tiles off the UI thread | `lib/src/tiles3d/tile_reading.dart`, `mesh_work.dart`, the queue in `render/background.dart` |
+| Point clouds on the GPU | `lib/src/tiles3d/point_geometry.dart`, `points.fmat` |
 | Cache and offline | `lib/src/cache/` |
 
 ## 4. Using the package
@@ -1035,6 +1040,45 @@ That is for a pit whose survey has gaps (where nothing was surveyed the old
 ground stays, and would lie over the pit); through the gaps the background of
 the map shows then. With a `footprint` around all of the pit nothing of the old
 ground is left in it.
+
+**Captures over time.** `Tiles3DTimelineLayer` has many captures of one place
+and shows one of them: a building site every month, a slope before and after a
+landslide. Every capture is a `Tiles3DLayer`, so models, point clouds and
+Gaussian splats can be mixed.
+
+```dart
+GpuMap(
+  layers: [
+    const Tiles3DLayer.google(apiKey: '...'),
+    Tiles3DTimelineLayer(
+      captures: captures,        // kept in a field: compared by identity first
+      index: selected,           // null shows none
+      onShown: (index) => ...,   // when that capture is on the screen
+    ),
+  ],
+)
+```
+
+| Parameter | Default | |
+| --- | --- | --- |
+| `captures` | | The captures, in the order of the timeline. A new list keeps the loaded tiles of captures with the same address. |
+| `index` | | Which one to show. |
+| `preload` | null | How many captures to load ahead, the nearest in the timeline first, those in the direction it last moved before those behind; null for as many as fit into `maxBytes`, 0 for none. |
+| `maxBytes` | `defaultMaxBytes` | About how much memory the captures take on the graphics card: 1.5 GB on desktops, 400 MB on phones and in browsers. The one shown is kept whatever it takes. |
+| `sharedGround` | true | The layers below make room once for all captures, down to the lowest, and stay so while the timeline moves. False: for the capture shown, some moments after each change; for captures that do not cover the same ground. |
+| `onShown` | | Another capture is on the screen. |
+
+A loaded capture is shown in the next frame. One that is not appears as soon as
+there is something of it for all of the view (a quarter of a second is waited
+for its finer tiles); until then the last one stays, so the place is never
+empty. Captures load only when the one asked for is there. The camera moves as
+always: all loaded captures follow the view. Taps, hover and credits are those
+of the capture on the screen. With `moveCameraOnLoad` the camera moves once, to
+the first capture that is shown; `onLoaded` is called once for every capture. A
+region download (4.9) takes all captures along, which can be much.
+
+A layer whose `url` changes would show the same, but it starts from nothing at
+every change.
 
 **Models without a place on the globe.** A tileset in its own coordinates
 (x east, y north, z up):
@@ -2652,6 +2696,26 @@ fade them out over their last pixel. A vector layer needs it for buildings
 and for fills, except fills under an opaque outline of 2 pixels or more
 with the same filter (`showHardEdges` in `style/hard_edges.dart`).
 
+`MotionSmoothing` (`widgets/motion_smoothing.dart`) goes without it in a motion
+as well when the graphics chip is too slow: when the median time from one new
+picture to the next is above 21 ms over a quarter of a second, it tries, keeps
+that when it saves 15 % of the time, and otherwise goes back. It remembers the
+answer for the next motions and looks again after 10 seconds of motion, later
+after up to 160. Lines and labels, which fade out by themselves, are not
+affected; edges of models are rough while the camera moves. 0.3 seconds after
+the last change the map is drawn in full quality again, and `MapRendered` waits
+for that. A layer that changes with the camera at rest, as a time slider does,
+counts as moving (`MapLayerRenderer.isPlaying`, internal). A lower resolution
+in motion was measured too: with Gaussian splats and point clouds it saves
+little beside this, since their vertices are the limit.
+
+**Frames in flight.** While the graphics card is `Scene.maxGpuFramesInFlight`
+frames behind, flutter_scene shows the last picture again. The map sets 2 on
+Windows, where the engine has 1: with 1 the card waits for work after every
+picture, which cost a third of the pictures. `Scene.pacedFrameCount` counts
+these repeated frames; a count of frames that ignores them looks better than
+what is on the screen.
+
 `MapViewport` is immutable and holds the geometry of one camera pose:
 eye position, conversions between screen, map and scene, the list of tiles
 in view (`coverTiles`), visible bounds, far plane. The far end of the view
@@ -3014,13 +3078,59 @@ bounds are those of the flat map.
   ground surface when `isGround`.
   A session that ran out is renewed by loading the root anew, past the
   cache (`reloadHeader` in `cache/cache_control.dart`). Nested tilesets out
-  of use are dropped beyond 256. Tiles in view are cut open for a layer
-  above for at most 6 ms a frame.
+  of use are dropped beyond 256.
 * `tile_uri.dart`: resolves the files a tileset or a `.gltf` file names,
   and passes the query of the base on to the same server only.
-* `surface.dart`, `cutout.dart`: footprints and floors for replacing layers.
+* `surface.dart`, `cutout.dart`, `trim.dart`: footprints and floors for
+  replacing layers, and the work on the triangles inside them.
+* `tile_reading.dart`, `mesh_work.dart`, `tile_meshes.dart`: what is done with a
+  tile off the UI thread, see below.
+* `timeline_renderer.dart`, `timeline_plan.dart`: many captures of a place, see
+  below.
 * Gaussian splats of a tile (`separateSplats` in `tile_content.dart`) take a
   way of their own, see 5.23.
+
+**Off the UI thread.** The UI thread asks for files, hands bytes to isolates
+and gives what comes back to the GPU. `Background.shared`
+(`render/background.dart`) runs four pieces of work at a time; the areas a layer
+clears and the trimming of tiles on the screen go before the reading of new ones.
+On the web, which has no isolates, it runs them between two events.
+`readTile` decodes a file and lays out its points and splats, `workOnMeshes`
+does the rest with the triangles: projecting the vertices of a large tile,
+trimming it for the layers above, and noting its heights for the ground. Such
+functions are top-level and take plain numbers (`WorkMesh`, `MeshJob`). Only the
+import of a glTF file by flutter_scene and the upload stay on the UI thread. A
+trimmed tile replaces the untrimmed one when it is ready, so
+the layers below follow a new cutout some frames late.
+
+**Points.** `PackedPoints` lays a point out in 16 bytes: three floats for its
+place in the frame of the tile and a float that holds a color of 24 bits.
+`PointGeometry` draws them as instances of one square. (Four vertices of the
+engine's layout and six indices took 312 bytes.)
+
+**Captures over time.** `Tiles3DTimelineRenderer` has a `Tiles3DRenderer` for
+every capture that is loaded or loading and is the `MapLayerHost` between it and
+the map (`_Capture`). Only the node of one of them is visible. In every frame:
+
+1. The capture that is asked for looks at the view. It is shown when it is
+   complete, or covers the view and has waited for 0.25 s; otherwise the one on
+   the screen goes on.
+2. When it is there, the others load, in the order of `captureOrder` and as many
+   as `capturesThatFit` in the memory: first something of every one, then all of
+   any. Two of them look at the view in a frame, with six files on their way.
+3. What is new of the hidden ones is drawn once, behind the camera and a few
+   megabytes in a frame: the driver takes in a texture when it is first drawn,
+   and would do that in the frame in which the capture is shown.
+4. Captures beyond the budget are dropped, the farthest in the timeline first.
+   What to load and what to drop go by the same order and the same sizes: a
+   capture counts for at least what it takes now (`CaptureSize`), also after it
+   was dropped. Otherwise one would be loaded and dropped in turns.
+
+With `sharedGround`, `joinCutouts` makes one outline and one floor of those of
+all captures, in an isolate, and the layers below are trimmed once. A capture
+that is dropped keeps its outline, and one that is loaded again and has the same
+(`sameCutouts`) changes nothing. The layers below read the cutouts before the
+timeline draws its frame, so it `isLoading` for the frame that changes them.
 
 **Placing a round-Earth model on a flat map.** A tile up to 2.5 km in
 radius is placed as a rigid model: rotated to the local east-north-up frame
@@ -3037,14 +3147,19 @@ which can bend with the globe.
 by their flat-map bounds, which are meaningless for a tile the size of a
 continent. `TileSelection.probe` finds the height of the ground straight
 under the middle of the view, so the camera finds the ground also when it
-starts inside a mountain.
+starts inside a mountain. It follows the tiles that the vertical line at that
+place goes through (`TileVolume.isAt`), not a point at some height: a box is
+flat, and the ground at the corner of a wide tile lies far below its middle.
 
 **Replacing layers below.** The outline of a tileset is the ground its
 coarsest tiles cover: their triangles are rasterized into an occupancy grid
 (256 cells across), which becomes rings with holes (`footprintOutlines`) and
 a grid of floor heights (`FloorGrid`). A layer below that honors cutouts
 runs its meshes through `pressMesh`: vertices inside the outline that stand
-above the floor are lowered to just under it. `cutMesh`, which removes
+above the floor are lowered to just under it. Triangles are divided as finely as
+the outline and the floor need it, so a divided one lies beside one that is
+not; the new vertices on the side between them go down with that side
+(`_DividedMesh.drops`), or the ground would tear there. `cutMesh`, which removes
 triangles inside an outline (classified by their centroid), is used when a
 cutout has no floor (`cutBelow`, or a model that cannot be read back).
 Splats have no triangles: `splatGround` (`splats/splat_ground.dart`) makes a
@@ -3426,7 +3541,7 @@ committed or published.
 | `label.fmat` | Labels, icons and markers: facing the screen, along lines, or lying on the ground, turned on the screen or with the map (5.5) |
 | `raster.fmat` | Image tiles, hillshade, image overlays |
 | `terrain.fmat` | The bare ground of a map with terrain |
-| `points.fmat` | Point clouds (one quad per point) |
+| `points.fmat` | Point clouds (one instance of a square per point) |
 | `tiles3d.fmat` | Unlit textured 3D Tiles that bend with the globe (sRGB to linear in the shader) |
 | `globe.fmat` | The opaque body of the globe |
 | `puck.fmat` | The location of the user (dot, accuracy circle, heading cone) |
@@ -3721,11 +3836,10 @@ units, which the exaggeration does not stretch.
 
 ### 5.23 Gaussian splats
 
-flutter_scene draws the splats (`SplatComponent`, `GaussianSplats`): it
-projects each to an ellipse on the screen, sorts them from back to front in
-an isolate (above 4096 splats; on the web on the main thread) and blends
-them after the opaque geometry, with the depth test against it. The code in
-`lib/src/splats/` gets files into it and puts them on the map:
+flutter_scene draws the splats (`SplatGeometry`, `SplatMaterial`): it projects
+each to an ellipse on the screen and blends them after the opaque geometry, with
+the depth test against it. The code in `lib/src/splats/` gets files into it, puts
+them on the map and sorts them from back to front:
 
 * `gltf_splats.dart` reads the splats of a glTF file. The importer of the
   engine does not know the extension and would draw them as points, so
@@ -3742,24 +3856,31 @@ them after the opaque geometry, with the depth test against it. The code in
   is projected like a vertex, and its axes are turned and stretched by the
   linear part of the projection there. Its colors that depend on the
   direction of the view (`splatHarmonics`) are turned with it.
-* `packed_splats.dart` is the only file that uses internals of the engine:
-  it packs the numbers for the GPU, drops splats that are NaN or infinite,
-  and cuts the harmonics to what a texture holds, at most degree 2.
+* `packed_splats.dart` packs the numbers for the GPU, drops splats that are NaN
+  or infinite, and cuts the harmonics to what a texture holds, at most degree 2.
+  It and `splat_set.dart` are the only files that use internals of the engine.
 * `splat_ground.dart` (`splatGround`) finds the ground of a scan, for the layers
   below it (5.9).
 * `splat_hit.dart` (`hitSplats`) casts a line of sight through the
   ellipsoids and adds up their opacity from the front; the hit is where it
   is mostly opaque.
-* `splat_sort_wait.dart` (`SplatSortWait`): the map draws only while
-  something changes, but the sorted order comes from the isolate some frames
-  later. After every change of the view the renderers ask for frames for
-  half a second more, and are `isLoading` until then, so that a map at rest
-  shows the last order and `MapRendered` waits for it.
+* `splat_sorter.dart` (`SplatSorter`) sorts. Two isolates serve all splats of the
+  app and keep their places, so a sort sends a direction one way and the order
+  the other way. (The engine starts an isolate per set and sends all places
+  again each time.) On the web, which has no isolates, it sorts where it is
+  called.
+* `splat_set.dart`: a `SplatSet` is the splats of a tile or a model, on the GPU
+  once for all copies. `OrderedSplats` draws them in the order of one view: the
+  renderer tells it the direction in every frame (`lookAlong`), and it asks for
+  a new order when that turned by about a degree. It draws nothing before the
+  first order is there, and calls `onOrdered` when a new one is, which asks the
+  map for a frame. A renderer whose splats wait for an order is `isLoading`, so
+  a map at rest shows the last order and `MapRendered` waits for it.
 
 In a tileset the splats of a tile are one node each, under the selection,
 stand-ins and eviction of 5.9; tiles out of view are dropped earlier when
 they hold more than 2 000 000 splats together. A model layer has a node per
-copy, which share one `GaussianSplats`. Models turn, and the engine does not
+copy, which share one `SplatSet`. Models turn, and the engine does not
 turn the harmonics with a node, so their splats are read without them
 (degree 0).
 
@@ -3877,7 +3998,11 @@ again, with a fake server (`renderer_loading_test.dart`,
 server a key goes to (`tile_uri_test.dart`), rules that hold for all
 materials (`materials_test.dart`), the points left out of own data and their
 error (`simplified_data_test.dart`) and when the map is drawn with
-multisampling (`edge_smoothing_test.dart`).
+multisampling (`edge_smoothing_test.dart`, `motion_smoothing_test.dart`). The
+work on 3D tiles in isolates (`mesh_work_test.dart`), the layout of points
+(`packed_points_test.dart`) and captures over time: their order and budget, what
+is shown while one loads, the joined ground, with a fake server
+(`tiles3d_timeline_test.dart`).
 
 The readers of files, the DEFLATE decoder and the PMTiles reader are also
 fed bytes changed at random (seeded `Random`), and may throw only their
@@ -3953,6 +4078,7 @@ command line at every `&`.
 | `style` | URL of a MapLibre style document |
 | `tiles` | `google`, `city`, `dragon`, `trees`, `quadtree`, `octree`, `contents`, `splats` (a radio mast as Gaussian splats, a test file of CesiumJS, Apache 2.0) |
 | `tileset` | With `demo=tiles3d`: the address of the `tileset.json` of another tileset |
+| `timeline` | With `demo=tiles3d`: addresses of tilesets of one place at different times, separated by commas, the oldest first, with a slider to go through them (`Tiles3DTimelineLayer`) |
 | `overlay` | A second sample tileset on top, same names |
 | `google` | `key`: Google's tiles from Google's own server; with a token of ion they come through ion otherwise |
 | `asset` | A Cesium ion asset id, put on top |
@@ -4095,7 +4221,11 @@ the README and in the picture), without its water and haze, moved by 2 m to
 Google's model, tiled by Cesium ion and shown on top of Google's 3D Tiles. The
 scene before it is the same place without the scan.
 `doc/images/splats_replace.webp` has the frames of these two scenes alone, for
-the section about splats. `doc/social_preview.png` (1280 × 640) is the picture of the
+the section about splats. `doc/images/timeline.webp` has ten pictures of the
+Mud Creek landslide (USGS, public domain, cut into 3D Tiles for this) on top of
+Google's 3D Tiles, one for each capture, taken with `look:` of
+`benchmark/tool/run3d.dart`; the date, the slider and the credits are drawn on
+them. `doc/social_preview.png` (1280 × 640) is the picture of the
 repository in link previews: it is uploaded by hand in the settings of the
 repository on GitHub.
 
@@ -4167,6 +4297,12 @@ only, on mains power, with nothing else running.
 
 What to know before changing something for speed:
 
+* Count new pictures, not frames (5.2, frames in flight). The benchmark does,
+  and its times are those from one new picture to the next.
+* A graphics card with little to do clocks itself down: the same scene ran at 85
+  or at 156 pictures a second on the RTX card. Compare two builds in turns, not
+  one after the other.
+* Compare a picture before trusting a number. What is not drawn is fast.
 * On a graphics chip in the processor the GPU is the limit: the pixels
   first (multisampling, 5.2), then the vertices. Count vertices before
   tuning Dart code.
@@ -4298,14 +4434,15 @@ shortest complete example, and the store tests in
   (`tiles3d/draco_mesh_ids.dart`). No hit testing on the globe (below zoom
   6.5). IFC files have to be converted to 3D Tiles first.
 * **3D Tiles:** Of Draco-compressed point clouds the k-d tree encoding is read
-  (what tilers write), not the sequential encoding. Every point is a square
-  of four vertices, so clouds of many millions of points in view take much
-  memory. A model that refers to other files (external `.gltf` buffers) is
-  not followed by region downloads.
+  (what tilers write), not the sequential encoding. A point takes 16 bytes on
+  the GPU and is a square of four corners there, which a graphics chip in the
+  processor feels from about a million points in view. A model that refers to
+  other files (external `.gltf` buffers) is not followed by region downloads.
 * **Replacing layers** works from above only, on a grid (a 256th of the
   tileset's width) read from its coarsest tiles: the layers below are
   lowered in steps of about a quarter of a meter along the outline, and by
-  up to 3 m more than needed where coarse and fine tiles differ. Their
+  up to 3 m more than needed where coarse and fine tiles differ. Every tile is
+  lowered by itself, so small cracks can show where two tiles meet. Their
   shading is not redone. Vector buildings and terrain are left as they are.
 * **Google's 3D Tiles:** under Google's terms for the European Economic
   Area (in force since 8 July 2025), the Map Tiles API does not serve
@@ -4445,7 +4582,8 @@ shortest complete example, and the store tests in
   on other platforms than Windows they have not been looked at. An Intel UHD
   chip draws a million splats in view at 78 frames per second and two
   million at 53, with about 1 GB of memory; an RTX 3070 of a laptop draws
-  four million at 130 (`benchmark/`).
+  four million at 130 (`benchmark/`; measured on their own, with repeated
+  pictures counted, see 5.2).
 * **Image overlays:** one picture per layer, held whole in GPU memory up
   to `maxSize`, not cut into a pyramid of tiles: a scan larger than that is
   scaled down. Its edges are not smoothed. The corners must make a convex
