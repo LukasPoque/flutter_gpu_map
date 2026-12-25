@@ -3,6 +3,28 @@ import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 
 import 'scene_data.dart';
 
+/// How many frames showed the last picture again, because the graphics card
+/// was still busy with others.
+int repeatedFrames = 0;
+
+/// Draws nothing, and follows [repeatedFrames].
+class _CountLayer extends MapLayer {
+  const _CountLayer();
+
+  @override
+  MapLayerRenderer createRenderer() => _CountRenderer(this);
+}
+
+class _CountRenderer extends MapLayerRenderer<_CountLayer> {
+  _CountRenderer(super.layer);
+
+  @override
+  bool get hasHardEdges => false;
+
+  @override
+  void frame(MapFrame frame) => repeatedFrames = host.scene.pacedFrameCount;
+}
+
 /// The scene in flutter_gpu_map.
 class GpuMapScene extends StatefulWidget {
   const GpuMapScene({
@@ -136,6 +158,9 @@ class _GpuMapSceneState extends State<GpuMapScene> {
 
   @override
   Widget build(BuildContext context) {
-    return GpuMap(controller: _controller, layers: [_tiles, ..._content]);
+    return GpuMap(
+      controller: _controller,
+      layers: [const _CountLayer(), _tiles, ..._content],
+    );
   }
 }

@@ -62,6 +62,10 @@ class _BenchmarkAppState extends State<BenchmarkApp>
   final _boundary = GlobalKey();
   final _setUp = <ui.FrameTiming>[];
   final _frames = <ui.FrameTiming>[];
+  // When the frames that were measured began, in milliseconds, and how many
+  // had shown an old picture until then.
+  final _ticks = <double>[];
+  final _repeated = <int>[];
   Duration? _from;
   bool _done = false;
 
@@ -83,6 +87,8 @@ class _BenchmarkAppState extends State<BenchmarkApp>
     }
     if (now < _warmUp) return;
     final from = _from ??= now;
+    _ticks.add(now.inMicroseconds / 1000);
+    _repeated.add(repeatedFrames);
     if (now - from > _measured) {
       _done = true;
       _finish(now - from);
@@ -111,21 +117,25 @@ class _BenchmarkAppState extends State<BenchmarkApp>
     final counted = _frames
         .where((f) => f.timestampInMicroseconds(ui.FramePhase.buildStart) > 0)
         .toList();
-    final starts = [
-      for (final f in counted)
-        f.timestampInMicroseconds(ui.FramePhase.buildStart) / 1000,
-    ];
+    // The times between pictures that are new.
+    final pictures = <double>[];
+    var since = 0.0;
+    for (var i = 1; i < _ticks.length; i++) {
+      since += _ticks[i] - _ticks[i - 1];
+      if (_repeated[i] != _repeated[i - 1]) continue;
+      pictures.add(since);
+      since = 0;
+    }
+    double rate(int count) =>
+        count == 0 ? 0 : count * 1000 / (_ticks.last - _ticks.first);
     final result = {
       'map': widget.options['map'] ?? 'gpu',
       'scene': widget.data.scene,
       'n': widget.data.count,
       'spread': widget.data.spread,
-      'fps': starts.length < 2
-          ? 0
-          : (starts.length - 1) * 1000 / (starts.last - starts.first),
-      'interval': stats([
-        for (var i = 1; i < starts.length; i++) starts[i] - starts[i - 1],
-      ]),
+      'fps': rate(pictures.length),
+      'frames': rate(math.max(_ticks.length - 1, 0)),
+      'interval': stats(pictures),
       'ui': stats([for (final f in counted) ms(f.buildDuration)]),
       'raster': stats([for (final f in counted) ms(f.rasterDuration)]),
       'setUpWorstUi': _setUp.isEmpty
