@@ -4212,10 +4212,10 @@ animated WebP of 640 × 480 pixels; a GIF of the same frames is five times
 as large. Its frames are pictures of the example with `ui=0`, taken one
 by one while a script moves the camera (6.5), so every frame shows a map
 that has loaded; its motion says nothing about the speed. The speeds in its
-captions are measured: 200 000 markers with `benchmark/` on an Intel UHD chip
-(6.12), the bridge in the example itself, in a profile build, a window of 1920 × 1080
-pixels on an RTX 3070 of a laptop, while the camera turns around the bridge
-with its tiles loaded. The bridge is the Stillwater Lift Bridge in Minnesota:
+captions are measured on an RTX 3070 of a laptop, in new pictures (5.2):
+200 000 markers with `benchmark/` (6.12), the bridge in the example itself, in a
+profile build, a window of 1920 × 1080 pixels, while the camera turns around the
+bridge with its tiles loaded. The bridge is the Stillwater Lift Bridge in Minnesota:
 Gaussian splats trained from the photo set of Matt1Up (CC BY 4.0, credited in
 the README and in the picture), without its water and haze, moved by 2 m to
 Google's model, tiled by Cesium ion and shown on top of Google's 3D Tiles. The
@@ -4580,10 +4580,9 @@ shortest complete example, and the store tests in
   the haze and do not bend with the globe. On the web they are decoded and
   sorted on the main thread, which stutters with large scans. On the web and
   on other platforms than Windows they have not been looked at. An Intel UHD
-  chip draws a million splats in view at 78 frames per second and two
-  million at 53, with about 1 GB of memory; an RTX 3070 of a laptop draws
-  four million at 130 (`benchmark/`; measured on their own, with repeated
-  pictures counted, see 5.2).
+  chip draws half a million splats in view at 53 pictures a second and a
+  million at 36; an RTX 3070 of a laptop draws two million at 146 and four
+  million at 85, with about 1 GB of memory (`benchmark/`).
 * **Image overlays:** one picture per layer, held whole in GPU memory up
   to `maxSize`, not cut into a pyramid of tiles: a scan larger than that is
   scaled down. Its edges are not smoothed. The corners must make a convex
@@ -4640,7 +4639,9 @@ shortest complete example, and the store tests in
   metadata. Tiles have no size limit: a broken tile length in a directory
   makes a range request for it (only directories and metadata are limited,
   to 16 MiB). Metadata larger than 16 MiB makes the archive unreadable.
-* **Speed:** measured on Windows only (6.12). A vector map with fills that
+* **Speed:** measured on Windows only (6.12). On a graphics chip in the processor
+  a thousand lines or a track of 100 000 points are slower than in flutter_map
+  (126 and 123 pictures a second against 165). A vector map with fills that
   have no outline, buildings, terrain and the globe are drawn with
   multisampling, which a graphics chip in the processor feels. The first
   frame takes about a second on Windows, while the engine links its
