@@ -33,6 +33,8 @@
 * Fixed: a tile of a tileset was taken away before finer ones could be shown
   in its place, where those hang under a tile that has no models and refines
   with `ADD`.
+* Fixed: on Windows a zoom with two fingers on a trackpad moved the map towards
+  its lower right corner. It zooms about the mouse pointer.
 * Fixed: 3D Tiles that make room for a tileset above them had cracks along the
   outline of it, through which the background showed.
 * Fixed: credits that Cesium ion sends as pictures (its own and Google's) were

@@ -80,7 +80,7 @@ State: version 0.2.0.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 1404 tests, no GPU and no network needed |
+| Tests | `test/`, 1412 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 | Performance | `benchmark/`: the map measured beside flutter_map (6.12) |
@@ -457,6 +457,12 @@ await controller.events.firstWhere((event) => event is MapRendered);
 A failed tile does not hold `MapRendered` back. Nothing in an event holds a
 key or a token: addresses lose their query, fragment and user part, and
 messages are cut at the query of any address in them.
+
+On Windows a trackpad reports how the content has changed, as a scale about
+its top left corner and a shift, so a zoom about the pointer comes with a
+shift that no finger made. `MapGestures` leaves that out: from the first
+change of the scale to the end of the gesture it zooms about the pointer and
+does not pan, as browsers do.
 
 In a browser, the right button and (on macOS) Ctrl + click open the
 context menu, which would take the gesture that turns the map. While the
@@ -3948,7 +3954,8 @@ slicing, the layers made from shapes), lines (offsets, patterns,
 gradients, colors per point, trims, great circles, GeoJSON sources of style
 documents; `lines_test.dart`), clusters, their totals and markers, the
 feature query, taps, hover and features in an area, feature states,
-dragging markers and popups, gesture switches, the keyboard and semantics,
+dragging markers and popups, gesture switches, a trackpad as Windows reports
+it (`trackpad_test.dart`), the keyboard and semantics,
 camera bounds (the whole view kept in at every bearing, with padding,
 across the antimeridian and on the globe, against drags, flings, pinches,
 the wheel, the keyboard and animations; `camera_bounds_test.dart`), the
