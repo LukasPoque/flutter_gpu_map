@@ -11,14 +11,15 @@ import 'package:flutter_gpu_map/src/splats/packed_splats.dart';
 import 'package:flutter_gpu_map/src/splats/splat_files.dart';
 import 'package:flutter_gpu_map/src/splats/splat_hit.dart';
 import 'package:flutter_gpu_map/src/splats/splat_placement.dart';
-import 'package:flutter_gpu_map/src/splats/splat_sort_wait.dart';
+import 'package:flutter_gpu_map/src/splats/splat_set.dart';
+import 'package:flutter_gpu_map/src/splats/splat_sorter.dart';
+import 'package:flutter_gpu_map/src/splats/splat_sorter_io.dart';
 import 'package:flutter_gpu_map/src/splats/spz.dart';
 import 'package:flutter_gpu_map/src/tiles3d/ecef.dart';
 import 'package:flutter_gpu_map/src/tiles3d/tile_content.dart';
 import 'package:flutter_gpu_map/src/tiles3d/tiles3d_renderer.dart';
 import 'package:flutter_gpu_map/src/tiles3d/tileset.dart';
-import 'package:flutter_scene/scene.dart'
-    show Node, SplatColorSpace, SplatComponent, SplatData;
+import 'package:flutter_scene/scene.dart' show Node, SplatColorSpace, SplatData;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -873,19 +874,115 @@ void main() {
     expect(fittingShDegree(1000, 0), 0);
   });
 
-  test('the map waits for the order of a new view, not longer', () {
-    final wait = SplatSortWait()..frame(null, 1);
-    expect(wait.isWaiting, isFalse);
-    wait.frame('a', 5);
-    expect(wait.isWaiting, isTrue);
-    wait.frame('a', SplatSortWait.seconds / 2);
-    expect(wait.isWaiting, isTrue);
-    wait.frame('a', SplatSortWait.seconds / 2);
-    expect(wait.isWaiting, isFalse);
-    wait.frame('b', 0.1);
-    expect(wait.isWaiting, isTrue);
-    wait.frame(null, 0.1);
-    expect(wait.isWaiting, isFalse);
+  test('16-bit floats are the nearest there are', () {
+    double value(int half) {
+      final exponent = half >> 10 & 31, mantissa = half & 1023;
+      final size = exponent == 0
+          ? mantissa / 1024 * math.pow(2, -14)
+          : (1 + mantissa / 1024) * math.pow(2, exponent - 15);
+      return half & 0x8000 == 0 ? size : -size;
+    }
+
+    expect(
+      halfFloats(Float32List.fromList([0, 1, -2, 0.5, 65504, 1e9, -1e9])),
+      [0, 0x3c00, 0xc000, 0x3800, 0x7bff, 0x7bff, 0xfbff],
+    );
+    final random = math.Random(3);
+    for (var i = 0; i < 2000; i++) {
+      final x = (random.nextDouble() - 0.5) * math.pow(10, i % 9 - 6);
+      final half = halfFloats(Float32List.fromList([x])).single;
+      final near = value(half);
+      expect(near, closeTo(x, math.max(x.abs() / 2047, 3.1e-8)));
+    }
+    // Rounded up to the next power of two, and to the smallest number with a
+    // leading one.
+    expect(value(halfFloats(Float32List.fromList([1.99999])).single), 2);
+    expect(halfFloats(Float32List.fromList([6.1033e-5])).single, 0x400);
+  });
+
+  group('the order of splats', () {
+    final positions = Float32List.fromList([0, 0, 1, 0, 0, 3, 5, 0, 2]);
+
+    test('is from the farthest to the nearest', () async {
+      final isolates = IsolateSplatSorter();
+      for (final sorter in [SplatSorter.inline(), isolates]) {
+        final set = sorter.add(positions);
+        expect(await sorter.sort(set, 0, 0, 1), [1, 2, 0]);
+        expect(await sorter.sort(set, 0, 0, -1), [0, 2, 1]);
+        final other = sorter.add(Float32List.fromList([1, 0, 0, 2, 0, 0]));
+        final (a, b) = await (
+          sorter.sort(other, 1, 0, 0),
+          sorter.sort(set, 1, 0, 0),
+        ).wait;
+        expect(a, [1, 0]);
+        expect(b!.first, 2);
+        sorter.remove(set);
+        expect(await sorter.sort(set, 0, 0, 1), isNull);
+        expect(await sorter.sort(other, -1, 0, 0), [0, 1]);
+        sorter.remove(other);
+      }
+      expect(isolates.running, 0);
+    });
+
+    test('takes few isolates for many sets, and none for no set', () async {
+      final sorter = IsolateSplatSorter(workers: 2);
+      expect(sorter.running, 0);
+      final sets = [for (var i = 0; i < 20; i++) sorter.add(positions)];
+      expect(sorter.running, 2);
+      final orders = await [
+        for (final set in sets) sorter.sort(set, 0, 0, 1),
+      ].wait;
+      expect(orders, everyElement([1, 2, 0]));
+      final late = sorter.sort(sets.last, 0, 0, 1);
+      sets.forEach(sorter.remove);
+      expect(await late, anyOf(isNull, [1, 2, 0]));
+      expect(sorter.running, 0);
+      // It starts again.
+      final set = sorter.add(positions);
+      expect(await sorter.sort(set, 0, 0, 1), [1, 2, 0]);
+      sorter.remove(set);
+    });
+
+    test('is asked for again when the view has turned', () async {
+      final sorter = _CountingSorter();
+      final set = SplatSet(
+        packForGpu(
+          _set(const [
+            _Splat([0, 0, 0]),
+            _Splat([0, 0, 1]),
+          ]),
+        ),
+        sorter: sorter,
+      );
+      var ordered = 0;
+      final splats = OrderedSplats(set, onOrdered: () => ordered++);
+      expect(splats.isReady, isFalse);
+      expect(splats.isSorting, isFalse);
+      splats.lookAlong(0, 0, 0); // No direction.
+      expect(splats.isSorting, isFalse);
+      splats.lookAlong(0, 0, 2);
+      expect(splats.isSorting, isTrue);
+      // Only the last of the views that come while it sorts counts.
+      splats
+        ..lookAlong(0, 1, 0)
+        ..lookAlong(1, 0, 0);
+      await splats.ready;
+      expect(splats.isReady, isTrue);
+      await pumpEventQueue();
+      expect(splats.isSorting, isFalse);
+      expect(sorter.asked, [(0, 0, 1), (1, 0, 0)]);
+      expect(ordered, 2);
+      splats.lookAlong(1, 0.001, 0); // As good as the same.
+      expect(splats.isSorting, isFalse);
+
+      // A set that is gone keeps nobody waiting.
+      final other = OrderedSplats(set)..lookAlong(0, 0, 1);
+      set.dispose();
+      await other.ready;
+      expect(sorter.sets, 0);
+      await (OrderedSplats(set)..lookAlong(0, 0, 1)).ready;
+      expect(sorter.sets, 0);
+    });
   });
 
   test('the projection for an isolate is that of its tile', () {
@@ -1071,7 +1168,7 @@ void main() {
         const ModelLayer(
           models: [
             MapModel(source: statue, position: _munich, data: 'here'),
-            MapModel(source: statue, position: LatLng(48.1375, 11.575)),
+            MapModel(source: statue, position: LatLng(48.1371, 11.575)),
           ],
         ),
       )..attach(host);
@@ -1092,19 +1189,22 @@ void main() {
       expect(renderer.hasHardEdges, isFalse);
       final copies = _splatNodes(renderer.node);
       expect(copies, hasLength(2));
-      expect({
-        for (final node in copies) node.getComponent<SplatComponent>()!.splats,
-      }, hasLength(1));
+      expect({for (final node in copies) _splatsOf(node)!.set}, hasLength(1));
       expect(
         copies.every((n) => n.renderOrder == ModelRenderer.renderOrder),
         isTrue,
       );
 
-      // It draws on until the splats are sorted, and no longer.
+      // They show once they are sorted, and it draws on until then.
       expect(renderer.isLoading, isTrue);
-      for (var i = 0; i < 6; i++) {
-        draw();
+      expect(copies.any((node) => node.visible), isFalse);
+      host.frames = 0;
+      while (renderer.isLoading) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
       }
+      expect(host.frames, greaterThan(0));
+      draw();
+      expect(copies.every((node) => node.visible), isTrue);
       host.frames = 0;
       draw();
       expect(renderer.isLoading, isFalse);
@@ -1284,8 +1384,39 @@ class _HostOverMeshes extends LoadingHost {
   bool hasCuttableBelow(_) => true;
 }
 
+/// Sorts at once and keeps what it was asked.
+class _CountingSorter implements SplatSorter {
+  final _sorter = SplatSorter.inline();
+  final asked = <(double, double, double)>[];
+  int sets = 0;
+
+  @override
+  int add(Float32List positions) {
+    sets++;
+    return _sorter.add(positions);
+  }
+
+  @override
+  void remove(int set) {
+    sets--;
+    _sorter.remove(set);
+  }
+
+  @override
+  Future<Float32List?> sort(int set, double x, double y, double z) {
+    asked.add((x, y, z));
+    return _sorter.sort(set, x, y, z);
+  }
+}
+
+OrderedSplats? _splatsOf(Node node) =>
+    switch (node.mesh?.primitives.single.geometry) {
+      final OrderedSplats splats => splats,
+      _ => null,
+    };
+
 List<Node> _splatNodes(Node node) => [
-  if (node.getComponent<SplatComponent>() != null) node,
+  if (_splatsOf(node) != null) node,
   for (final child in node.children) ..._splatNodes(child),
 ];
 

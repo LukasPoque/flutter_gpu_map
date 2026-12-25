@@ -13,6 +13,8 @@
   thread, and trimming takes a twentieth of the time. A map with a second
   tileset on top of a city no longer stutters while either of them loads.
 * A point of a point cloud takes 16 bytes on the GPU instead of 312.
+* Gaussian splats show once they are sorted, not in the wrong order for a
+  moment, and two isolates sort all of them instead of one for each tile.
 * Fixed: credits that Cesium ion sends as pictures (its own and Google's) were
   missing in the credit line. A credit that several layers share is shown once,
   and `attributionBuilder` gets the credits one by one.

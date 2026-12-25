@@ -1,10 +1,10 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter_scene/scene.dart'
-    show GaussianSplats, SplatColorSpace, SplatData;
+import 'package:flutter_scene/scene.dart' show SplatColorSpace, SplatData;
 
 import 'gltf_splats.dart';
 import 'packed_splats.dart';
 import 'splat_placement.dart';
+import 'splat_set.dart';
 import 'spz.dart';
 
 /// The files that hold nothing but Gaussian splats.
@@ -111,8 +111,8 @@ Future<(PackedSplats, SplatColorSpace)?> readModelSplats(
 }
 
 /// Reads the splats of a model off the UI thread, ready to be drawn.
-Future<GaussianSplats?> loadModelSplats(ModelSplatsJob job) async {
+Future<SplatSet?> loadModelSplats(ModelSplatsJob job) async {
   final read = await compute(readModelSplats, job);
   if (read == null) return null;
-  return drawableSplats(read.$1, colorSpace: read.$2);
+  return SplatSet(read.$1, colorSpace: read.$2);
 }
