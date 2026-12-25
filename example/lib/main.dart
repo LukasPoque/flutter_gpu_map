@@ -195,6 +195,11 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   /// The address of a tileset to show instead of the samples.
   String? _tilesetUrl;
 
+  /// Captures of one place at different times (`&timeline=url,url`), and the
+  /// one that is shown.
+  List<Tiles3DLayer> _captures = const [];
+  int _capture = 0;
+
   /// Whether the start parameters say where to look at first.
   bool _placed = false;
 
@@ -1287,6 +1292,19 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
     _overlay = Tileset.values.asNameMap()[query['overlay']];
     // &tileset=<address of a tileset.json>
     _tilesetUrl = query['tileset'];
+    // &timeline=<addresses of tilesets of the same place, the oldest first>
+    if (query['timeline'] case final addresses? when addresses.isNotEmpty) {
+      _captures = [
+        for (final (i, url) in addresses.split(',').indexed)
+          Tiles3DLayer(
+            url: url,
+            onTap: _onModelTap,
+            moveCameraOnLoad:
+                i == 0 &&
+                !(query.containsKey('lat') && query.containsKey('lng')),
+          ),
+      ];
+    }
     if (_ionToken.isNotEmpty) _ionAsset = int.tryParse(query['asset'] ?? '');
     _replace = query['replace'] != '0';
     _cut = number('cut');
@@ -2544,6 +2562,8 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
           onLoaded: _onAssetLoaded,
           onTap: _onModelTap,
         ),
+      if (_captures.isNotEmpty)
+        Tiles3DTimelineLayer(captures: _captures, index: _capture),
       // The names of the vector map, standing on the model.
       if (_photorealistic && _labels)
         VectorTileLayer(
@@ -2610,6 +2630,12 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
                     size: 40,
                   ),
                 ),
+                if (_captures.length > 1)
+                  _TimeSlider(
+                    count: _captures.length,
+                    index: _capture,
+                    onChanged: (index) => setState(() => _capture = index),
+                  ),
                 if (_popup case final hit?)
                   MapPopup(
                     position: hit.position,
@@ -3096,6 +3122,43 @@ class _ScaleBar extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Picks one of several captures of a place.
+class _TimeSlider extends StatelessWidget {
+  const _TimeSlider({
+    required this.count,
+    required this.index,
+    required this.onChanged,
+  });
+
+  final int count, index;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    child: Align(
+      alignment: Alignment.bottomCenter,
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 56),
+        child: Material(
+          elevation: 2,
+          borderRadius: BorderRadius.circular(24),
+          child: SizedBox(
+            width: 420,
+            height: 48,
+            child: Slider(
+              max: count - 1,
+              divisions: count - 1,
+              value: index.toDouble(),
+              label: '${index + 1} of $count',
+              onChanged: (value) => onChanged(value.round()),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 /// Opens a menu to pick the base map and a trail overlay.
