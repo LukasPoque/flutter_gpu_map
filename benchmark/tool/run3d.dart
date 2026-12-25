@@ -7,6 +7,7 @@ import 'world/server.dart';
 ///
 ///     dart tool/run3d.dart [scenes=flight,on:mesh,time:splats:1000000,...]
 ///         [card=fast] [mbit=50] [latency=40] [exe=path] [save=results.json]
+///         [timeline=0] [preload=3] [budget=500000000]
 ///
 /// Scenes of captures of your own: `files=folder` with a folder for each kind,
 /// `folder/name-points/2024-05-01/tileset.json` and so on, and
@@ -121,7 +122,7 @@ Future<(Map<String, Object?>?, int)> _measure(
           '${scene.replaceAll(':', '-')}.png',
     for (final key in [
       'card', 'cache', 'months', 'month', 'base', //
-      'zoom', 'pitch', 'bearing',
+      'zoom', 'pitch', 'bearing', 'timeline', 'preload', 'budget',
     ])
       if (options[key] case final value?) '$key=$value',
   ]);
@@ -229,6 +230,12 @@ void _show(String scene, Map<String, Object?> result) {
       '${number(values['megabytes'])} MB, process '
       '${number(values['memoryMb'])} MB',
     );
+    if (values['loaded'] case final loaded?) {
+      stdout.writeln(
+        '  ${''.padRight(12)} ${values['captures']} captures loaded after '
+        '${number(loaded)} ms, ${number(values['graphicsMb'])} MB',
+      );
+    }
     if (values['empty'] case final Map empty) {
       final first = values['first'] as Map, whole = values['whole'] as Map;
       stdout.writeln(
@@ -242,7 +249,8 @@ void _show(String scene, Map<String, Object?> result) {
     if (values['emptyShare'] case final share?) {
       stdout.writeln(
         '  ${''.padRight(12)} empty ${percent(share)}, part of it missing '
-        '${percent(values['partialShare'])} of the time',
+        '${percent(values['partialShare'])}, an earlier month shown '
+        '${percent(values['behindShare'])} of the time',
       );
     }
   }

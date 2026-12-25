@@ -15,6 +15,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 import 'package:flutter_gpu_map/src/tiles3d/tiles3d_renderer.dart';
+import 'package:flutter_gpu_map/src/tiles3d/timeline_renderer.dart';
 
 /// What a layer of 3D Tiles is doing, frame by frame.
 class LayerWatch {
@@ -29,6 +30,11 @@ class LayerWatch {
 
   /// The tileset that was drawn in the last frame.
   String url = '';
+
+  /// How many captures are loaded or loading, and the memory they take on the
+  /// graphics card, by the count of the layer.
+  int captures = 0;
+  double megabytes = 0;
 }
 
 class _WatchedTiles extends Tiles3DLayer {
@@ -78,6 +84,44 @@ class _WatchedRenderer extends Tiles3DRenderer {
   }
 }
 
+class _WatchedTimeline extends Tiles3DTimelineLayer {
+  const _WatchedTimeline({
+    required super.captures,
+    required super.index,
+    required this.watch,
+    required this.clock,
+    super.preload,
+    super.maxBytes,
+  });
+
+  final LayerWatch watch;
+  final Stopwatch clock;
+
+  @override
+  MapLayerRenderer createRenderer() => _WatchedTimelineRenderer(this);
+}
+
+class _WatchedTimelineRenderer extends Tiles3DTimelineRenderer {
+  _WatchedTimelineRenderer(super.layer);
+
+  @override
+  void frame(MapFrame frame) {
+    super.frame(frame);
+    final watched = layer as _WatchedTimeline;
+    final visible = debugVisibleTiles;
+    if (visible != watched.watch.visible) {
+      watched.watch.changed = watched.clock.elapsed;
+    }
+    final shown = debugShown;
+    watched.watch
+      ..visible = visible
+      ..url = shown == null ? '' : layer.captures[shown].url
+      ..isLoading = isLoading
+      ..captures = debugKept.length
+      ..megabytes = debugGpuBytes / 1e6;
+  }
+}
+
 /// Measures 3D Tiles: a flight over a city that is loaded on the way, a
 /// capture on top of the city, and a time slider through twelve captures.
 /// See the README.
@@ -105,6 +149,16 @@ class _WorldBenchmarkState extends State<WorldBenchmark>
   late final int _months =
       _captures?.length ?? int.parse(widget.options['months'] ?? '12');
   late final _isGoogle = widget.options['base'] == 'google';
+
+  // The slider as a Tiles3DTimelineLayer, or as one layer whose address
+  // changes.
+  late final _hasTimeline =
+      _scene == 'time' && widget.options['timeline'] != '0';
+  late final _timeline = [
+    for (var i = 0; i < _months; i++) Tiles3DLayer(url: _siteUrl(i)),
+  ];
+  late final _preload = int.tryParse(widget.options['preload'] ?? '');
+  late final _budget = int.tryParse(widget.options['budget'] ?? '');
 
   double _number(String name, double otherwise) =>
       double.parse(widget.options[name] ?? '$otherwise');
@@ -291,6 +345,7 @@ class _WorldBenchmarkState extends State<WorldBenchmark>
         );
       case 'time':
         final full = <int, int>{_month!: _site.visible};
+        if (_hasTimeline) results['preload'] = await _measure(_loadAhead);
         results['firstVisit'] = await _measure(() => _visit(full));
         results['secondVisit'] = await _measure(() => _visit(full));
         results['scrub'] = await _measure(() => _scrub(full));
@@ -322,6 +377,23 @@ class _WorldBenchmarkState extends State<WorldBenchmark>
       await _nextFrame();
       least = math.min(least, _city.visible);
     }
+  }
+
+  /// Waits until the captures around the first one are loaded.
+  Future<Map<String, Object?>> _loadAhead() async {
+    final start = _clock.elapsed;
+    var last = start, megabytes = _site.megabytes;
+    while (_clock.elapsed - last < const Duration(milliseconds: 700)) {
+      await _nextFrame();
+      if (_site.megabytes != megabytes) last = _clock.elapsed;
+      megabytes = _site.megabytes;
+      if (_clock.elapsed - start > const Duration(seconds: 60)) break;
+    }
+    return {
+      'loaded': (last - start).inMicroseconds / 1000,
+      'captures': _site.captures,
+      'graphicsMb': megabytes,
+    };
   }
 
   /// Goes from month to month, each as soon as the one before is there, and
@@ -370,11 +442,15 @@ class _WorldBenchmarkState extends State<WorldBenchmark>
   Future<Map<String, Object?>> _scrub(Map<int, int> full) async {
     const step = 0.25;
     final start = _clock.elapsedMicroseconds;
-    var before = 0.0, empty = 0.0, partial = 0.0;
+    var before = 0.0, empty = 0.0, partial = 0.0, behind = 0.0;
     while (true) {
       final now = (_clock.elapsedMicroseconds - start) / 1e6;
       if (now > step * _months * 2) {
-        return {'emptyShare': empty / now, 'partialShare': partial / now};
+        return {
+          'emptyShare': empty / now,
+          'partialShare': partial / now,
+          'behindShare': behind / now,
+        };
       }
       final month = now ~/ step % _months;
       if (month != _month) setState(() => _month = month);
@@ -384,6 +460,8 @@ class _WorldBenchmarkState extends State<WorldBenchmark>
       final after = (_clock.elapsedMicroseconds - start) / 1e6;
       if (shown == 0) {
         empty += after - before;
+      } else if (_site.url != _siteUrl(month)) {
+        behind += after - before;
       } else if (shown < 0.9 * (full[month] ?? 0)) {
         partial += after - before;
       }
@@ -424,7 +502,16 @@ class _WorldBenchmarkState extends State<WorldBenchmark>
                 isGround: true,
                 maxLoadedTiles: 400,
               ),
-            if (month != null)
+            if (month != null && _hasTimeline)
+              _WatchedTimeline(
+                captures: _timeline,
+                index: month,
+                watch: _site,
+                clock: _clock,
+                preload: _preload,
+                maxBytes: _budget,
+              )
+            else if (month != null)
               _WatchedTiles(url: _siteUrl(month), watch: _site, clock: _clock),
           ],
         ),

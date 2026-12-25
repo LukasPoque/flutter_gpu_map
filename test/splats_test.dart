@@ -255,6 +255,15 @@ Uint8List _splatGlb(
   );
 }
 
+/// A tile file with a level field of splats, [half] meters to all sides of a
+/// place [east] of the middle of its tile and [height] above it.
+Uint8List splatField({double height = 2, double half = 5, double east = 0}) =>
+    _splatGlb([
+      for (var x = -half; x <= half; x += 0.25)
+        for (var z = -half; z <= half; z += 0.25)
+          _Splat([x + east, height, z], scale: const [0.2, 0.2, 0.2]),
+    ]);
+
 /// The ways of a training PLY and of a `.splat` file to write [splats].
 Uint8List _ply(List<_Splat> splats) => Uint8List.fromList([
   ...ascii.encode(

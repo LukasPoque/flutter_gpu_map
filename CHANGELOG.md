@@ -9,6 +9,12 @@
   scan, into a pit as well.
 * New: `Tiles3DLayer.cutBelow` cuts a hole into the 3D Tiles layers below
   instead of lowering them.
+* New: `Tiles3DTimelineLayer` shows one of several captures of a place, for a
+  time slider: models, point clouds or Gaussian splats of every month. The
+  captures around the one shown are loaded ahead, as many as fit into a memory
+  budget, and another one is shown from one frame to the next. One that is not
+  loaded yet replaces the last one only when there is something of it for all
+  of the view.
 * 3D Tiles are read, put in place and trimmed for the layers above off the UI
   thread, and trimming takes a twentieth of the time. A map with a second
   tileset on top of a city no longer stutters while either of them loads.

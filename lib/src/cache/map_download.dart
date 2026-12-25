@@ -20,6 +20,7 @@ import '../render/model_renderer.dart'
     show gltfResources, modelResourceHeaders, resolveModelResource;
 import '../layers/raster_tile_layer.dart';
 import '../layers/tiles3d_layer.dart';
+import '../layers/tiles3d_timeline_layer.dart';
 import '../layers/vector_tile_layer.dart';
 import '../style/sprite_sheet.dart';
 import '../terrain/map_terrain.dart';
@@ -247,11 +248,12 @@ extension MapCacheDownloads on MapCache {
   ///
   /// Of the [layers], `VectorTileLayer` (tiles and sprites),
   /// `RasterTileLayer`, `HillshadeLayer`, `ContourLayer`, `Tiles3DLayer`,
-  /// `ImageOverlayLayer` (its picture, when it comes from an address and
-  /// lies on the region) and `ModelLayer` (the files of its models that
-  /// come from an address, wherever the models stand) are read; others are
-  /// left out. [sources] and [urls]
-  /// add tile sets and single files of your own (a style document, a font).
+  /// `Tiles3DTimelineLayer` (all of its captures), `ImageOverlayLayer` (its
+  /// picture, when it comes from an address and lies on the region) and
+  /// `ModelLayer` (the files of its models that come from an address,
+  /// wherever the models stand) are read; others are left out. [sources] and
+  /// [urls] add tile sets and single files of your own (a style document, a
+  /// font).
   ///
   /// A 3D tileset has no zoom levels: [detail] says how fine its tiles
   /// have to be, as their error in meters. Two meters is enough for a view
@@ -305,6 +307,8 @@ extension MapCacheDownloads on MapCache {
           downloader.addSource(layer.source, elevation: true);
         case Tiles3DLayer():
           downloader.addTileset(layer);
+        case Tiles3DTimelineLayer():
+          layer.captures.forEach(downloader.addTileset);
         case ImageOverlayLayer():
           downloader.addImage(layer);
         case ModelLayer():

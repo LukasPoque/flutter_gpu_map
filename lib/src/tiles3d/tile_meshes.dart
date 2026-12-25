@@ -8,7 +8,9 @@ import 'package:flutter_scene/scene.dart';
 import 'package:flutter_scene/src/gpu/gpu.dart' as gpu show IndexType;
 import 'package:vector_math/vector_math.dart';
 
+import '../splats/splat_set.dart';
 import 'mesh_work.dart';
+import 'point_geometry.dart';
 import 'trim.dart';
 
 /// The bytes of a vertex of an imported model.
@@ -32,6 +34,52 @@ MeshKind meshKindOf(Geometry geometry) {
   return geometry.primitiveType.name == 'triangle'
       ? MeshKind.triangles
       : MeshKind.other;
+}
+
+/// About how much memory what [node] draws takes on the GPU, in bytes.
+int gpuBytesOf(Node node) {
+  // Copies of a model share their geometry, and materials their textures.
+  final counted = Set<Object>.identity();
+  var sum = 0;
+  void texture(TextureSource? source) {
+    final texture = source?.sampledTexture;
+    if (texture == null || !counted.add(texture)) return;
+    // With its smaller copies. A compressed one takes a quarter of that.
+    sum += texture.width * texture.height * 4 * 4 ~/ 3;
+  }
+
+  void visit(Node node) {
+    for (final MeshPrimitive(:geometry, :material)
+        in node.mesh?.primitives ?? const <MeshPrimitive>[]) {
+      if (counted.add(geometry)) {
+        sum += switch (geometry) {
+          OrderedSplats() => geometry.set.gpuBytes,
+          PointGeometry() => geometry.gpuBytes,
+          _ => _meshBytes(geometry),
+        };
+      }
+      switch (material) {
+        case UnlitMaterial():
+          texture(material.baseColorTexture);
+        case PhysicallyBasedMaterial():
+          texture(material.baseColorTexture);
+          texture(material.metallicRoughnessTexture);
+          texture(material.normalTexture);
+          texture(material.emissiveTexture);
+          texture(material.occlusionTexture);
+      }
+    }
+    node.children.forEach(visit);
+  }
+
+  visit(node);
+  return sum;
+}
+
+int _meshBytes(Geometry geometry) {
+  // ignore: invalid_use_of_internal_member
+  final raw = geometry.cpuMeshData;
+  return raw.vertexCount * _vertexBytes + (raw.indices?.lengthInBytes ?? 0);
 }
 
 /// The triangles of [geometry] for the work in an isolate; [transform] takes

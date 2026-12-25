@@ -458,6 +458,31 @@ GroundCover groundCover(
     filled = morph(filled, grow: steps < 0);
   }
 
+  final pieces = outlinesOfCells(
+    filled,
+    columns,
+    rows,
+    originX: originX,
+    originZ: originZ,
+    cell: cell,
+    maxPieces: maxRings,
+  );
+  return GroundCover(pieces, floor);
+}
+
+/// The outlines of the cells that are 1 in [filled], a grid of [columns] by
+/// [rows] cells of size [cell] whose corner with the lowest `x` and `z` is at
+/// ([originX], [originZ]): one [Footprint] for each separate piece, largest
+/// first, at most [maxPieces]. Holes of a few cells are closed.
+List<Footprint> outlinesOfCells(
+  Uint8List filled,
+  int columns,
+  int rows, {
+  required double originX,
+  required double originZ,
+  required double cell,
+  int maxPieces = 8,
+}) {
   // The edges between a filled cell and an empty one, each going around
   // its filled cell counterclockwise, by the grid corner they start at.
   final stride = columns + 1;
@@ -530,7 +555,7 @@ GroundCover groundCover(
       }
     }
   }
-  return GroundCover(pieces.reversed.take(maxRings).toList(), floor);
+  return pieces.reversed.take(maxPieces).toList();
 }
 
 double _ringArea(Float64List ring) {

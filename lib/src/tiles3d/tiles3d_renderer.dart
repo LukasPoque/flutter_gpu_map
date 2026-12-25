@@ -201,7 +201,8 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     node.name = '3d tiles';
   }
 
-  static const int _maxConcurrentLoads = 6;
+  /// How many files are on their way at a time, as a rule.
+  static const int usualLoads = 6;
 
   // The most tiles whose models are read for the outline of the tileset.
   static const int _maxOutlineTiles = 48;
@@ -286,6 +287,11 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   static const _noSplats = <(Uri, OrderedSplats)>[];
   final SplatSorter _sorter;
 
+  // The splats of a capture that is loaded ahead are sorted anew when the view
+  // has turned by some 15 degrees: they are in about the right order then when
+  // it is shown, and the ones on screen are sorted first.
+  static const double _hiddenView = 0.966;
+
   // The direction of the last view.
   var _view = Vector3(0, -1, 0);
 
@@ -337,6 +343,61 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   DateTime? _sessionSince;
 
   final Set<Tile3D> _loaded = {};
+
+  /// How many files may be on their way at a time. A timeline shares them out
+  /// among its captures.
+  int maxLoads = usualLoads;
+
+  /// Whether this capture of a timeline is loaded ahead, while another one is
+  /// shown: it then does without what only the eye needs.
+  bool isHidden = false;
+
+  /// How many files are on their way.
+  int get activeLoads => _activeLoads + (_rootLoad.isLoading ? 1 : 0);
+
+  /// Whether the last frame asked for files that are still to be downloaded,
+  /// because [maxLoads] were on their way.
+  bool get hasMoreToLoad => _hasMoreToLoad;
+  bool _hasMoreToLoad = false;
+
+  /// Whether the last frame found something to draw for all of the view, if
+  /// only coarse.
+  bool get coversView => _root != null && _coversView;
+  bool _coversView = false;
+
+  /// Whether the last frame found everything that the view asks for, but for
+  /// what failed.
+  bool get isComplete => coversView && _isComplete;
+  bool _isComplete = false;
+
+  /// Whether [cutouts] are worked out, as far as they are needed.
+  bool get knowsCutouts => _root != null && !_outlinePending && !_outlineBusy;
+
+  /// About how much memory the loaded tiles take on the GPU.
+  int get gpuBytes => _gpuBytes;
+  int _gpuBytes = 0;
+
+  // The tiles that were loaded while the layer was hidden, and that the
+  // graphics card has not seen yet.
+  final _unseen = <Tile3D>[];
+
+  /// Whether there are models that were loaded while the layer [isHidden].
+  bool get hasUnseen => _unseen.isNotEmpty;
+
+  /// The nodes of models that were loaded while the layer [isHidden], about
+  /// [bytes] of them, at least one. Each is told once.
+  List<Node> takeUnseen(int bytes) {
+    final nodes = <Node>[];
+    var sum = 0;
+    while (_unseen.isNotEmpty && sum < bytes) {
+      final tile = _unseen.removeLast();
+      final holder = tile.node;
+      if (holder == null) continue;
+      nodes.add(holder);
+      sum += tile.gpuBytes;
+    }
+    return nodes;
+  }
 
   // The tiles whose nested tilesets are loaded.
   final Set<Tile3D> _nested = {};
@@ -397,18 +458,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       _ownsClient = layer.httpClient == null;
       _useMapClient();
     }
-    if (oldLayer.url != layer.url ||
-        oldLayer.ionAssetId != layer.ionAssetId ||
-        oldLayer.ionAccessToken != layer.ionAccessToken ||
-        oldLayer.ionServer != layer.ionServer ||
-        oldLayer.origin != layer.origin ||
-        oldLayer.originHeight != layer.originHeight ||
-        oldLayer.heading != layer.heading ||
-        oldLayer.scale != layer.scale ||
-        oldLayer.isGround != layer.isGround ||
-        // The features are read while a tile loads.
-        (layer.keepsFeatures && !oldLayer.keepsFeatures) ||
-        !mapEquals(oldLayer.headers, layer.headers)) {
+    if (!showsSameTiles(oldLayer, layer)) {
       _reset();
       _loadRoot();
     } else if (oldLayer.replaceBelow != layer.replaceBelow ||
@@ -426,6 +476,22 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       ..requestFrame();
   }
 
+  /// Whether the tiles loaded for the layer [before] do for [after] too.
+  static bool showsSameTiles(Tiles3DLayer before, Tiles3DLayer after) =>
+      identical(before, after) ||
+      before.url == after.url &&
+          before.ionAssetId == after.ionAssetId &&
+          before.ionAccessToken == after.ionAccessToken &&
+          before.ionServer == after.ionServer &&
+          before.origin == after.origin &&
+          before.originHeight == after.originHeight &&
+          before.heading == after.heading &&
+          before.scale == after.scale &&
+          before.isGround == after.isGround &&
+          // The features are read while a tile loads.
+          (before.keepsFeatures || !after.keepsFeatures) &&
+          mapEquals(before.headers, after.headers);
+
   void _requestFrame() {
     if (isAttached) host.requestFrame();
   }
@@ -437,6 +503,9 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       if (holder != null) node.remove(holder);
     }
     _loaded.clear();
+    _unseen.clear();
+    _gpuBytes = 0;
+    _coversView = _isComplete = _hasMoreToLoad = false;
     _visible.clear();
     _nested.clear();
     _schemas.clear();
@@ -1066,7 +1135,9 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       _cutWanted = cutWanted;
       _updateCutout();
     }
-    _selection.select(root);
+    if (!isHidden) _unseen.clear();
+    _coversView = _selection.select(root);
+    _isComplete = _requests.isEmpty;
     if (_outlinePending) _findOutline(root);
 
     for (final tile in _loaded) {
@@ -1119,7 +1190,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
         ..visible = true
         ..position = Vector3(x, y, z);
       final points = _clouds[tile];
-      if (points != null) {
+      if (points != null && !isHidden) {
         for (final (node, material) in points) {
           material.parameters
             ..setMat4('cloud_transform', node.globalTransform)
@@ -1170,10 +1241,20 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       _creditsOf = shown;
       _updateCredits();
     }
+    _hasMoreToLoad = false;
     if (_requests.isNotEmpty) {
       _selection.sortRequests();
       for (final request in _requests) {
-        if (_activeLoads >= _maxConcurrentLoads) break;
+        if (_activeLoads >= maxLoads) {
+          _hasMoreToLoad = _requests.any(
+            (request) =>
+                (request.subtree
+                    ? request.tile.subtreeState
+                    : request.tile.state) !=
+                Tile3DState.loading,
+          );
+          break;
+        }
         final tile = request.tile;
         if (request.subtree) {
           if (tile.subtreeState != Tile3DState.loading) _loadSubtree(tile);
@@ -1188,7 +1269,12 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     var isSorting = false;
     for (final tile in _visible) {
       for (final (_, splats) in _splatSets[tile] ?? _noSplats) {
-        splats.lookAlong(view.x, view.y, view.z);
+        splats.lookAlong(
+          view.x,
+          view.y,
+          view.z,
+          within: isHidden ? _hiddenView : null,
+        );
         isSorting |= splats.isSorting;
       }
     }
@@ -1343,6 +1429,8 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       ..copyrights = content.copyrights.toList()
       ..lastUsedFrame = _frame;
     _loaded.add(tile);
+    _gpuBytes += tile.gpuBytes = gpuBytesOf(holder);
+    if (isHidden) _unseen.add(tile);
     if (content.untrimmed.isNotEmpty) _untrimmed[tile] = content.untrimmed;
     if (content.clouds.isNotEmpty) {
       _clouds[tile] = content.clouds;
@@ -1616,6 +1704,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
         ..cutVersion = -1
         ..state = Tile3DState.unloaded;
       _loaded.remove(tile);
+      _gpuBytes -= tile.gpuBytes;
       _untrimmed.remove(tile);
       _clouds.remove(tile);
       _disposeSplats(_splatSets.remove(tile));
