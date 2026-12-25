@@ -28,6 +28,10 @@ class LayerWatch {
   /// When the tiles that are drawn changed the last time.
   Duration changed = Duration.zero;
 
+  /// How often the engine showed the last picture again, because the graphics
+  /// card was not done with it.
+  int held = 0;
+
   /// The tileset that was drawn in the last frame.
   String url = '';
 
@@ -79,6 +83,7 @@ class _WatchedRenderer extends Tiles3DRenderer {
     }
     watched.watch
       ..visible = visible
+      ..held = host.scene.pacedFrameCount
       ..url = watched.url
       ..isLoading = isLoading;
   }
@@ -178,6 +183,10 @@ class _WorldBenchmarkState extends State<WorldBenchmark>
 
   // When the frames came, in milliseconds, and the work each one took.
   final _ticks = <double>[];
+
+  // How many of the frames so far showed the last picture again, at every
+  // one of [_ticks].
+  final _held = <int>[];
   final _timings = <ui.FrameTiming>[];
   final _waiting = <Completer<void>>[];
 
@@ -187,6 +196,7 @@ class _WorldBenchmarkState extends State<WorldBenchmark>
     SchedulerBinding.instance.addTimingsCallback(_timings.addAll);
     createTicker((_) {
       _ticks.add(_clock.elapsedMicroseconds / 1000);
+      _held.add(_city.held);
       final waiting = _waiting.toList();
       _waiting.clear();
       for (final next in waiting) {
@@ -266,7 +276,7 @@ class _WorldBenchmarkState extends State<WorldBenchmark>
     final fromTime = Timeline.now;
     final result = await body();
     final toTime = Timeline.now;
-    final ticks = _ticks.sublist(from);
+    final ticks = _ticks.sublist(from), held = _held.sublist(from);
     final sent = await _sent();
     // The timings of frames come in batches, up to a second late.
     await Future<void>.delayed(const Duration(milliseconds: 1200));
@@ -277,17 +287,29 @@ class _WorldBenchmarkState extends State<WorldBenchmark>
     final gaps = [
       for (var i = 1; i < ticks.length; i++) ticks[i] - ticks[i - 1],
     ];
+    // The same between pictures that are new: while the graphics card is
+    // busy, the engine shows the last picture again.
+    final pictures = <double>[];
+    var since = 0.0;
+    for (var i = 1; i < ticks.length; i++) {
+      since += gaps[i - 1];
+      if (held[i] != held[i - 1]) continue;
+      pictures.add(since);
+      since = 0;
+    }
     final time = ticks.isEmpty ? 0.0 : ticks.last - ticks.first;
     return {
       ...result,
       'seconds': time / 1000,
       'fps': time == 0 ? 0 : gaps.length * 1000 / time,
       'frame': _stats(gaps),
-      // The share of the time in frames that came too late for 60 a second.
+      'pictures': time == 0 ? 0 : pictures.length * 1000 / time,
+      'picture': _stats(pictures),
+      // The share of the time in pictures that came too late for 60 a second.
       'late':
-          gaps.where((g) => g > 16.7).fold(0.0, (sum, g) => sum + g) /
+          pictures.where((g) => g > 16.7).fold(0.0, (sum, g) => sum + g) /
           math.max(time, 1),
-      'over33': gaps.where((g) => g > 33.4).length,
+      'over33': pictures.where((g) => g > 33.4).length,
       'ui': _stats([
         for (final t in timings) t.buildDuration.inMicroseconds / 1000,
       ]),

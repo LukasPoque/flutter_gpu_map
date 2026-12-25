@@ -231,6 +231,12 @@ abstract class MapLayerRenderer<T extends MapLayer> {
   /// failed to load is not waited for. False by default.
   bool get isLoading => false;
 
+  /// Whether the layer shows one thing after the other at the moment, as a
+  /// time slider does that is being dragged: the map then counts as moving
+  /// although its camera rests, and speed comes before smooth edges.
+  @internal
+  bool get isPlaying => false;
+
   /// Whether edges of triangles show in what this layer draws, so that the
   /// map has to smooth them (multisampling, which costs much on a graphics
   /// chip without memory of its own). True by default. A layer that draws

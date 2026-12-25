@@ -45,6 +45,9 @@ Future<void> main(List<String> args) async {
     store.deleteSync(recursive: true);
   }
   store.createSync(recursive: true);
+  if (options['pictures'] case final path?) {
+    Directory(path).createSync(recursive: true);
+  }
   File('${store.path}/made_by.txt').writeAsStringSync(_makers());
   for (final scene in (options['scenes'] ?? _scenes).split(',')) {
     for (var run = 1; run <= 4; run++) {
@@ -219,12 +222,13 @@ void _show(String scene, Map<String, Object?> result) {
   );
   for (final MapEntry(key: phase, value: values) in result.entries) {
     if (values is! Map || !values.containsKey('frame')) continue;
-    final frame = values['frame'] as Map, ui = values['ui'] as Map;
+    final picture = values['picture'] as Map, ui = values['ui'] as Map;
     final raster = values['raster'] as Map;
     stdout.writeln(
-      '  ${phase.padRight(12)} ${number(values['fps'])} fps, frame '
-      'p50 ${number(frame['p50'], 1)} p99 ${number(frame['p99'], 1)} '
-      'max ${number(frame['max'])} ms, late ${percent(values['late'])}, '
+      '  ${phase.padRight(12)} ${number(values['pictures'])} pictures a '
+      'second (${number(values['fps'])} frames), '
+      'p50 ${number(picture['p50'], 1)} p99 ${number(picture['p99'], 1)} '
+      'max ${number(picture['max'])} ms, late ${percent(values['late'])}, '
       '${values['over33']} over 33 ms, UI p99 ${number(ui['p99'], 1)}, '
       'raster p99 ${number(raster['p99'], 1)}, ${values['requests']} files, '
       '${number(values['megabytes'])} MB, process '

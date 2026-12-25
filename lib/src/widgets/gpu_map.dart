@@ -3,7 +3,8 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kDebugMode, kIsWeb;
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
@@ -37,6 +38,7 @@ import 'hover_tracker.dart';
 import 'map_gestures.dart';
 import 'map_marker.dart';
 import 'map_sky.dart';
+import 'motion_smoothing.dart';
 
 /// An interactive map rendered with `flutter_scene`.
 ///
@@ -441,6 +443,13 @@ class _GpuMapState extends State<GpuMap>
     // the globe could stay further out than the far plane. The camera's own
     // near plane already grows with its distance.
     scene.fitNearPlane = false;
+    // The engine shows the last picture again while the graphics card is this
+    // many pictures behind. With one, as it has on Windows, a picture that
+    // takes a little longer than the display shows the last one costs a whole
+    // turn of the display, and the card waits for work.
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+      scene.maxGpuFramesInFlight = 2;
+    }
     // Lit content (3D Tiles, models added by custom layers) gets an even
     // ambient light and a sun from the same side the vector buildings are
     // shaded from, with ambient + sun adding up to the surface's own color.
@@ -584,6 +593,12 @@ class _GpuMapState extends State<GpuMap>
 
   /// Whether the scene is drawn with multisampling.
   final _smoothing = EdgeSmoothing();
+  final _motion = MotionSmoothing();
+
+  // The view of the last frame, and how many frames the engine had held back
+  // by then.
+  (MapCamera, Size)? _lastView;
+  int _heldFrames = 0;
 
   @override
   void report(MapEvent event) {
@@ -753,7 +768,20 @@ class _GpuMapState extends State<GpuMap>
       deltaSeconds,
       hasTerrain: terrain != null,
     );
-    final antiAliasing = _smoothing.isOn
+    final view = (viewport.camera, _size), held = _scene!.pacedFrameCount;
+    _motion.frame(
+      deltaSeconds,
+      moved:
+          _lastView != null && view != _lastView ||
+          _renderers.any((each) => each.isPlaying),
+      isNew: held == _heldFrames,
+      isSmoothed: _smoothing.isOn,
+    );
+    _lastView = view;
+    _heldFrames = held;
+    // A picture in full quality follows as soon as the map rests.
+    if (_motion.isOff) _frameRequested = true;
+    final antiAliasing = _smoothing.isOn && !_motion.isOff
         ? AntiAliasingMode.auto
         : AntiAliasingMode.none;
     if (_scene!.antiAliasingMode != antiAliasing) {
@@ -763,6 +791,7 @@ class _GpuMapState extends State<GpuMap>
     _updateHover(viewport);
     final busy =
         labelsBusy ||
+        _motion.isOff ||
         _controller.isMoving ||
         // A layer moved the camera (following the user's location): this
         // frame shows a camera that is already gone.
