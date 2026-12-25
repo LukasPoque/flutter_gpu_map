@@ -80,7 +80,7 @@ State: version 0.2.0.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 1412 tests, no GPU and no network needed |
+| Tests | `test/`, 1418 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 | Performance | `benchmark/`: the map measured beside flutter_map (6.12) |
@@ -3157,6 +3157,19 @@ starts inside a mountain. It follows the tiles that the vertical line at that
 place goes through (`TileVolume.isAt`), not a point at some height: a box is
 flat, and the ground at the corner of a wide tile lies far below its middle.
 
+**While a tile is missing.** A small move of the camera brings a tile into view
+that is not there yet. What stands in for it is the nearest tile above it that
+is loaded, which is much coarser: levels of the tree are skipped. For the ground
+of the map (`isGround`) the loaded finer tiles are drawn as well and the coarse
+one behind them (`TileSelection.behind`): its node is moved away from the eye and
+enlarged by the same factor (`movedBehind`, 1.15 to 1.45 times the distance,
+the coarser the further), so it looks the same and loses every depth test
+against them. It shows in the gap only. In other tilesets, on the globe and for
+splats the coarse tile replaces the finer ones until all are there: moved back,
+it would vanish behind the map below. In a scripted walk with 24 small moves over
+Google's tiles the background fell back to a few coarse tiles 10 to 13 times
+before this, for 1 to 3 seconds in total, and not once since.
+
 **Replacing layers below.** The outline of a tileset is the ground its
 coarsest tiles cover: their triangles are rasterized into an occupancy grid
 (256 cells across), which becomes rings with holes (`footprintOutlines`) and
@@ -4454,6 +4467,8 @@ shortest complete example, and the store tests in
   the GPU and is a square of four corners there, which a graphics chip in the
   processor feels from about a million points in view. A model that refers to
   other files (external `.gltf` buffers) is not followed by region downloads.
+  In a tileset that is not the ground of the map, one missing tile makes the
+  sharp ones beside it give way to a coarse one for a moment (5.9).
 * **Replacing layers** works from above only, on a grid (a 256th of the
   tileset's width) read from its coarsest tiles: the layers below are
   lowered in steps of about a quarter of a meter along the outline, and by

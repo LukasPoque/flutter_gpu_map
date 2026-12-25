@@ -517,6 +517,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       if (holder != null) node.remove(holder);
     }
     _loaded.clear();
+    _scaled.clear();
     _unseen.clear();
     _gpuBytes = 0;
     _coversView = _isComplete = _hasMoreToLoad = false;
@@ -1151,6 +1152,9 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       heightOffset: layer.heightOffset,
       frame: _frame,
       clock: _clock.now,
+      mayStandBehind: layer.isGround && viewport.globe.isFlat
+          ? _mayStandBehind
+          : null,
     );
     final cutWanted = layer.replaceBelow && host.hasCuttableBelow(this);
     if (cutWanted != _cutWanted) {
@@ -1210,9 +1214,14 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
         }
         (x, y, z) = globe.bend(x, y, z);
       }
-      tile.node!
-        ..visible = true
-        ..position = Vector3(x, y, z);
+      final times = _selection.behind[tile] ?? 1;
+      if (times != 1) (x, y, z) = movedBehind(viewport, x, y, z, times);
+      final holder = tile.node!..visible = true;
+      if (times != 1 || _scaled.contains(tile)) {
+        holder.scale = Vector3.all(times);
+        times != 1 ? _scaled.add(tile) : _scaled.remove(tile);
+      }
+      holder.position = Vector3(x, y, z);
       final points = _clouds[tile];
       if (points != null && !isHidden) {
         for (final (node, material) in points) {
@@ -1319,6 +1328,14 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       _pruneNested();
     }
   }
+
+  // The tiles that were put behind finer ones when they were last drawn.
+  final Set<Tile3D> _scaled = {};
+
+  /// Whether [tile] may be moved away from the eye, behind finer ones. Only
+  /// the ground of the map may: below another layer lies a map, behind which
+  /// the tile would vanish. Splats are blended with what is behind them.
+  bool _mayStandBehind(Tile3D tile) => !_splatSets.containsKey(tile);
 
   /// Where the center of [tile] is in the scene: Mercator meters relative
   /// to the camera center, with the height stretched like everything else.
@@ -1735,6 +1752,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       _softTiles.remove(tile);
       _bentMaterials.remove(tile);
       _heights.remove(tile);
+      _scaled.remove(tile);
     }
   }
 
@@ -1827,13 +1845,16 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       }
     }
 
+    // A tile behind finer ones is drawn further away than it is.
+    final times = _selection.behind[tile] ?? 1;
     final at = hit.worldPoint;
+    final (x, y, z) = movedBehind(viewport, at.x, at.y, at.z, 1 / times);
     return _hitAt(
       viewport,
-      at.x,
-      at.y,
-      at.z,
-      distance: hit.distance,
+      x,
+      y,
+      z,
+      distance: hit.distance / times,
       content: content ?? tile?.contentUris.firstOrNull,
       featureId: featureId,
       featureClass: featureClass,
