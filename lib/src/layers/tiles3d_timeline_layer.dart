@@ -47,6 +47,11 @@ class Tiles3DTimelineLayer extends MapLayer {
        assert(maxBytes == null || maxBytes >= 0);
 
   /// The captures, in the order of the timeline.
+  ///
+  /// With [Tiles3DLayer.moveCameraOnLoad] the camera moves to the first one
+  /// that is shown, and stays where the user moves it from then on.
+  /// [Tiles3DLayer.onLoaded] is called once for every capture, also for those
+  /// that are loaded ahead.
   final List<Tiles3DLayer> captures;
 
   /// Which of the [captures] to show. Null shows none, for a time before the

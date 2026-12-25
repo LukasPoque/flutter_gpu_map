@@ -5,6 +5,8 @@ import 'dart:ui' show Size;
 
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 import 'package:flutter_gpu_map/src/cache/cache_control.dart';
+import 'package:flutter_gpu_map/src/camera/map_viewport.dart'
+    show ChangingGround;
 import 'package:flutter_gpu_map/src/tiles3d/ecef.dart';
 import 'package:flutter_gpu_map/src/render/background.dart';
 import 'package:flutter_gpu_map/src/tiles3d/tiles3d_renderer.dart';
@@ -251,6 +253,25 @@ void main() {
       final uri = asked.singleWhere((uri) => uri.path.endsWith(name));
       expect(uri.queryParameters, {'key': 'K'}, reason: name);
     }
+  });
+
+  test('the ground of another layer is told as another ground', () {
+    // Labels read their heights again when the number changes, and another
+    // layer may become the ground of the map.
+    final host = _hostOf((_) async => http.Response('', 404));
+    final numbers = {
+      for (var i = 0; i < 3; i++)
+        (_show(
+                  Tiles3DLayer(
+                    url: 'https://tiles.test/$i/tileset.json',
+                    isGround: true,
+                  ),
+                  host,
+                ).surface!
+                as ChangingGround)
+            .groundChange,
+    };
+    expect(numbers, hasLength(3));
   });
 
   group('a session that has run out', () {
