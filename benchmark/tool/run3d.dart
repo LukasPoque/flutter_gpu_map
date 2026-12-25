@@ -125,9 +125,8 @@ Future<(Map<String, Object?>?, int)> _measure(
     ])
       if (options[key] case final value?) '$key=$value',
   ]);
-  process
-    ..stdout.drain<void>()
-    ..stderr.drain<void>();
+  _showTrouble(process.stdout);
+  _showTrouble(process.stderr);
   var isRunning = true;
   process.exitCode.then((_) => isRunning = false).ignore();
   final time = Stopwatch()..start();
@@ -150,6 +149,18 @@ Future<(Map<String, Object?>?, int)> _measure(
     'gpuMb': gpu,
   };
   return (result, server.made);
+}
+
+/// Prints what the map or the engine says went wrong: a thing that is not drawn
+/// is fast.
+void _showTrouble(Stream<List<int>> output) {
+  final seen = <String>{};
+  output
+      .transform(const Utf8Decoder(allowMalformed: true))
+      .transform(const LineSplitter())
+      .where((line) => line.startsWith(RegExp('flutter_(scene|gpu_map):')))
+      .where(seen.add)
+      .listen(stdout.writeln);
 }
 
 /// The captures of [kind] in [folder], a folder with a tileset for each date,

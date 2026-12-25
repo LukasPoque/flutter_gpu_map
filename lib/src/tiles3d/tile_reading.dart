@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_scene/scene.dart' show SplatColorSpace;
@@ -30,7 +29,7 @@ class TileParts {
   final instances = <(InstancedModel, TileModel?)>[];
 
   /// The point clouds.
-  final points = <PointMesh>[];
+  final points = <PackedPoints>[];
 
   /// The Gaussian splats.
   final splats = <TileSplats>[];
@@ -45,7 +44,7 @@ Future<TileParts> readTile(TileFile file) async {
     parts.instances.add((instanced, glb == null ? null : prepareGlb(glb)));
   }
   for (final cloud in contents.points) {
-    parts.points.add(PointMesh.of(cloud, file.frame));
+    parts.points.add(PackedPoints.of(cloud, file.frame));
   }
   for (final model in contents.splats) {
     final splats = await readSplats((model: model, frame: file.frame));
@@ -78,80 +77,68 @@ Future<TileSplats?> readSplats(
   );
 }
 
-/// A point cloud as the mesh that draws it: four corners per point, spread
-/// into a square facing the camera by the point material.
-class PointMesh {
-  PointMesh._(
-    this.positions,
-    this.corners,
-    this.colors,
-    this.indices,
-    this.transform,
-  );
+/// A point cloud as it is drawn: four numbers for each point, x, y, z and its
+/// color.
+class PackedPoints {
+  PackedPoints._(this.points, this.transform);
 
-  /// The mesh of [cloud], a point cloud of the tile with [frame].
-  factory PointMesh.of(PointCloud cloud, TileFrame frame) {
+  /// The points of [cloud], a point cloud of the tile with [frame].
+  factory PackedPoints.of(PointCloud cloud, TileFrame frame) {
     final matrix = frame.contentToLocalScene(rtcCenter: cloud.rtcCenter);
     // The points of a large tile are put where the map has their places,
     // one by one, like the corners of a large model.
     final projection = frame.projection;
     final count = cloud.length;
-    final positions = Float32List(count * 12);
-    final corners = Float32List(count * 12);
-    final colors = Float32List(count * 16);
-    final indices = Uint32List(count * 6);
+    final from = cloud.positions;
+    final points = Float32List(count * packedPointFloats);
     final rgba = cloud.colors;
-    final constant = cloud.constantColor;
+    final constant = packedPointColor(
+      _byte(cloud.constantColor[0]),
+      _byte(cloud.constantColor[1]),
+      _byte(cloud.constantColor[2]),
+    );
     for (var i = 0; i < count; i++) {
-      final r = _linear(rgba == null ? constant[0] : rgba[i * 4] / 255);
-      final g = _linear(rgba == null ? constant[1] : rgba[i * 4 + 1] / 255);
-      final b = _linear(rgba == null ? constant[2] : rgba[i * 4 + 2] / 255);
-      var x = cloud.positions[i * 3].toDouble();
-      var y = cloud.positions[i * 3 + 1].toDouble();
-      var z = cloud.positions[i * 3 + 2].toDouble();
-      if (projection != null) {
-        final (lx, ly, lz) = Mat4d.transformPoint(matrix, x, y, z);
-        (x, y, z) = projection.project(lx, ly, lz);
+      final o = i * packedPointFloats;
+      if (projection == null) {
+        points[o] = from[i * 3];
+        points[o + 1] = from[i * 3 + 1];
+        points[o + 2] = from[i * 3 + 2];
+      } else {
+        final (lx, ly, lz) = Mat4d.transformPoint(
+          matrix,
+          from[i * 3],
+          from[i * 3 + 1],
+          from[i * 3 + 2],
+        );
+        final (x, y, z) = projection.project(lx, ly, lz);
+        points[o] = x;
+        points[o + 1] = y;
+        points[o + 2] = z;
       }
-      for (var v = 0; v < 4; v++) {
-        final p = (i * 4 + v) * 3;
-        positions[p] = x;
-        positions[p + 1] = y;
-        positions[p + 2] = z;
-        corners[p] = v.isOdd ? 1 : -1;
-        corners[p + 1] = v >= 2 ? 1 : -1;
-        final c = (i * 4 + v) * 4;
-        colors[c] = r;
-        colors[c + 1] = g;
-        colors[c + 2] = b;
-        colors[c + 3] = 1;
-      }
-      final base = i * 4, o = i * 6;
-      indices[o] = base;
-      indices[o + 1] = base + 1;
-      indices[o + 2] = base + 2;
-      indices[o + 3] = base + 1;
-      indices[o + 4] = base + 3;
-      indices[o + 5] = base + 2;
+      points[o + 3] = rgba == null
+          ? constant
+          : packedPointColor(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]);
     }
-    return PointMesh._(
-      positions,
-      corners,
-      colors,
-      indices,
+    return PackedPoints._(
+      points,
       projection == null ? Float32List.fromList(matrix) : null,
     );
   }
 
-  /// The vertex streams.
-  final Float32List positions, corners, colors;
-
-  /// Three corners per triangle.
-  final Uint32List indices;
+  /// [packedPointFloats] numbers for each point.
+  final Float32List points;
 
   /// Takes the points to the frame of the tile, or null when they are there.
   final Float32List? transform;
 
-  static double _linear(double c) =>
-      c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
+  static int _byte(double channel) => (channel * 255).round().clamp(0, 255);
 }
+
+/// The numbers a packed point has.
+const int packedPointFloats = 4;
+
+/// Three channels of 0 to 255, sRGB as they are in the file, in one number,
+/// which `points.fmat` takes apart. It has 24 bits, as many as a 32-bit float
+/// holds exactly.
+double packedPointColor(int r, int g, int b) =>
+    (r * 0x10000 + g * 0x100 + b).toDouble();
