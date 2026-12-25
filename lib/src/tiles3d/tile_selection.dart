@@ -331,10 +331,13 @@ class TileSelection {
     }
     if (tile.additive) {
       showSelf();
+      var childrenReady = true;
       for (final child in tile.children) {
-        _select(child, fallbackError);
+        if (!_select(child, fallbackError)) childrenReady = false;
       }
-      return selfReady;
+      // Its children add detail to what it shows; without that they are all
+      // there is.
+      return hasContent ? loaded : childrenReady;
     }
 
     // Replacement: the children stand in for this tile once all of them

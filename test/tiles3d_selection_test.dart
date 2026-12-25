@@ -175,6 +175,49 @@ void main() {
       expect(chosen.visible, [root, root.children.single]);
     });
 
+    test('children that add to nothing are waited for', () {
+      Map<String, Object?> adding(String? uri) => tile(
+        10,
+        uri: uri,
+        refine: 'ADD',
+        children: [
+          tile(0, uri: 'a.glb'),
+          tile(0, uri: 'b.glb'),
+        ],
+      );
+      bool covers(Tile3D root) =>
+          (TileSelection()..begin(
+                view(munich, 19),
+                maximumScreenSpaceError: 16,
+                frame: 1,
+                clock: 0,
+              ))
+              .select(root);
+
+      final empty = tilesetAt(munich, adding(null));
+      expect(covers(empty), isFalse);
+      load(empty.children[0]);
+      expect(covers(empty), isFalse);
+      load(empty.children[1]);
+      expect(covers(empty), isTrue);
+      // A parent with models is something already.
+      final root = tilesetAt(munich, adding('root.glb'));
+      expect(covers(root), isFalse);
+      load(root);
+      expect(covers(root), isTrue);
+
+      // A tile above that is replaced stays until they are there.
+      final coarse = tilesetAt(
+        munich,
+        tile(100, uri: 'coarse.glb', children: [adding(null)]),
+      );
+      load(coarse);
+      final added = coarse.children.single.children;
+      expect(choose(coarse, view(munich, 19)).visible, [coarse]);
+      added.forEach(load);
+      expect(choose(coarse, view(munich, 19)).visible, added);
+    });
+
     test('a tileset elsewhere is left alone', () {
       final root = tilesetAt(
         munich,
