@@ -23,6 +23,24 @@ sealed class TileVolume {
   /// How far the ECEF point ([x], [y], [z]) is from the volume, in meters; 0
   /// inside it.
   double distanceTo(double x, double y, double z);
+
+  /// Whether something of the volume is straight above or below the place at
+  /// [latitude] and [longitude] (radians), within a meter.
+  ///
+  /// A box is flat and the Earth is not: no single height of a wide tile is
+  /// inside its box at every place of it.
+  bool isAt(double latitude, double longitude);
+
+  // The line up at a place, from below the deepest sea to above the highest
+  // mountain: where it starts and the way to its end.
+  static (List<double> from, List<double> way) _lineAt(
+    double latitude,
+    double longitude,
+  ) {
+    final (ax, ay, az) = Wgs84.toEcef(latitude, longitude, -12000);
+    final (bx, by, bz) = Wgs84.toEcef(latitude, longitude, 10000);
+    return ([ax, ay, az], [bx - ax, by - ay, bz - az]);
+  }
 }
 
 /// An oriented box: a center and three half axes.
@@ -59,6 +77,37 @@ class BoxVolume extends TileVolume {
       if (beyond > 0) sum += beyond * beyond;
     }
     return math.sqrt(sum);
+  }
+
+  @override
+  bool isAt(double latitude, double longitude) {
+    final (from, way) = TileVolume._lineAt(latitude, longitude);
+    // The part of the line that is between both sides of the box, for one
+    // pair of sides after the other.
+    var enter = 0.0, leave = 1.0;
+    for (var axis = 0; axis < 9; axis += 3) {
+      var length = 0.0, start = 0.0, along = 0.0;
+      for (var i = 0; i < 3; i++) {
+        final a = axes[axis + i];
+        length += a * a;
+        start += a * (from[i] - center[i]);
+        along += a * way[i];
+      }
+      length = math.sqrt(length);
+      // A box without thickness this way: where it ends is unknown.
+      if (length == 0) continue;
+      start /= length;
+      along /= length;
+      final reach = length + 1;
+      if (along.abs() < 1e-9) {
+        if (start.abs() > reach) return false;
+        continue;
+      }
+      final a = (-reach - start) / along, b = (reach - start) / along;
+      enter = math.max(enter, math.min(a, b));
+      leave = math.min(leave, math.max(a, b));
+    }
+    return enter <= leave;
   }
 
   @override
@@ -146,6 +195,18 @@ class RegionVolume extends TileVolume {
   }
 
   @override
+  bool isAt(double latitude, double longitude) {
+    // A meter, in radians.
+    const margin = 1 / Wgs84.a;
+    if (latitude < south - margin || latitude > north + margin) return false;
+    final aside = margin / math.max(math.cos(latitude), 0.01);
+    // The first place of this longitude that is not west of the region.
+    const turn = 2 * math.pi;
+    final beyond = (longitude - west + aside) % turn;
+    return beyond <= east - west + 2 * aside;
+  }
+
+  @override
   TileVolume subdivide(int level, int x, int y, int z, {required bool octree}) {
     if (level == 0) return this;
     final n = (1 << level).toDouble();
@@ -180,6 +241,24 @@ class SphereVolume extends TileVolume {
   double distanceTo(double x, double y, double z) {
     final dx = x - this.x, dy = y - this.y, dz = z - this.z;
     return math.max(math.sqrt(dx * dx + dy * dy + dz * dz) - radius, 0);
+  }
+
+  @override
+  bool isAt(double latitude, double longitude) {
+    final (from, way) = TileVolume._lineAt(latitude, longitude);
+    final [dx, dy, dz] = way;
+    final fx = x - from[0], fy = y - from[1], fz = z - from[2];
+    final nearest =
+        ((fx * dx + fy * dy + fz * dz) / (dx * dx + dy * dy + dz * dz)).clamp(
+          0.0,
+          1.0,
+        );
+    return distanceTo(
+          from[0] + dx * nearest,
+          from[1] + dy * nearest,
+          from[2] + dz * nearest,
+        ) <=
+        1;
   }
 
   // The specification has no implicit tiling of spheres.

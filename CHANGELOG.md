@@ -26,6 +26,8 @@
 * While the map moves, it is drawn without multisampling where the graphics chip
   is too slow for it and where that helps: a chip in the processor draws Gaussian
   splats three times as fast. A map at rest is drawn in full quality as before.
+* Fixed: Google's 3D Tiles stayed empty in some places when the map started
+  close to the ground there or jumped to it.
 * Fixed: credits that Cesium ion sends as pictures (its own and Google's) were
   missing in the credit line. A credit that several layers share is shown once,
   and `attributionBuilder` gets the credits one by one.

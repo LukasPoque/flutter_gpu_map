@@ -337,6 +337,42 @@ void main() {
       (x, y, z) = Wgs84.toEcef(0.5 * d, -178.5 * d, 0);
       expect(region.distanceTo(x, y, z), closeTo(55660, 300));
     });
+
+    test('is at a place when some of it is above or below', () {
+      const d = math.pi / 180;
+      final (x, y, z) = Wgs84.toEcef(48 * d, 11 * d, 500);
+      final sphere = SphereVolume(x, y, z, 1000);
+      double east(double meters) =>
+          11 * d + meters / Wgs84.a / math.cos(48 * d);
+      expect(sphere.isAt(48 * d, 11 * d), isTrue);
+      expect(sphere.isAt(48 * d, east(990)), isTrue);
+      expect(sphere.isAt(48 * d, east(1010)), isFalse);
+      expect(sphere.isAt(-48 * d, (11 - 180) * d), isFalse, reason: 'below');
+
+      // On its side: thin from north to south.
+      final frame = Mat4d.eastNorthUp(48 * d, 11 * d, 500);
+      final box = BoxVolume(
+        [x, y, z],
+        [
+          for (final (axis, half) in const [(0, 1000), (1, 0), (2, 300)])
+            for (var i = 0; i < 3; i++) frame[axis * 4 + i] * half,
+        ],
+      );
+      expect(box.isAt(48 * d, east(999)), isTrue);
+      expect(box.isAt(48 * d, east(1010)), isFalse);
+
+      const region = RegionVolume(179 * d, 0, 181 * d, 1 * d, 0, 0);
+      expect(region.isAt(0.5 * d, 179.5 * d), isTrue);
+      expect(region.isAt(0.5 * d, -179.5 * d), isTrue);
+      expect(region.isAt(0.5 * d, 180 * d), isTrue);
+      expect(region.isAt(0.5 * d, 178 * d), isFalse);
+      expect(region.isAt(0.5 * d, -178 * d), isFalse);
+      expect(region.isAt(1.5 * d, 180 * d), isFalse);
+      expect(region.isAt(0, 179 * d), isTrue, reason: 'on its edge');
+      const world = RegionVolume(-180 * d, -90 * d, 180 * d, 90 * d, 0, 0);
+      expect(world.isAt(0, 180 * d), isTrue);
+      expect(world.isAt(0, -180 * d), isTrue);
+    });
   });
 
   group('large tiles on a flat map', () {
