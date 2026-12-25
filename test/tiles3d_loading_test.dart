@@ -6,6 +6,7 @@ import 'dart:ui' show Size;
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 import 'package:flutter_gpu_map/src/cache/cache_control.dart';
 import 'package:flutter_gpu_map/src/tiles3d/ecef.dart';
+import 'package:flutter_gpu_map/src/render/background.dart';
 import 'package:flutter_gpu_map/src/tiles3d/tiles3d_renderer.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -80,7 +81,12 @@ Tiles3DRenderer _show(
   LoadingHost host, {
   DateTime Function() now = DateTime.now,
 }) {
-  final renderer = Tiles3DRenderer(layer, now: now)..attach(host);
+  final renderer = Tiles3DRenderer(
+    layer,
+    now: now,
+    // Frames are drawn faster here than an isolate answers.
+    background: Background.inline(),
+  )..attach(host);
   addTearDown(renderer.dispose);
   return renderer;
 }
@@ -348,6 +354,7 @@ void main() {
     host.draw(renderer, 40);
     await pumpEventQueue();
     host.draw(renderer);
+    await pumpEventQueue();
     expect(renderer.debugCutouts, isNot(same(before)));
     expect(renderer.debugCutouts, hasLength(1));
   });

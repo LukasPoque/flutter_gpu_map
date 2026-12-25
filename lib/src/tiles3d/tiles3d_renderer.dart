@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:math' as math;
-import 'dart:typed_data';
 import 'dart:ui' show Offset;
 
 import 'package:flutter/foundation.dart';
@@ -17,13 +16,14 @@ import '../layers/map_event.dart';
 import '../layers/map_hit.dart';
 import '../layers/map_layer.dart';
 import '../layers/tiles3d_layer.dart';
+import '../render/background.dart';
 import '../render/fmat_template.dart';
 import '../render/globe_parameters.dart';
 import '../render/model_renderer.dart' show ModelRenderer;
 import '../render/retry.dart';
 import '../splats/gltf_splats.dart';
 import '../splats/packed_splats.dart';
-import '../splats/splat_ground.dart';
+import '../splats/splat_ground.dart' show PlacedSplats;
 import '../splats/splat_hit.dart';
 import '../splats/splat_sort_wait.dart';
 import '../tiles/url_privacy.dart';
@@ -31,10 +31,13 @@ import 'cesium_ion.dart';
 import 'cutout.dart';
 import 'ecef.dart';
 import 'implicit_tiling.dart';
-import 'surface.dart';
-import 'tile_selection.dart';
+import 'mesh_work.dart';
+import 'surface.dart' show TileHeights;
 import 'tile_content.dart';
 import 'tile_features.dart';
+import 'tile_meshes.dart';
+import 'tile_reading.dart';
+import 'tile_selection.dart';
 import 'tile_uri.dart';
 import 'tileset.dart';
 
@@ -55,26 +58,6 @@ class TileRequestException extends http.ClientException {
 TileFeatures? _readFeatures((TileModel, Map<String, Object?>?) job) =>
     readTileFeatures(job.$1.glb, batch: job.$1.batchTable, schema: job.$2);
 
-/// What it takes to put the splats of a tile on the map.
-typedef _SplatJob = ({
-  GltfSplats splats,
-  Float64List matrix,
-  LocalProjection? projection,
-});
-
-/// Reads the splats of a tile and lays them out for the GPU; a function of
-/// its own to run off the UI thread.
-Future<(PackedSplats, SplatColorSpace)?> _readSplats(_SplatJob job) async {
-  final found = await readGltfSplats(
-    job.splats,
-    job.matrix,
-    project: job.projection?.project,
-  );
-  if (found == null) return null;
-  final (data, colorSpace) = found;
-  return (packForGpu(data), colorSpace);
-}
-
 /// The name of the nodes that draw splats.
 const _splatsName = 'splats';
 
@@ -82,6 +65,35 @@ const _splatsName = 'splats';
 /// spreads, and splats. They are not trimmed, tell no height of the ground
 /// and are hit in a way of their own.
 bool _isCloud(Node node) => node.name == 'points' || node.name == _splatsName;
+
+/// A mesh of a loaded tile, its geometry as it was loaded, and its way to the
+/// frame of the tile.
+typedef _TileMesh = ({
+  MeshPrimitive primitive,
+  Geometry geometry,
+  Matrix4 toHolder,
+  bool isGround,
+});
+
+/// What a tile shows, before it is put into the scene.
+class _TileContent {
+  _TileContent(this.holder);
+
+  final Node holder;
+  final copyrights = <String>{};
+  final splatSets = <(Uri, GaussianSplats)>[];
+  final pointMaterials = <PreprocessedMaterial>[];
+  var bentMaterials = const <PreprocessedMaterial>[];
+  var untrimmed = const <(MeshPrimitive, Geometry)>[];
+  int cutVersion = -1;
+  TileHeights? heights;
+
+  void credit(String? copyright) {
+    for (final name in (copyright ?? '').split(';')) {
+      if (name.trim().isNotEmpty) copyrights.add(name.trim());
+    }
+  }
+}
 
 /// What is known once the root of a tileset is loaded.
 typedef _Root = ({
@@ -173,11 +185,16 @@ class _TilesSurface implements MapGroundSurface, ChangingGround {
 /// Draws a [Tiles3DLayer]: walks the tile tree every frame, picks the tiles
 /// whose detail matches the view, and streams their models into the scene.
 class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
-  /// Creates the renderer of [layer]. [now] tells the time of day.
-  Tiles3DRenderer(super.layer, {DateTime Function() now = DateTime.now})
-    : _now = now,
-      _client = layer.httpClient ?? http.Client(),
-      _ownsClient = layer.httpClient == null {
+  /// Creates the renderer of [layer]. [now] tells the time of day,
+  /// [background] does the heavy work.
+  Tiles3DRenderer(
+    super.layer, {
+    DateTime Function() now = DateTime.now,
+    Background? background,
+  }) : _now = now,
+       _background = background ?? Background.shared,
+       _client = layer.httpClient ?? http.Client(),
+       _ownsClient = layer.httpClient == null {
     node.name = '3d tiles';
   }
 
@@ -189,8 +206,12 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   // How often a tile may fail before the outline is made without it.
   static const int _maxOutlineFailures = 3;
 
-  // How long the tiles in view may be trimmed anew in one frame.
-  static const Duration _trimTime = Duration(milliseconds: 6);
+  // How many tiles are trimmed anew at a time.
+  static const int _maxTrims = 3;
+
+  // How often a tile that loads is trimmed again because the layers above
+  // changed meanwhile, before it is shown as it is.
+  static const int _maxLoadTrims = 3;
 
   // How many nested tilesets are kept, and for how many frames at least.
   static const int _maxNestedTilesets = 256;
@@ -201,6 +222,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   static const Duration _sessionTime = Duration(minutes: 10);
 
   final DateTime Function() _now;
+  final Background _background;
 
   http.Client _client;
   bool _ownsClient;
@@ -219,6 +241,10 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   // tiles it is made from.
   bool _outlinePending = false;
   final List<Tile3D> _outlineTiles = [];
+
+  // Counts the outlines asked for, and whether one is being worked out.
+  int _outlineRun = 0;
+  bool _outlineBusy = false;
 
   // The tiles the outline was made without, because they failed.
   final Set<Tile3D> _outlineMissed = {};
@@ -240,6 +266,9 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   int _cutVersion = 0;
 
   bool _warnedUnreadable = false;
+
+  // The tiles on screen that are being trimmed anew.
+  final _trimming = <Tile3D>{};
 
   // The geometry of trimmed tiles as it was loaded, to restore it.
   final _untrimmed = <Tile3D, List<(MeshPrimitive, Geometry)>>{};
@@ -401,6 +430,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     _visible.clear();
     _nested.clear();
     _schemas.clear();
+    _trimming.clear();
     _untrimmed.clear();
     _pointMaterials.clear();
     _splatSets.clear();
@@ -411,6 +441,8 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     _cutouts = const [];
     _cutWanted = false;
     _outlinePending = false;
+    _outlineRun++;
+    _outlineBusy = false;
     _outlineTiles.clear();
     _outlineMissed.clear();
     _credits = null;
@@ -554,7 +586,8 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   /// the layer states, or else the ground its own models cover, which is
   /// known once the coarsest of them are loaded (see [_gatherOutline]).
   void _updateCutout() {
-    _outlinePending = false;
+    _outlineRun++;
+    _outlineBusy = false;
     for (final tile in _outlineTiles) {
       tile.pinned = false;
     }
@@ -632,39 +665,12 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     final done = _gatherOutline(root);
     if (done == false) return;
     _outlinePending = false;
-    var readable = done != null;
-    final meshes = <SurfaceMesh>[];
-    final splats = <PlacedSplats>[];
-    // The models that the outline is read from are this far off the finer
-    // ones at most; the layers below are pressed that much further down.
-    // The splats of a coarse tile lie where they belong, only fewer of them.
-    var error = 0.0;
-    if (readable) {
-      for (final tile in _outlineTiles) {
-        var dx = tile.mercatorX - root.mercatorX;
-        if (dx > 0.5) dx -= 1;
-        if (dx < -0.5) dx += 1;
-        dx *= WebMercator.worldSize;
-        // Heights as on the map, not from the middle of the tile.
-        final dy = tile.height * tile.unitsPerMeter;
-        final dz = -(tile.mercatorY - root.mercatorY) * WebMercator.worldSize;
-        final found = _surfaceMeshes(tile, dx: dx, dy: dy, dz: dz);
-        if (found == null) {
-          readable = false;
-          break;
-        }
-        meshes.addAll(found);
-        if (found.isNotEmpty) error = math.max(error, tile.geometricError);
-        for (final (_, set)
-            in _splatSets[tile] ?? const <(Uri, GaussianSplats)>[]) {
-          splats.add((splats: set.data, dx: dx, dy: dy, dz: dz));
-        }
-      }
-      if (splatGround(splats) case final ground?) meshes.add(ground);
-    }
     final stated = layer.footprint;
-    final hasOutline = stated != null && stated.length >= 3;
-    if (!readable) {
+    final outline = stated != null && stated.length >= 3
+        ? MapCutout.fromLatLng(stated)
+        : null;
+    final job = done == null ? null : _coverOf(root, outline);
+    if (job == null) {
       // Too many tiles, or models that cannot be read back: the stated
       // outline or the ground under the bounding volume is cut away.
       for (final tile in _outlineTiles) {
@@ -673,113 +679,135 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       _outlineTiles.clear();
       final volume = root.volume;
       _cutouts = [
-        if (hasOutline)
-          MapCutout.fromLatLng(stated)
-        else if (volume != null)
-          MapCutout.ofVolume(volume),
+        ?outline ?? (volume == null ? null : MapCutout.ofVolume(volume)),
       ];
       host.requestFrame();
       return;
     }
-    final cover = groundCover(
-      meshes,
-      minCell: 0.05 * root.unitsPerMeter,
-      inset: layer.footprintInset * root.unitsPerMeter,
-      floorMargin: (math.min(error, 3.0) + 0.2) * root.unitsPerMeter,
-    );
-    Float64List onMap(Float64List ring) => Float64List.fromList([
-      for (var i = 0; i < ring.length; i += 2) ...[
-        root.mercatorX + ring[i] / WebMercator.worldSize,
-        root.mercatorY - ring[i + 1] / WebMercator.worldSize,
-      ],
-    ]);
-    final grid = cover.floor;
-    MapCutoutFloor? floor;
-    if (grid != null && !layer.cutBelow) {
-      final lift = layer.heightOffset * root.unitsPerMeter;
-      floor = MapCutoutFloor(
-        mercatorX: root.mercatorX,
-        mercatorY: root.mercatorY,
-        east: grid.originX,
-        north: grid.originZ,
-        cell: grid.cell,
-        columns: grid.columns,
-        rows: grid.rows,
-        heights: Float32List.fromList([
-          for (final height in grid.heights) height + lift,
-        ]),
-        lowest: grid.lowest + lift,
+    _takeOutline(job);
+  }
+
+  /// Works out the cutouts of this layer from the models in [job] and takes
+  /// them, unless others were asked for meanwhile.
+  Future<void> _takeOutline(CoverJob job) async {
+    final run = ++_outlineRun;
+    _outlineBusy = true;
+    try {
+      final cutouts = await _background.run(findCutouts, job, first: true);
+      if (!isAttached || run != _outlineRun) return;
+      _cutouts = cutouts;
+    } on Object catch (error) {
+      if (!isAttached || run != _outlineRun) return;
+      debugPrint(
+        'flutter_gpu_map: could not work out the outline of a tileset: '
+        '${withoutSecrets('$error')}',
       );
+      _cutouts = [?job.stated];
     }
-    _cutouts = [
-      if (hasOutline)
-        MapCutout.fromLatLng(stated, floor: floor)
-      else
-        for (final piece in cover.pieces)
-          MapCutout(
-            onMap(piece.outline),
-            holes: [for (final hole in piece.holes) onMap(hole)],
-            floor: floor,
-          ),
-    ];
+    _outlineBusy = false;
     host.requestFrame();
   }
 
-  /// The triangles of the models of [tile] in its local scene frame (`x`
-  /// east and `z` north of its middle), moved by ([dx], [dz]). Null when a
-  /// model cannot be read back.
-  List<SurfaceMesh>? _surfaceMeshes(
-    Tile3D tile, {
-    double dx = 0,
-    double dy = 0,
-    double dz = 0,
-  }) {
-    final holder = tile.node;
-    if (holder == null) return const [];
-    final meshes = <SurfaceMesh>[];
-    var readable = true;
-    // The models as loaded, not as trimmed for a layer above.
-    final original = <MeshPrimitive, Geometry>{
-      for (final (primitive, geometry)
-          in _untrimmed[tile] ?? const <(MeshPrimitive, Geometry)>[])
-        primitive: geometry,
-    };
-    void visit(Node node, Matrix4 toHolder) {
+  /// The models in [_outlineTiles], from which the outline of the tileset is
+  /// read, with the outline the layer states; null when one of them cannot be
+  /// read back.
+  CoverJob? _coverOf(Tile3D root, MapCutout? stated) {
+    final meshes = <PlacedMesh>[];
+    final splats = <PlacedSplats>[];
+    // The models that the outline is read from are this far off the finer
+    // ones at most; the layers below are pressed that much further down.
+    // The splats of a coarse tile lie where they belong, only fewer of them.
+    var error = 0.0;
+    for (final tile in _outlineTiles) {
+      var dx = tile.mercatorX - root.mercatorX;
+      if (dx > 0.5) dx -= 1;
+      if (dx < -0.5) dx += 1;
+      dx *= WebMercator.worldSize;
+      // Heights as on the map, not from the middle of the tile.
+      final dy = tile.height * tile.unitsPerMeter;
+      final dz = -(tile.mercatorY - root.mercatorY) * WebMercator.worldSize;
+      final holder = tile.node;
+      if (holder == null) continue;
+      final (meshes: found, :complete) = _meshesOf(
+        holder,
+        before: _untrimmed[tile],
+      );
+      if (!complete) return null;
       // Points and instanced models stand on the ground, they are not it.
       // The ground of splats is found in another way (see [splatGround]).
-      if (_isCloud(node) || node.name == 'instance') return;
+      for (final each in found) {
+        if (!each.isGround) continue;
+        error = math.max(error, tile.geometricError);
+        meshes.add((mesh: _workOf(each), dx: dx, dy: dy, dz: dz));
+      }
+      for (final (_, set)
+          in _splatSets[tile] ?? const <(Uri, GaussianSplats)>[]) {
+        splats.add((splats: set.data, dx: dx, dy: dy, dz: dz));
+      }
+    }
+    return (
+      meshes: meshes,
+      splats: splats,
+      mercatorX: root.mercatorX,
+      mercatorY: root.mercatorY,
+      unitsPerMeter: root.unitsPerMeter,
+      error: error,
+      inset: layer.footprintInset,
+      lift: layer.heightOffset,
+      stated: stated,
+      cut: layer.cutBelow,
+    );
+  }
+
+  /// The meshes of the models in [holder], the node of a tile, with their
+  /// geometry as loaded where [before] tells it. They are not `complete` when
+  /// a model cannot be read back.
+  static ({List<_TileMesh> meshes, bool complete}) _meshesOf(
+    Node holder, {
+    List<(MeshPrimitive, Geometry)>? before,
+  }) {
+    final meshes = <_TileMesh>[];
+    var complete = true;
+    final original = <MeshPrimitive, Geometry>{
+      for (final (primitive, geometry)
+          in before ?? const <(MeshPrimitive, Geometry)>[])
+        primitive: geometry,
+    };
+    void visit(Node node, Matrix4 toHolder, bool isGround) {
+      // Points and splats are made in their places and shown whole.
+      if (_isCloud(node)) return;
       final mesh = node.mesh;
       if (mesh != null) {
         for (final primitive in mesh.primitives) {
           final geometry = original[primitive] ?? primitive.geometry;
-          if (!geometry.isReadable) {
-            readable = false;
-            continue;
+          switch (meshKindOf(geometry)) {
+            case MeshKind.unreadable:
+              complete = false;
+            case MeshKind.other:
+              break;
+            case MeshKind.triangles:
+              meshes.add((
+                primitive: primitive,
+                geometry: geometry,
+                toHolder: toHolder,
+                isGround: isGround,
+              ));
           }
-          final data = geometry.extractMeshData();
-          if (data.primitiveType.name != 'triangle') continue;
-          meshes.add(
-            SurfaceMesh.from(
-              data.positions,
-              data.indices,
-              toHolder.storage,
-              dx: dx,
-              dy: dy,
-              dz: dz,
-            ),
-          );
         }
       }
       for (final child in node.children) {
-        visit(child, toHolder.multiplied(child.localTransform));
+        visit(child, toHolder.multiplied(child.localTransform), isGround);
       }
     }
 
     for (final child in holder.children) {
-      visit(child, child.localTransform);
+      visit(child, child.localTransform, child.name != 'instance');
     }
-    return readable ? meshes : null;
+    return (meshes: meshes, complete: complete);
   }
+
+  static WorkMesh _workOf(_TileMesh mesh) =>
+      workMeshOf(mesh.geometry, mesh.toHolder, isGround: mesh.isGround);
 
   /// The material to draw a re-projected model with: for a model that is a
   /// photograph (unlit), one that bends with the globe and shows the same
@@ -830,256 +858,175 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     return best;
   }
 
-  /// Puts every corner of the models of a large [tile] where the map has
-  /// that place, instead of the whole tile as one stiff piece. Returns the
-  /// materials that bend with the globe.
-  List<PreprocessedMaterial> _project(
-    Tile3D tile,
-    Node holder,
-    FmatTemplate template,
-  ) {
-    final flat = <Node>[];
-    final bent = <PreprocessedMaterial>[];
-    var complete = true;
-    void visit(Node node, Matrix4 toHolder) {
-      // Points and splats are put in their places when they are made.
-      if (_isCloud(node)) return;
-      final mesh = node.mesh;
-      if (mesh != null) {
-        for (final primitive in mesh.primitives) {
-          final geometry = primitive.geometry;
-          if (!geometry.isReadable) {
-            complete = false;
-            continue;
-          }
-          final data = geometry.extractMeshData();
-          if (data.primitiveType.name != 'triangle') {
-            complete = false;
-            continue;
-          }
-          final m = toHolder.storage;
-          final from = data.positions;
-          // The engine turns the front of a mirrored node around; the flat
-          // copy is not mirrored, so its triangles are turned here.
-          final count = data.indices?.length ?? from.length ~/ 3;
-          final indices = Uint32List(count);
-          final mirrored = toHolder.determinant() < 0;
-          for (var i = 0; i + 2 < count; i += 3) {
-            final b = data.indices?[i + 1] ?? i + 1;
-            final c = data.indices?[i + 2] ?? i + 2;
-            indices[i] = data.indices?[i] ?? i;
-            indices[i + 1] = mirrored ? c : b;
-            indices[i + 2] = mirrored ? b : c;
-          }
-          final positions = Float32List(from.length);
-          for (var i = 0; i < from.length; i += 3) {
-            final px = from[i], py = from[i + 1], pz = from[i + 2];
-            final (x, y, z) = tile.projectLocal(
-              m[0] * px + m[4] * py + m[8] * pz + m[12],
-              m[1] * px + m[5] * py + m[9] * pz + m[13],
-              m[2] * px + m[6] * py + m[10] * pz + m[14],
-            );
-            positions[i] = x;
-            positions[i + 1] = y;
-            positions[i + 2] = z;
-          }
-          Float32List? normals;
-          final before = data.normals;
-          if (before != null) {
-            normals = Float32List(before.length);
-            for (var i = 0; i + 2 < before.length; i += 3) {
-              final nx = before[i], ny = before[i + 1], nz = before[i + 2];
-              final x = m[0] * nx + m[4] * ny + m[8] * nz;
-              final y = m[1] * nx + m[5] * ny + m[9] * nz;
-              final z = m[2] * nx + m[6] * ny + m[10] * nz;
-              final length = math.sqrt(x * x + y * y + z * z);
-              final f = length == 0 ? 1.0 : 1 / length;
-              normals[i] = x * f;
-              normals[i + 1] = y * f;
-              normals[i + 2] = z * f;
-            }
-          }
-          flat.add(
-            Node(name: node.name)
-              // Bent onto the globe it is not where its box says it is; the
-              // choice of tiles keeps what is out of view away.
-              ..frustumCulled = false
-              ..mesh = Mesh(
-                MeshGeometry.fromArrays(
-                  positions: positions,
-                  normals: normals,
-                  texCoords: data.texCoords,
-                  texCoords1: data.texCoords1,
-                  colors: data.colors,
-                  tangents: data.tangents,
-                  indices: indices,
-                ),
-                _bendable(primitive.material, template, bent),
-              ),
-          );
-        }
-      }
-      for (final child in node.children) {
-        visit(child, toHolder.multiplied(child.localTransform));
-      }
-    }
-
-    final placed = holder.children.toList();
-    for (final child in placed) {
-      visit(child, child.localTransform);
-    }
-    // All or nothing: half a tile in another place helps nobody.
-    if (!complete || flat.isEmpty) return const [];
-    for (final node in placed) {
-      if (!_isCloud(node)) holder.remove(node);
-    }
-    flat.forEach(holder.add);
-    return bent;
-  }
-
-  /// Trims the models of [tile] to the cutouts of the layers above: inside
-  /// one with a floor they are pressed down under it, inside one without
-  /// every triangle is left out.
-  void _trim(Tile3D tile) {
-    tile.cutVersion = _cutVersion;
-    final holder = tile.node;
-    if (holder == null) return;
-    // Back to the geometry as loaded.
-    final before = _untrimmed.remove(tile);
-    if (before != null) {
-      for (final (primitive, geometry) in before) {
-        primitive.geometry = geometry;
-      }
-    }
-    // The cutouts that reach this tile, in its own frame: x east and z
-    // north from its center, in scene units.
+  /// The cutouts of the layers above that reach [tile].
+  List<MapCutout> _cutsOver(Tile3D tile) {
+    if (_cuts.isEmpty) return const [];
     final reach = tile.radius * tile.unitsPerMeter / WebMercator.worldSize;
-    final reaching = [
+    return [
       for (final cut in _cuts)
         if (cut.mayTouch(tile.mercatorX, tile.mercatorY, reach)) cut,
     ];
-    if (reaching.isEmpty) return;
-    // Cutouts with a floor press this tile down under the layer above;
-    // the others cut it away.
-    final cutting = [
-      for (final cut in reaching)
-        if (cut.floor == null) cut,
-    ];
-    final pressing = [
-      for (final cut in reaching)
-        if (cut.floor != null) cut,
-    ];
-    ({Float64List outline, List<Float64List> holes}) here(MapCutout cut) =>
-        cut.around(tile.mercatorX, tile.mercatorY);
-    final cutAreas = cutting.map(here).toList();
-    final pressAreas = pressing.map(here).toList();
-    final cutPolygons = [for (final area in cutAreas) area.outline];
-    final cutHoles = [for (final area in cutAreas) area.holes];
-    final pressPolygons = [for (final area in pressAreas) area.outline];
-    final pressHoles = [for (final area in pressAreas) area.holes];
-    // Floors are heights on the map; the tile's own corners are measured
-    // from its middle.
-    final base = (tile.height + layer.heightOffset) * tile.unitsPerMeter;
-    final floors = [
-      for (final cut in pressing)
-        (double x, double z) =>
-            cut.floor!.at(
-              tile.mercatorX + x / WebMercator.worldSize,
-              tile.mercatorY - z / WebMercator.worldSize,
-            ) -
-            base,
-    ];
-    var finest = double.infinity;
-    for (final cut in pressing) {
-      finest = math.min(finest, cut.floor!.cell);
-    }
-    // Down to about a quarter of a meter along a rim.
-    final minEdge = 0.25 * tile.unitsPerMeter;
+  }
 
-    final changed = <(MeshPrimitive, Geometry)>[];
-    void visit(Node node, Matrix4 toHolder) {
-      // Point clouds and splats are shown whole.
-      if (_isCloud(node)) return;
-      final mesh = node.mesh;
-      if (mesh != null) {
-        for (final primitive in mesh.primitives) {
-          final geometry = primitive.geometry;
-          if (!geometry.isReadable) {
-            if (!_warnedUnreadable) {
-              _warnedUnreadable = true;
-              debugPrint(
-                'flutter_gpu_map: a 3D tile cannot be trimmed for the layer '
-                'above it, because its geometry cannot be read back.',
-              );
-            }
-            continue;
-          }
-          final data = geometry.extractMeshData();
-          if (data.primitiveType.name != 'triangle') continue;
-          final transform = Float64List.fromList(toHolder.storage);
-          CutMesh? trimmed;
-          if (cutPolygons.isNotEmpty) {
-            trimmed = cutMesh(
-              positions: data.positions,
-              indices: data.indices,
-              normals: data.normals,
-              texCoords: data.texCoords,
-              texCoords1: data.texCoords1,
-              colors: data.colors,
-              tangents: data.tangents,
-              transform: transform,
-              polygons: cutPolygons,
-              holes: cutHoles,
-              minEdge: minEdge,
+  MeshJob _jobFor(
+    Tile3D tile,
+    List<_TileMesh> meshes,
+    List<MapCutout> cuts, {
+    LocalProjection? projection,
+    bool wantsHeights = false,
+  }) => MeshJob(
+    meshes: [for (final mesh in meshes) _workOf(mesh)],
+    projection: projection,
+    wantsHeights: wantsHeights,
+    cuts: cuts,
+    mercatorX: tile.mercatorX,
+    mercatorY: tile.mercatorY,
+    base: (tile.height + layer.heightOffset) * tile.unitsPerMeter,
+    unitsPerMeter: tile.unitsPerMeter,
+  );
+
+  /// Makes the models of [tile] ready to be shown, off the UI thread: puts
+  /// those of a large tile where the map has their places, trims them to the
+  /// cutouts of the layers above, and reads the heights of the ground.
+  Future<void> _finish(
+    Tile3D tile,
+    _TileContent content,
+    bool Function() isStale,
+  ) async {
+    final holder = content.holder;
+    final (:meshes, :complete) = _meshesOf(holder);
+    if (!complete) _warnUnreadable();
+    // All or nothing: half a tile in another place helps nobody.
+    final projects = tile.isProjected && complete && meshes.isNotEmpty;
+    MeshWork? work;
+    for (var i = 0; i < _maxLoadTrims; i++) {
+      final version = _cutVersion;
+      final cuts = _cutsOver(tile);
+      if (meshes.isNotEmpty &&
+          (projects || layer.isGround || cuts.isNotEmpty)) {
+        work = await _background.run(
+          workOnMeshes,
+          _jobFor(
+            tile,
+            meshes,
+            cuts,
+            projection: projects ? tile.projection : null,
+            wantsHeights: layer.isGround,
+          ),
+        );
+        if (isStale()) return;
+      } else {
+        work = null;
+      }
+      content.cutVersion = version;
+      if (version == _cutVersion) break;
+    }
+    if (work == null) return;
+    content.heights = work.heights;
+    var primitives = [for (final mesh in meshes) mesh.primitive];
+    final projected = work.projected;
+    if (projected != null) {
+      final template = await (_globeTemplate ??= FmatTemplate.load('tiles3d'));
+      if (isStale()) return;
+      final bent = content.bentMaterials = [];
+      primitives = [
+        for (final (i, mesh) in projected.indexed)
+          MeshPrimitive(
+            geometryOf(mesh),
+            _bendable(primitives[i].material, template, bent),
+          ),
+      ];
+      for (final node in holder.children.toList()) {
+        if (!_isCloud(node)) holder.remove(node);
+      }
+      for (final primitive in primitives) {
+        holder.add(
+          Node()
+            // Bent onto the globe it is not where its box says it is; the
+            // choice of tiles keeps what is out of view away.
+            ..frustumCulled = false
+            ..mesh = Mesh.primitives(primitives: [primitive]),
+        );
+      }
+    }
+    content.untrimmed = _applyTrims(primitives, work.trimmed);
+  }
+
+  /// Gives the [primitives] their [trimmed] meshes, and returns those that
+  /// have one with the geometry they had.
+  static List<(MeshPrimitive, Geometry)> _applyTrims(
+    List<MeshPrimitive> primitives,
+    List<MadeMesh?> trimmed,
+  ) {
+    final before = <(MeshPrimitive, Geometry)>[];
+    for (final (i, mesh) in trimmed.indexed) {
+      if (mesh == null) continue;
+      final primitive = primitives[i];
+      before.add((primitive, primitive.geometry));
+      primitive.geometry = geometryOf(mesh);
+    }
+    return before;
+  }
+
+  void _warnUnreadable() {
+    if (_warnedUnreadable) return;
+    _warnedUnreadable = true;
+    debugPrint(
+      'flutter_gpu_map: a 3D tile cannot be trimmed for the layer above it, '
+      'because its geometry cannot be read back.',
+    );
+  }
+
+  /// Trims [tile], which is on the map, to the cutouts that the layers above
+  /// have now. Until that is done it stays as it is.
+  Future<void> _trim(Tile3D tile) async {
+    final version = _cutVersion;
+    final holder = tile.node;
+    final before = _untrimmed[tile];
+    final cuts = _cutsOver(tile);
+    if (holder == null || (cuts.isEmpty && before == null)) {
+      tile.cutVersion = version;
+      return;
+    }
+    _trimming.add(tile);
+    try {
+      final (:meshes, complete: _) = _meshesOf(holder, before: before);
+      final work = cuts.isEmpty
+          ? null
+          : await _background.run(
+              workOnMeshes,
+              _jobFor(tile, meshes, cuts),
+              first: true,
             );
-          }
-          if (pressPolygons.isNotEmpty) {
-            trimmed =
-                pressMesh(
-                  positions: trimmed?.positions ?? data.positions,
-                  indices: trimmed?.indices ?? data.indices,
-                  normals: trimmed == null ? data.normals : trimmed.normals,
-                  texCoords: trimmed == null
-                      ? data.texCoords
-                      : trimmed.texCoords,
-                  texCoords1: trimmed == null
-                      ? data.texCoords1
-                      : trimmed.texCoords1,
-                  colors: trimmed == null ? data.colors : trimmed.colors,
-                  tangents: trimmed == null ? data.tangents : trimmed.tangents,
-                  transform: transform,
-                  polygons: pressPolygons,
-                  holes: pressHoles,
-                  floors: floors,
-                  minEdge: minEdge,
-                  // Fine enough to follow a floor that is not level.
-                  maxInsideEdge: finest * 4,
-                  maxDepth: 7,
-                ) ??
-                trimmed;
-          }
-          if (trimmed == null) continue;
-          changed.add((primitive, geometry));
-          primitive.geometry = MeshGeometry.fromArrays(
-            positions: trimmed.positions,
-            normals: trimmed.normals,
-            texCoords: trimmed.texCoords,
-            texCoords1: trimmed.texCoords1,
-            colors: trimmed.colors,
-            tangents: trimmed.tangents,
-            indices: trimmed.indices,
-          );
-        }
+      // Gone meanwhile, or another one.
+      if (!isAttached || !identical(tile.node, holder)) return;
+      // Back to the geometry as loaded.
+      for (final (primitive, geometry)
+          in before ?? const <(MeshPrimitive, Geometry)>[]) {
+        primitive.geometry = geometry;
       }
-      for (final child in node.children) {
-        visit(child, toHolder.multiplied(child.localTransform));
+      final changed = work == null
+          ? const <(MeshPrimitive, Geometry)>[]
+          : _applyTrims([
+              for (final mesh in meshes) mesh.primitive,
+            ], work.trimmed);
+      if (changed.isEmpty) {
+        _untrimmed.remove(tile);
+      } else {
+        _untrimmed[tile] = changed;
       }
+      tile.cutVersion = version;
+    } on Object catch (error) {
+      // It stays as it is.
+      tile.cutVersion = version;
+      debugPrint(
+        'flutter_gpu_map: could not trim a 3D tile: '
+        '${withoutSecrets('$error')}',
+      );
+    } finally {
+      _trimming.remove(tile);
+      if (isAttached) host.requestFrame();
     }
-
-    for (final child in holder.children) {
-      visit(child, child.localTransform);
-    }
-    if (changed.isNotEmpty) _untrimmed[tile] = changed;
   }
 
   bool _loading = true;
@@ -1125,19 +1072,21 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     final up = Vector3(viewport.upX, viewport.upY, viewport.upZ);
     final view = Vector3(viewport.viewX, viewport.viewY, viewport.viewZ);
     final globe = viewport.globe;
-    final trimming = Stopwatch()..start();
-    var trimmingLeft = false;
+    // Tiles are trimmed while they load; those that are loaded follow a
+    // change of the layers above a few at a time, those in view first.
+    void follow(Tile3D tile) {
+      if (tile.cutVersion != _cutVersion &&
+          _trimming.length < _maxTrims &&
+          !_trimming.contains(tile)) {
+        _trim(tile);
+      }
+    }
+
+    _visible.forEach(follow);
+    final trimmingLeft = _visible.any((tile) => tile.cutVersion != _cutVersion);
+    if (!trimmingLeft) _loaded.forEach(follow);
     for (final tile in _visible) {
       var (x, y, z) = _scenePosition(tile, viewport);
-      if (tile.cutVersion != _cutVersion) {
-        // A tile that is new is trimmed before it shows; those on screen
-        // follow a change of the layers above a few at a time.
-        if (tile.cutVersion < 0 || trimming.elapsed < _trimTime) {
-          _trim(tile);
-        } else {
-          trimmingLeft = true;
-        }
-      }
       final bent = _bentMaterials[tile];
       if (bent != null) {
         // Large tiles are bent corner by corner in their material.
@@ -1219,7 +1168,6 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       }
       // The map is asked for a frame when one of them is done.
     }
-    if (trimmingLeft) host.requestFrame();
     final shownSplats = [
       for (final tile in _visible)
         if (_splatSets.containsKey(tile)) tile,
@@ -1238,6 +1186,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     if (_sortWait.isWaiting) host.requestFrame();
     _loading =
         trimmingLeft ||
+        _outlineBusy ||
         _sortWait.isWaiting ||
         _activeLoads > 0 ||
         _requests.any(
@@ -1346,163 +1295,12 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
         return;
       }
 
-      final holder = Node(
-        name: tile.contentUris.first.pathSegments.lastOrNull ?? '',
-      );
-      final toLocal = tile.ecefToLocalScene;
-      final copyrights = <String>{};
-      void credit(String? copyright) {
-        for (final name in (copyright ?? '').split(';')) {
-          if (name.trim().isNotEmpty) copyrights.add(name.trim());
-        }
-      }
-
-      final splatSets = <(Uri, GaussianSplats)>[];
-      Future<void> addSplats(Uri uri, SplatModel model) async {
-        final _SplatJob job = (
-          splats: model.splats,
-          matrix: tile.modelToLocalScene(
-            toLocal: toLocal,
-            rtcCenter: model.rtcCenter,
-            gltfOffset: model.gltfOffset,
-            mirrored: false,
-          ),
-          projection: tile.isProjected ? tile.projection : null,
-        );
-        final read = await compute(_readSplats, job);
-        if (read == null) return;
-        final (packed, colorSpace) = read;
-        final splats = drawableSplats(packed, colorSpace: colorSpace);
-        splatSets.add((uri, splats));
-        holder.add(
-          Node(name: _splatsName)
-            // Over the ground of all layers, which is see-through as well,
-            // and under the labels.
-            ..renderOrder = ModelRenderer.renderOrder
-            ..addComponent(SplatComponent(splats)),
-        );
-      }
-
-      final pointMaterials = <PreprocessedMaterial>[];
-      var bentMaterials = const <PreprocessedMaterial>[];
-      for (final uri in tile.contentUris) {
-        var bytes = await _get(uri);
-        if (!isAttached || epoch != _epoch) return;
-        if (uri.path.endsWith('.gltf')) {
-          final splats = await gltfFileSplats(
-            bytes,
-            (name) => _get(resolveTileResource(uri, name)),
-          );
-          if (splats != null) {
-            await addSplats(uri, SplatModel(splats));
-            if (!isAttached || epoch != _epoch) return;
-            credit(gltfCopyright(bytes));
-            if (!splats.hasMeshes) continue;
-            bytes = utf8.encode(jsonEncode(splats.withoutSplats));
-          }
-          final model = await Node.fromGltfBytes(
-            bytes,
-            resolveUri: (relative) => _get(resolveTileResource(uri, relative)),
-            onWarning: (_) {},
-          );
-          final placed = _place(model, tile, toLocal, null);
-          holder.add(placed);
-          _contentOf[placed] = uri;
-          credit(gltfCopyright(bytes));
-          continue;
-        }
-        final contents = decodeTile(bytes);
-        for (final content in contents.models) {
-          final model = await Node.fromGlbBytes(content.glb, onWarning: (_) {});
-          final placed = _place(
-            model,
-            tile,
-            toLocal,
-            content.rtcCenter,
-            gltfOffset: content.gltfOffset,
-          );
-          holder.add(placed);
-          _contentOf[placed] = uri;
-          if (layer.keepsFeatures) {
-            try {
-              final job = (content, await _schemaOf(content.glb, uri));
-              final features = kIsWeb
-                  ? _readFeatures(job)
-                  : await compute(_readFeatures, job);
-              if (!isAttached || epoch != _epoch) return;
-              if (features != null) _featuresOf[placed] = features;
-            } on Object catch (error) {
-              // The model is shown all the same, as one feature.
-              debugPrint(
-                'flutter_gpu_map: could not read the features of '
-                '${shownUri(uri)}: ${withoutSecrets('$error')}',
-              );
-            }
-          }
-          credit(content.copyright);
-        }
-        for (final instanced in contents.instances) {
-          final file = prepareGlb(
-            instanced.glb ?? await _get(resolveTileUri(uri, instanced.uri!)),
-          );
-          credit(file.copyright);
-          final model = await Node.fromGlbBytes(file.glb, onWarning: (_) {});
-          for (var i = 0; i < instanced.transforms.length; i++) {
-            final placed = _place(
-              i == 0 ? model : model.clone(),
-              tile,
-              toLocal,
-              null,
-              instance: instanced.transforms[i],
-              gltfOffset: file.gltfOffset,
-            )..name = 'instance';
-            holder.add(placed);
-            _contentOf[placed] = uri;
-          }
-        }
-        for (final model in contents.splats) {
-          await addSplats(uri, model);
-          if (!isAttached || epoch != _epoch) return;
-          credit(model.copyright);
-        }
-        for (final cloud in contents.points) {
-          final template = await (_pointTemplate ??= FmatTemplate.load(
-            'points',
-          ));
-          final material = template.create();
-          pointMaterials.add(material);
-          holder.add(_points(cloud, tile, toLocal, material));
-        }
-      }
-      if (!isAttached || epoch != _epoch) return;
-      if (tile.isProjected) {
-        final template = await (_globeTemplate ??= FmatTemplate.load(
-          'tiles3d',
-        ));
-        if (!isAttached || epoch != _epoch) return;
-        bentMaterials = _project(tile, holder, template);
-      }
-      holder.visible = false;
-      node.add(holder);
-      _tileOf[holder] = tile;
-      tile
-        ..node = holder
-        ..state = Tile3DState.ready
-        ..failures = 0
-        ..copyrights = copyrights.toList()
-        ..lastUsedFrame = _frame;
-      _loaded.add(tile);
-      if (pointMaterials.isNotEmpty) _pointMaterials[tile] = pointMaterials;
-      if (bentMaterials.isNotEmpty) _bentMaterials[tile] = bentMaterials;
-      if (splatSets.isNotEmpty) _splatSets[tile] = splatSets;
-      if (holder.children.every((node) => node.name == _splatsName)) {
-        _softTiles.add(tile);
-      }
-      _noteOutline(tile);
-      if (layer.isGround) {
-        final heights = TileHeights.build(_surfaceMeshes(tile) ?? const []);
-        if (heights != null) _heights[tile] = heights;
-      }
+      bool isStale() => !isAttached || epoch != _epoch;
+      final content = await _read(tile, isStale);
+      if (isStale()) return;
+      await _finish(tile, content, isStale);
+      if (isStale()) return;
+      _show(tile, content);
     } catch (error) {
       if (!isAttached || epoch != _epoch) return;
       tile.state = _noteFailure(
@@ -1516,6 +1314,204 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       if (tile.state == Tile3DState.loading) tile.state = Tile3DState.unloaded;
       if (isAttached) host.requestFrame();
     }
+  }
+
+  /// Puts [content], which is ready, into the scene as what [tile] shows.
+  void _show(Tile3D tile, _TileContent content) {
+    final holder = content.holder..visible = false;
+    node.add(holder);
+    _tileOf[holder] = tile;
+    tile
+      ..node = holder
+      ..cutVersion = content.cutVersion
+      ..state = Tile3DState.ready
+      ..failures = 0
+      ..copyrights = content.copyrights.toList()
+      ..lastUsedFrame = _frame;
+    _loaded.add(tile);
+    if (content.untrimmed.isNotEmpty) _untrimmed[tile] = content.untrimmed;
+    if (content.pointMaterials.isNotEmpty) {
+      _pointMaterials[tile] = content.pointMaterials;
+    }
+    if (content.bentMaterials.isNotEmpty) {
+      _bentMaterials[tile] = content.bentMaterials;
+    }
+    if (content.splatSets.isNotEmpty) _splatSets[tile] = content.splatSets;
+    if (holder.children.every((node) => node.name == _splatsName)) {
+      _softTiles.add(tile);
+    }
+    if (content.heights case final heights?) _heights[tile] = heights;
+    _noteOutline(tile);
+  }
+
+  /// Downloads the content files of [tile] and makes nodes of what is in
+  /// them.
+  Future<_TileContent> _read(Tile3D tile, bool Function() isStale) async {
+    final content = _TileContent(
+      Node(name: tile.contentUris.first.pathSegments.lastOrNull ?? ''),
+    );
+    final frame = TileFrame(tile);
+    for (final uri in tile.contentUris) {
+      final bytes = await _get(uri);
+      if (isStale()) return content;
+      if (uri.path.endsWith('.gltf')) {
+        await _readGltf(uri, bytes, frame, content);
+      } else {
+        await _readFile(uri, bytes, frame, content);
+      }
+      if (isStale()) return content;
+    }
+    return content;
+  }
+
+  /// Adds a glTF model whose buffers and images are files of their own.
+  Future<void> _readGltf(
+    Uri uri,
+    Uint8List bytes,
+    TileFrame frame,
+    _TileContent content,
+  ) async {
+    content.credit(gltfCopyright(bytes));
+    final splats = await gltfFileSplats(
+      bytes,
+      (name) => _get(resolveTileResource(uri, name)),
+    );
+    if (splats != null) {
+      final read = await _background.run(readSplats, (
+        model: SplatModel(splats),
+        frame: frame,
+      ));
+      if (read != null) _addSplats(uri, read, content);
+      if (!splats.hasMeshes) return;
+      bytes = utf8.encode(jsonEncode(splats.withoutSplats));
+    }
+    final model = await Node.fromGltfBytes(
+      bytes,
+      resolveUri: (relative) => _get(resolveTileResource(uri, relative)),
+      onWarning: (_) {},
+    );
+    _addModel(uri, model, frame.modelToLocalScene(), content);
+  }
+
+  /// Adds what is in a content file of any other kind.
+  Future<void> _readFile(
+    Uri uri,
+    Uint8List bytes,
+    TileFrame frame,
+    _TileContent content,
+  ) async {
+    final parts = await _background.run(readTile, (bytes: bytes, frame: frame));
+    for (final part in parts.models) {
+      final model = await Node.fromGlbBytes(part.glb, onWarning: (_) {});
+      final placed = _addModel(
+        uri,
+        model,
+        frame.modelToLocalScene(
+          rtcCenter: part.rtcCenter,
+          gltfOffset: part.gltfOffset,
+        ),
+        content,
+      );
+      if (layer.keepsFeatures) {
+        try {
+          final features = await _background.run(_readFeatures, (
+            part,
+            await _schemaOf(part.glb, uri),
+          ));
+          if (features != null) _featuresOf[placed] = features;
+        } on Object catch (error) {
+          // The model is shown all the same, as one feature.
+          debugPrint(
+            'flutter_gpu_map: could not read the features of '
+            '${shownUri(uri)}: ${withoutSecrets('$error')}',
+          );
+        }
+      }
+      content.credit(part.copyright);
+    }
+    for (final (instanced, inFile) in parts.instances) {
+      final TileModel file =
+          inFile ??
+          await _background.run(
+            prepareGlb,
+            await _get(resolveTileUri(uri, instanced.uri!)),
+          );
+      content.credit(file.copyright);
+      final model = await Node.fromGlbBytes(file.glb, onWarning: (_) {});
+      for (final (i, instance) in instanced.transforms.indexed) {
+        _addModel(
+          uri,
+          i == 0 ? model : model.clone(),
+          frame.modelToLocalScene(
+            instance: instance,
+            gltfOffset: file.gltfOffset,
+          ),
+          content,
+        ).name = 'instance';
+      }
+    }
+    for (final splats in parts.splats) {
+      _addSplats(uri, splats, content);
+    }
+    if (parts.points.isEmpty) return;
+    final template = await (_pointTemplate ??= FmatTemplate.load('points'));
+    for (final points in parts.points) {
+      final material = template.create();
+      content.pointMaterials.add(material);
+      content.holder.add(_pointsNode(points, material));
+    }
+  }
+
+  /// Adds an imported [model], which [matrix] takes from glTF space to the
+  /// local scene frame of its tile, and returns its node.
+  Node _addModel(
+    Uri uri,
+    Node model,
+    Float64List matrix,
+    _TileContent content,
+  ) {
+    final placed = Node(
+      localTransform: Matrix4.fromFloat32List(Float32List.fromList(matrix)),
+    )..add(model);
+    content.holder.add(placed);
+    _contentOf[placed] = uri;
+    return placed;
+  }
+
+  void _addSplats(Uri uri, TileSplats read, _TileContent content) {
+    final splats = drawableSplats(read.splats, colorSpace: read.colorSpace);
+    content
+      ..credit(read.copyright)
+      ..splatSets.add((uri, splats))
+      ..holder.add(
+        Node(name: _splatsName)
+          // Over the ground of all layers, which is see-through as well,
+          // and under the labels.
+          ..renderOrder = ModelRenderer.renderOrder
+          ..addComponent(SplatComponent(splats)),
+      );
+  }
+
+  /// A node that draws [points].
+  static Node _pointsNode(PointMesh points, PreprocessedMaterial material) {
+    final transform = points.transform;
+    return Node(
+        name: 'points',
+        localTransform: transform == null
+            ? Matrix4.identity()
+            : Matrix4.fromFloat32List(transform),
+      )
+      ..frustumCulled = false
+      ..mesh = Mesh(
+        MeshGeometry.fromArrays(
+          positions: points.positions,
+          normals: points.corners,
+          colors: points.colors,
+          indices: points.indices,
+          retainCpuData: false,
+        ),
+        material,
+      );
   }
 
   /// Reports that [what] of [tile] failed with [error], the first time it
@@ -1568,107 +1564,6 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     if (since != null && _now().difference(since) < _sessionTime) return;
     _reset();
     _loadRoot(refresh: true);
-  }
-
-  /// Wraps an imported [model] in a node that takes it from glTF space to
-  /// [tile]'s local scene frame.
-  Node _place(
-    Node model,
-    Tile3D tile,
-    Float64List toLocal,
-    List<double>? rtcCenter, {
-    Float64List? instance,
-    List<double>? gltfOffset,
-  }) {
-    final matrix = tile.modelToLocalScene(
-      toLocal: toLocal,
-      rtcCenter: rtcCenter,
-      instance: instance,
-      gltfOffset: gltfOffset,
-    );
-    return Node(
-      localTransform: Matrix4.fromFloat32List(Float32List.fromList(matrix)),
-    )..add(model);
-  }
-
-  static double _linear(double c) =>
-      c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
-
-  /// A node that draws [cloud]: four corners per point, spread into a
-  /// square facing the camera by the point material.
-  Node _points(
-    PointCloud cloud,
-    Tile3D tile,
-    Float64List toLocal,
-    PreprocessedMaterial material,
-  ) {
-    var matrix = Mat4d.multiply(toLocal, tile.transform);
-    final rtc = cloud.rtcCenter;
-    if (rtc != null) {
-      matrix = Mat4d.multiply(
-        matrix,
-        Mat4d.translation(rtc[0], rtc[1], rtc[2]),
-      );
-    }
-    // The points of a large tile are put where the map has their places,
-    // one by one, like the corners of a large model.
-    final projected = tile.isProjected;
-    final count = cloud.length;
-    final positions = Float32List(count * 12);
-    final corners = Float32List(count * 12);
-    final colors = Float32List(count * 16);
-    final indices = Uint32List(count * 6);
-    final rgba = cloud.colors;
-    final constant = cloud.constantColor;
-    for (var i = 0; i < count; i++) {
-      final r = _linear(rgba == null ? constant[0] : rgba[i * 4] / 255);
-      final g = _linear(rgba == null ? constant[1] : rgba[i * 4 + 1] / 255);
-      final b = _linear(rgba == null ? constant[2] : rgba[i * 4 + 2] / 255);
-      var x = cloud.positions[i * 3].toDouble();
-      var y = cloud.positions[i * 3 + 1].toDouble();
-      var z = cloud.positions[i * 3 + 2].toDouble();
-      if (projected) {
-        final (lx, ly, lz) = Mat4d.transformPoint(matrix, x, y, z);
-        (x, y, z) = tile.projectLocal(lx, ly, lz);
-      }
-      for (var v = 0; v < 4; v++) {
-        final p = (i * 4 + v) * 3;
-        positions[p] = x;
-        positions[p + 1] = y;
-        positions[p + 2] = z;
-        corners[p] = v.isOdd ? 1 : -1;
-        corners[p + 1] = v >= 2 ? 1 : -1;
-        final c = (i * 4 + v) * 4;
-        colors[c] = r;
-        colors[c + 1] = g;
-        colors[c + 2] = b;
-        colors[c + 3] = 1;
-      }
-      final base = i * 4, o = i * 6;
-      indices[o] = base;
-      indices[o + 1] = base + 1;
-      indices[o + 2] = base + 2;
-      indices[o + 3] = base + 1;
-      indices[o + 4] = base + 3;
-      indices[o + 5] = base + 2;
-    }
-    return Node(
-        name: 'points',
-        localTransform: projected
-            ? Matrix4.identity()
-            : Matrix4.fromFloat32List(Float32List.fromList(matrix)),
-      )
-      ..frustumCulled = false
-      ..mesh = Mesh(
-        MeshGeometry.fromArrays(
-          positions: positions,
-          normals: corners,
-          colors: colors,
-          indices: indices,
-          retainCpuData: false,
-        ),
-        material,
-      );
   }
 
   static int _countSplats(List<(Uri, GaussianSplats)>? sets) =>

@@ -9,6 +9,9 @@
   scan, into a pit as well.
 * New: `Tiles3DLayer.cutBelow` cuts a hole into the 3D Tiles layers below
   instead of lowering them.
+* 3D Tiles are read, put in place and trimmed for the layers above off the UI
+  thread, and trimming takes a twentieth of the time. A map with a second
+  tileset on top of a city no longer stutters while either of them loads.
 * Fixed: credits that Cesium ion sends as pictures (its own and Google's) were
   missing in the credit line. A credit that several layers share is shown once,
   and `attributionBuilder` gets the credits one by one.
