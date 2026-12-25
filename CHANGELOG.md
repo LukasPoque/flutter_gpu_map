@@ -28,6 +28,9 @@
   splats three times as fast. A map at rest is drawn in full quality as before.
 * Fixed: Google's 3D Tiles stayed empty in some places when the map started
   close to the ground there or jumped to it.
+* Fixed: a tile of a tileset was taken away before finer ones could be shown
+  in its place, where those hang under a tile that has no models and refines
+  with `ADD`.
 * Fixed: credits that Cesium ion sends as pictures (its own and Google's) were
   missing in the credit line. A credit that several layers share is shown once,
   and `attributionBuilder` gets the credits one by one.
