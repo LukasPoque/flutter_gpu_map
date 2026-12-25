@@ -91,35 +91,39 @@ files that are not there yet runs again when they are made.
 
 ## Results
 
-Frames per second, the time between two frames that 99 % of them stay under,
-and the memory of the process. *Before* is this package as it was before the
-work on its speed that followed version 0.2.0.
+New pictures per second, the time from one to the next that 99 % of them stay
+under, and the memory of the process. The faster map is in bold where the two
+differ by more than 5 % in every run.
 
-| Scene | Count | fps | flutter_map | before | p99 ms | flutter_map | MB | flutter_map |
-| --- | --: | --: | --: | --: | --: | --: | --: | --: |
-| tiles |  | **166** | 165 | 165 | 7.8 | 7.8 | 327 | 237 |
-| markers | 1 000 | **166** | 166 | 165 | 7.6 | 7.5 | 335 | 253 |
-| markers | 10 000 | **161** | 51 | 137 | 11.6 | 31.1 | 370 | 295 |
-| markers | 50 000 | **95** | 9 | 78 | 31.6 | 212.2 | 512 | 501 |
-| circles | 1 000 | **166** | 165 | 165 | 7.8 | 7.6 | 336 | 236 |
-| circles | 10 000 | **166** | 162 | 132 | 8.0 | 8.9 | 364 | 252 |
-| circles | 50 000 | **126** | 50 | 69 | 19.5 | 37.8 | 454 | 308 |
-| moving | 1 000 | **166** | 165 | 165 | 7.7 | 7.5 | 337 | 260 |
-| moving | 10 000 | **159** | 49 | 119 | 12.6 | 42.1 | 419 | 307 |
-| lines | 100 | **167** | 170 | 166 | 7.5 | 7.8 | 345 | 240 |
-| lines | 1 000 | **167** | 166 | 118 | 7.8 | 7.9 | 394 | 264 |
-| track | 10 000 | **166** | 172 | 166 | 7.9 | 7.6 | 334 | 243 |
-| track | 100 000 | **165** | 167 | 114 | 12.5 | 8.0 | 383 | 258 |
-| polygons | 1 000 | **167** | 110 | 110 | 7.9 | 18.4 | 436 | 280 |
-| polygons | 10 000 | **106** | 11 | 32 | 25.0 | 141.2 | 1284 | 675 |
+| Scene | Count | pictures/s | flutter_map | p99 ms | flutter_map | MB | flutter_map |
+| --- | --: | --: | --: | --: | --: | --: | --: |
+| tiles |  | 170 | 165 | 7.5 | 7.2 | 340 | 247 |
+| markers | 1 000 | 173 | 178 | 7.8 | 7.8 | 347 | 255 |
+| markers | 10 000 | **106** | 55 | 21.6 | 32.6 | 397 | 339 |
+| markers | 50 000 | **39** | 10 | 64.9 | 163.1 | 514 | 628 |
+| circles | 1 000 | 174 | 167 | 7.7 | 7.6 | 351 | 254 |
+| circles | 10 000 | 132 | 122 | 16.6 | 10.5 | 390 | 279 |
+| circles | 50 000 | **57** | 30 | 45.4 | 50.4 | 566 | 365 |
+| moving | 1 000 | 165 | 167 | 7.5 | 7.6 | 351 | 254 |
+| moving | 10 000 | **103** | 47 | 19.3 | 35.6 | 432 | 333 |
+| lines | 100 | 159 | 165 | 12.4 | 7.2 | 355 | 249 |
+| lines | 1 000 | 126 | **165** | 15.6 | 7.8 | 430 | 271 |
+| track | 10 000 | 165 | 165 | 7.7 | 7.6 | 350 | 249 |
+| track | 100 000 | 123 | **165** | 13.5 | 7.8 | 406 | 273 |
+| polygons | 1 000 | **158** | 108 | 12.6 | 18.6 | 518 | 335 |
+| polygons | 10 000 | **45** | 12 | 55.2 | 145.6 | 2174 | 785 |
 
 Windows 11, Intel Core i9-11900H, its Intel UHD graphics, 2560 × 1440 pixels
 at 165 Hz (no map can be faster than that), Flutter 3.50.3, flutter_map 8.4.
-The numbers of two runs differ by a few percent.
+The numbers of two runs differ by a few percent, those of flutter_map with
+10 000 circles more: 122 and 163.
 
-This table and the one under *Limits* were measured before the app counted new
-pictures: they count every frame, also one that shows the last picture again
-because the graphics chip is behind.
+Lines and long tracks are faster in flutter_map on this chip. The graphics chip
+is the limit of this map there, the UI thread needs a millisecond.
+
+The numbers here were higher until December 2026. The app had counted frames
+that show the last picture again as new ones, and the second after the camera had
+stopped as well.
 
 ### 3D Tiles
 
@@ -187,30 +191,30 @@ as splats 136 with a p99 of 20 ms. Another month is there after 13 to 16 ms.
 
 Everything in view, same computer:
 
-| Scene | Count | fps |
+| Scene | Count | pictures/s |
 | --- | --: | --: |
-| markers | 100 000 | 74 |
-| markers | 200 000 | 57 |
-| markers, a tenth as dense (`spread` 10) | 100 000 | 165 |
-| markers in clusters | 100 000 | 168 |
-| moving | 50 000 | 90 |
-| circles | 200 000 | 74 |
-| lines | 10 000 (1 000 000 points) | 87 |
-| track | 1 000 000 | 88 |
-| polygons | 30 000 | 64 (3.3 GB) |
-| splats | 100 000 | 131 |
-| splats | 500 000 | 97 |
-| splats | 1 000 000 | 78 |
-| splats | 2 000 000 | 53 (1 GB) |
+| markers | 100 000 | 24 |
+| markers | 200 000 | 14 |
+| markers, a tenth as dense (`spread` 10) | 100 000 | 128 |
+| markers in clusters | 100 000 | 176 |
+| moving | 50 000 | 36 |
+| circles | 200 000 | 22 |
+| lines | 10 000 (1 000 000 points) | 31 |
+| track | 1 000 000 | 31 |
+| polygons | 30 000 | 19 (5.1 GB) |
+| splats | 100 000 | 78 |
+| splats | 500 000 | 53 |
+| splats | 1 000 000 | 36 |
+| splats | 2 000 000 | 22 (1.0 GB) |
 
-Splats on the graphics card of the same computer (`card=fast`), an NVIDIA
-RTX 3070 Laptop held at 780 of its 2100 MHz by its power and heat limits:
+The graphics card of the same computer (`card=fast`), an NVIDIA RTX 3070 Laptop:
 
-| Scene | Count | fps |
+| Scene | Count | pictures/s |
 | --- | --: | --: |
-| splats | 1 000 000 | 162 |
-| splats | 2 000 000 | 152 |
-| splats | 4 000 000 | 130 (1 GB) |
+| markers | 200 000 | 167 |
+| splats | 1 000 000 | 165 |
+| splats | 2 000 000 | 146 |
+| splats | 4 000 000 | 85 (1.0 GB) |
 
 * The graphics chip is the limit, not the UI thread, which needs about a
   millisecond per frame.
