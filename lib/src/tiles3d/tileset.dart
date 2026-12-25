@@ -536,6 +536,9 @@ class Tile3D {
   /// Which set of cutouts the tile's models were last trimmed with.
   int cutVersion = -1;
 
+  /// About how much memory the models of the tile take on the GPU.
+  int gpuBytes = 0;
+
   /// Whether the tile stays loaded however long it has not been drawn.
   bool pinned = false;
 

@@ -24,6 +24,9 @@ class PointGeometry extends UnskinnedGeometry {
   /// The number of points.
   final int count;
 
+  /// The memory the points take on the GPU.
+  int get gpuBytes => count * packedPointFloats * 4;
+
   @override
   void draw(pass, {instanceCount = 1}) {
     if (count > 0) super.draw(pass, instanceCount: count);

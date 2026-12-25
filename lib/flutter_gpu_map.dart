@@ -45,6 +45,7 @@ export 'src/layers/marker_layer.dart';
 export 'src/layers/model_layer.dart';
 export 'src/layers/raster_tile_layer.dart';
 export 'src/layers/tiles3d_layer.dart';
+export 'src/layers/tiles3d_timeline_layer.dart';
 export 'src/layers/vector_tile_layer.dart';
 export 'src/mvt/vector_tile.dart' show GeometryType, MvtFeature;
 export 'src/render/globe_parameters.dart';

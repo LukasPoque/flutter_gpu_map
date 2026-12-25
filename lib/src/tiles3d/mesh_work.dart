@@ -487,3 +487,146 @@ List<MapCutout> findCutouts(CoverJob job) {
         ),
   ];
 }
+
+/// The [cutouts] of several captures of one place in one: the ground that any
+/// of them covers, with the floor under the lowest of them. The layers below
+/// then need not change when another one of the captures is shown. Cutouts
+/// without a floor are joined with each other. A function of its own to run
+/// off the UI thread.
+List<MapCutout> joinCutouts(List<MapCutout> cutouts) => [
+  ..._join([
+    for (final cutout in cutouts)
+      if (cutout.floor != null) cutout,
+  ]),
+  ..._join([
+    for (final cutout in cutouts)
+      if (cutout.floor == null) cutout,
+  ]),
+];
+
+List<MapCutout> _join(List<MapCutout> cutouts, {int resolution = 256}) {
+  if (cutouts.length < 2) return cutouts;
+  // Everything is laid out around one corner, in scene units.
+  final x = cutouts.first.outline[0], y = cutouts.first.outline[1];
+  final areas = [for (final cutout in cutouts) cutout.around(x, y)];
+  var minX = double.infinity, maxX = double.negativeInfinity;
+  var minZ = double.infinity, maxZ = double.negativeInfinity;
+  for (final (:outline, holes: _) in areas) {
+    for (var i = 0; i < outline.length; i += 2) {
+      minX = math.min(minX, outline[i]);
+      maxX = math.max(maxX, outline[i]);
+      minZ = math.min(minZ, outline[i + 1]);
+      maxZ = math.max(maxZ, outline[i + 1]);
+    }
+  }
+  // The pieces of one capture share their floor.
+  final floors = Set<MapCutoutFloor>.identity()
+    ..addAll([for (final cutout in cutouts) ?cutout.floor]);
+  final cell = math.max(
+    math.max(maxX - minX, maxZ - minZ) / resolution,
+    floors.fold(1e-3, (least, floor) => math.max(least, floor.cell)),
+  );
+  // Empty cells all around, so that the outside is one piece.
+  const margin = 2;
+  final originX = minX - margin * cell, originZ = minZ - margin * cell;
+  final columns = ((maxX - minX) / cell).ceil() + 1 + margin * 2;
+  final rows = ((maxZ - minZ) / cell).ceil() + 1 + margin * 2;
+
+  final filled = Uint8List(columns * rows);
+  final crossings = <double>[];
+  for (final (:outline, :holes) in areas) {
+    for (var j = 0; j < rows; j++) {
+      // Where the rings cross the middle of the row: inside between the first
+      // and the second, the third and the fourth, and so on.
+      final z = originZ + (j + 0.5) * cell;
+      crossings.clear();
+      for (final ring in [outline, ...holes]) {
+        for (var i = 0, k = ring.length - 2; i < ring.length; k = i, i += 2) {
+          final az = ring[k + 1], bz = ring[i + 1];
+          if ((az > z) == (bz > z)) continue;
+          crossings.add(ring[k] + (z - az) / (bz - az) * (ring[i] - ring[k]));
+        }
+      }
+      crossings.sort();
+      for (var c = 0; c + 1 < crossings.length; c += 2) {
+        final from = ((crossings[c] - originX) / cell - 0.5).ceil();
+        final to = ((crossings[c + 1] - originX) / cell - 0.5).floor();
+        for (var i = math.max(from, 0); i <= to && i < columns; i++) {
+          filled[j * columns + i] = 1;
+        }
+      }
+    }
+  }
+
+  MapCutoutFloor? floor;
+  if (floors.isNotEmpty) {
+    final heights = Float32List(columns * rows)
+      ..fillRange(0, columns * rows, double.nan);
+    var lowest = double.infinity;
+    for (final each in floors) {
+      lowest = math.min(lowest, each.lowest);
+      // The corner of its grid, from the common one.
+      var dx = each.mercatorX - x;
+      dx -= dx.roundToDouble();
+      final east = dx * WebMercator.worldSize + each.east - originX;
+      final north =
+          -(each.mercatorY - y) * WebMercator.worldSize + each.north - originZ;
+      for (var j = 0; j < rows; j++) {
+        // All of its cells that the cell reaches count.
+        final j0 = math.max(((j * cell - north) / each.cell).floor(), 0);
+        final j1 = math.min(
+          (((j + 1) * cell - north) / each.cell).floor(),
+          each.rows - 1,
+        );
+        for (var i = 0; i < columns; i++) {
+          final i0 = math.max(((i * cell - east) / each.cell).floor(), 0);
+          final i1 = math.min(
+            (((i + 1) * cell - east) / each.cell).floor(),
+            each.columns - 1,
+          );
+          final at = j * columns + i;
+          for (var v = j0; v <= j1; v++) {
+            for (var u = i0; u <= i1; u++) {
+              final height = each.heights[v * each.columns + u];
+              if (height.isNaN || heights[at] <= height) continue;
+              heights[at] = height;
+            }
+          }
+        }
+      }
+    }
+    floor = MapCutoutFloor(
+      mercatorX: x,
+      mercatorY: y,
+      east: originX,
+      north: originZ,
+      cell: cell,
+      columns: columns,
+      rows: rows,
+      heights: heights,
+      lowest: lowest,
+    );
+  }
+
+  Float64List onMap(Float64List ring) => Float64List.fromList([
+    for (var i = 0; i < ring.length; i += 2) ...[
+      x + ring[i] / WebMercator.worldSize,
+      y - ring[i + 1] / WebMercator.worldSize,
+    ],
+  ]);
+  return [
+    for (final piece in outlinesOfCells(
+      filled,
+      columns,
+      rows,
+      originX: originX,
+      originZ: originZ,
+      cell: cell,
+    ))
+      MapCutout(
+        onMap(piece.outline),
+        holes: [for (final hole in piece.holes) onMap(hole)],
+        floor: floor,
+      ),
+  ];
+}

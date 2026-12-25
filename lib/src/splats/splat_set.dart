@@ -106,6 +106,10 @@ class OrderedSplats extends SplatGeometry {
   final _orders = List<gpu.DeviceBuffer?>.filled(3, null);
   int _shown = 0;
 
+  /// Whether only one of the splats is drawn: enough for the graphics card to
+  /// take in their textures.
+  bool isWarmingUp = false;
+
   /// Whether there is an order to draw the splats in.
   bool get isReady => _first.isCompleted;
 
@@ -115,13 +119,15 @@ class OrderedSplats extends SplatGeometry {
   /// Completes when [isReady], or when the set was disposed.
   Future<void> get ready => _first.future;
 
-  /// Tells the direction of the view, in the coordinates of the splats.
-  void lookAlong(double x, double y, double z) {
+  /// Tells the direction of the view, in the coordinates of the splats. An
+  /// order they have already does when the view it was made for is [within]
+  /// this cosine of the angle to the new one: about a degree when left out.
+  void lookAlong(double x, double y, double z, {double? within}) {
     final along = Vector3(x, y, z);
     if (along.length2 < 1e-24) return;
     along.normalize();
     final last = _along;
-    if (last != null && last.dot(along) >= _sameView) return;
+    if (last != null && last.dot(along) >= (within ?? _sameView)) return;
     _along = along;
     if (!_isSorting) _sort();
   }
@@ -181,7 +187,7 @@ class OrderedSplats extends SplatGeometry {
   @override
   void draw(pass, {instanceCount = 1}) {
     if (_orders[_shown] == null) return;
-    pass.drawIndexed(6, instanceCount: set.count);
+    pass.drawIndexed(6, instanceCount: isWarmingUp ? 1 : set.count);
   }
 }
 
