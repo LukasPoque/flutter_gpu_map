@@ -891,6 +891,67 @@ void main() {
         expect(kept, greaterThan(0));
       });
 
+      test('the ground does not tear where fine and coarse pieces meet', () {
+        // Uneven triangles, every one with corners of its own as at the seams
+        // of a texture, over a floor with a step.
+        final random = math.Random(4);
+        const n = 7;
+        final corner = [
+          for (var j = 0; j <= n; j++)
+            for (var i = 0; i <= n; i++)
+              [
+                100 * (i + (i % n == 0 ? 0 : random.nextDouble() * 0.8)) / n,
+                10 + random.nextDouble() * 3,
+                100 * (j + (j % n == 0 ? 0 : random.nextDouble() * 0.8)) / n,
+              ],
+        ];
+        final pieces = Float32List.fromList([
+          for (var j = 0; j < n; j++)
+            for (var i = 0; i < n; i++)
+              for (final at in const [0, 1, n + 2, 0, n + 2, n + 1])
+                ...corner[j * (n + 1) + i + at],
+        ]);
+        final pressed = pressMesh(
+          positions: pieces,
+          transform: identity,
+          polygons: [
+            Float64List.fromList([22, 18, 81, 30, 70, 77, 30, 66]),
+          ],
+          floors: [(x, z) => x + z < 95 ? 6 : 1 + z / 50],
+          minEdge: 1,
+          maxInsideEdge: 7,
+          maxDepth: 6,
+        )!;
+        final p = pressed.positions, corners = pressed.indices;
+        expect(corners.length ~/ 3, greaterThan(n * n * 2 * 4));
+        // Nowhere does a corner lie on the side of another triangle, seen
+        // from above, without being at its height.
+        final places = {
+          for (final v in corners) (p[v * 3], p[v * 3 + 1], p[v * 3 + 2]),
+        };
+        var met = 0;
+        for (var i = 0; i < corners.length; i += 3) {
+          for (final (from, to) in const [(0, 1), (1, 2), (2, 0)]) {
+            final a = corners[i + from] * 3, b = corners[i + to] * 3;
+            final dx = p[b] - p[a], dz = p[b + 2] - p[a + 2];
+            final squared = dx * dx + dz * dz;
+            for (final (x, y, z) in places) {
+              final t = ((x - p[a]) * dx + (z - p[a + 2]) * dz) / squared;
+              if (t < 0.01 || t > 0.99) continue;
+              final off = (x - p[a]) * dz - (z - p[a + 2]) * dx;
+              if (off.abs() > 1e-4 * squared) continue;
+              met++;
+              expect(
+                y,
+                closeTo(p[a + 1] + (p[b + 1] - p[a + 1]) * t, 1e-3),
+                reason: 'at $x, $z',
+              );
+            }
+          }
+        }
+        expect(met, greaterThan(50));
+      });
+
       test('a turned and enlarged mesh is lowered straight down', () {
         // The mesh has z up and is half the size: the transform turns it
         // to y up and doubles it.

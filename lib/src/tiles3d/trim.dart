@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -253,6 +254,10 @@ class _DividedMesh {
        xs = Float64List(positions.length ~/ 3),
        ys = Float64List(positions.length ~/ 3),
        zs = Float64List(positions.length ~/ 3),
+       _same = Int32List(positions.length ~/ 3)
+         ..fillRange(0, positions.length ~/ 3, -1),
+       _from = Int32List(positions.length ~/ 3),
+       _to = Int32List(positions.length ~/ 3),
        areas = [
          for (final (i, polygon) in polygons.indexed)
            _Area(
@@ -281,6 +286,16 @@ class _DividedMesh {
 
   /// Each vertex in the frame of the polygons.
   Float64List xs, ys, zs;
+
+  // One vertex for all at the same place: at the seams of a texture every
+  // side has its own. For the vertices of the mesh -1 until it is asked for.
+  Int32List _same;
+  // The ends of the edge that a new vertex is the middle of.
+  Int32List _from, _to;
+  // The middle of every edge that was divided, and the vertices of the mesh
+  // by their place.
+  final _middles = HashMap<int, int>();
+  final _places = HashMap<(double, double, double), int>();
 
   /// The triangles that are left, three vertices each: the first
   /// [keptLength] numbers.
@@ -355,7 +370,30 @@ class _DividedMesh {
     return near && _middleInside(a, b, c) ? _Place.inside : _Place.clear;
   }
 
+  int _sameAs(int vertex) {
+    final known = _same[vertex];
+    if (known >= 0) return known;
+    return _same[vertex] = _places.putIfAbsent((
+      xs[vertex],
+      ys[vertex],
+      zs[vertex],
+    ), () => vertex);
+  }
+
+  /// The edge between two places as one number, which the web has exactly.
+  int _edgeOf(int p, int q) {
+    final a = _sameAs(p), b = _sameAs(q);
+    return a < b ? a * 0x4000000 + b : b * 0x4000000 + a;
+  }
+
   int _middle(int p, int q) {
+    final edge = _edgeOf(p, q);
+    final known = _middles[edge];
+    if (known != null &&
+        (_from[known] == p && _to[known] == q ||
+            _from[known] == q && _to[known] == p)) {
+      return known;
+    }
     position.middle(p, q);
     for (final stream in others) {
       stream?.middle(p, q);
@@ -366,12 +404,61 @@ class _DividedMesh {
       xs = grown(xs);
       ys = grown(ys);
       zs = grown(zs);
+      Int32List longer(Int32List from) =>
+          Int32List(xs.length)..setRange(0, count, from);
+      _same = longer(_same);
+      _from = longer(_from);
+      _to = longer(_to);
     }
     // The middle of an edge stays the middle in the frame of the polygons.
     xs[count] = (xs[p] + xs[q]) / 2;
     ys[count] = (ys[p] + ys[q]) / 2;
     zs[count] = (zs[p] + zs[q]) / 2;
+    _from[count] = p;
+    _to[count] = q;
+    _same[count] = known ?? (_middles[edge] = count);
     return count++;
+  }
+
+  /// How far each vertex has to go down to be at most at the height that
+  /// [floorAt] gives, so that the mesh does not tear.
+  ///
+  /// A triangle may be divided and the one beside it not. The new vertices
+  /// on the side between them then go down with that side, not by the floor
+  /// at their own place.
+  Float64List drops(double Function(int vertex) floorAt) {
+    // The middles of edges that a triangle has as a whole.
+    final isOnSide = Uint8List(count);
+    void note(int p, int q) {
+      if (_same[p] < 0 || _same[q] < 0) return;
+      final middle = _middles[_edgeOf(p, q)];
+      if (middle != null) isOnSide[middle] = 1;
+    }
+
+    final isUsed = Uint8List(count);
+    for (var i = 0; i < keptLength; i += 3) {
+      final a = kept[i], b = kept[i + 1], c = kept[i + 2];
+      isUsed[a] = isUsed[b] = isUsed[c] = 1;
+      if (_middles.isEmpty) continue;
+      note(a, b);
+      note(b, c);
+      note(c, a);
+    }
+    final drops = Float64List(count);
+    // The ends of an edge come before its middle.
+    for (var v = 0; v < count; v++) {
+      if (v >= vertexCount && isOnSide[_same[v]] == 1) {
+        drops[v] = (drops[_from[v]] + drops[_to[v]]) / 2;
+        if (_same[v] == v) {
+          note(_from[v], v);
+          note(v, _to[v]);
+        }
+      } else if (isUsed[v] == 1) {
+        final drop = ys[v] - floorAt(v);
+        if (drop > 0) drops[v] = drop;
+      }
+    }
+    return drops;
   }
 
   void _keep(int a, int b, int c) {
@@ -574,20 +661,17 @@ MeshArrays? pressMesh({
   final position = Float32List.fromList(mesh.position.take());
   mesh.position._values = position;
   var lowered = false;
-  final xs = mesh.xs, ys = mesh.ys, zs = mesh.zs;
-  final used = Uint8List(mesh.count);
-  for (var i = 0; i < mesh.keptLength; i++) {
-    used[mesh.kept[i]] = 1;
-  }
-  for (var v = 0; v < mesh.count; v++) {
-    if (used[v] == 0) continue;
+  final xs = mesh.xs, zs = mesh.zs;
+  final drops = mesh.drops((v) {
     final p = mesh.polygonAt(xs[v], zs[v]);
-    if (p < 0) continue;
-    final by = floors[p](xs[v], zs[v]) - ys[v];
-    if (!(by < 0)) continue;
-    position[v * 3] += upX * by;
-    position[v * 3 + 1] += upY * by;
-    position[v * 3 + 2] += upZ * by;
+    return p < 0 ? double.infinity : floors[p](xs[v], zs[v]);
+  });
+  for (var v = 0; v < mesh.count; v++) {
+    final drop = drops[v];
+    if (drop == 0) continue;
+    position[v * 3] -= upX * drop;
+    position[v * 3 + 1] -= upY * drop;
+    position[v * 3 + 2] -= upZ * drop;
     lowered = true;
   }
   return lowered ? mesh.take() : null;
