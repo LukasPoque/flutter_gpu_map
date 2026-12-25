@@ -808,7 +808,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       final dz = -(tile.mercatorY - root.mercatorY) * WebMercator.worldSize;
       final holder = tile.node;
       if (holder == null) continue;
-      final (meshes: found, :complete) = _meshesOf(
+      final (meshes: found, :complete, others: _) = _meshesOf(
         holder,
         before: _untrimmed[tile],
       );
@@ -840,13 +840,14 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
 
   /// The meshes of the models in [holder], the node of a tile, with their
   /// geometry as loaded where [before] tells it. They are not `complete` when
-  /// a model cannot be read back.
-  static ({List<_TileMesh> meshes, bool complete}) _meshesOf(
+  /// a model cannot be read back; `others` is whether there are models of
+  /// points or lines too.
+  static ({List<_TileMesh> meshes, bool complete, bool others}) _meshesOf(
     Node holder, {
     List<(MeshPrimitive, Geometry)>? before,
   }) {
     final meshes = <_TileMesh>[];
-    var complete = true;
+    var complete = true, others = false;
     final original = <MeshPrimitive, Geometry>{
       for (final (primitive, geometry)
           in before ?? const <(MeshPrimitive, Geometry)>[])
@@ -863,7 +864,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
             case MeshKind.unreadable:
               complete = false;
             case MeshKind.other:
-              break;
+              others = true;
             case MeshKind.triangles:
               meshes.add((
                 primitive: primitive,
@@ -882,7 +883,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     for (final child in holder.children) {
       visit(child, child.localTransform, child.name != 'instance');
     }
-    return (meshes: meshes, complete: complete);
+    return (meshes: meshes, complete: complete, others: others);
   }
 
   static WorkMesh _workOf(_TileMesh mesh) =>
@@ -973,10 +974,11 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     bool Function() isStale,
   ) async {
     final holder = content.holder;
-    final (:meshes, :complete) = _meshesOf(holder);
+    final (:meshes, :complete, :others) = _meshesOf(holder);
     if (!complete) _warnUnreadable();
     // All or nothing: half a tile in another place helps nobody.
-    final projects = tile.isProjected && complete && meshes.isNotEmpty;
+    final projects =
+        tile.isProjected && complete && !others && meshes.isNotEmpty;
     MeshWork? work;
     for (var i = 0; i < _maxLoadTrims; i++) {
       final version = _cutVersion;
@@ -1069,7 +1071,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     }
     _trimming.add(tile);
     try {
-      final (:meshes, complete: _) = _meshesOf(holder, before: before);
+      final (:meshes, complete: _, others: _) = _meshesOf(holder, before: before);
       final work = cuts.isEmpty
           ? null
           : await _background.run(

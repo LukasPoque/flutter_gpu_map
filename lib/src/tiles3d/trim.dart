@@ -155,7 +155,8 @@ class _Area {
 
   /// Whether ([x], [z]) is in the outline and in none of the holes.
   bool contains(double x, double z) {
-    if (x < minX || x > maxX || z < minZ || z > maxZ) return false;
+    // Not the other way around: a broken corner (NaN) is nowhere.
+    if (!(x >= minX && x <= maxX && z >= minZ && z <= maxZ)) return false;
     final row = _row(z);
     var ring = 0;
     var inside = false;
@@ -331,6 +332,8 @@ class _DividedMesh {
   _Place _placeOf(int a, int b, int c) {
     final ax = xs[a], az = zs[a], bx = xs[b], bz = zs[b];
     final cx = xs[c], cz = zs[c];
+    // A triangle with a broken corner is nowhere.
+    if (!(ax + az + bx + bz + cx + cz).isFinite) return _Place.clear;
     final lowX = ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx);
     final highX = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
     final lowZ = az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz);

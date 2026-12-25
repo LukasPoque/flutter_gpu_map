@@ -167,6 +167,33 @@ void main() {
       expect(_heightAt(mesh, 30, 0, 5), closeTo(2, 1e-3));
     });
 
+    test('does the rest of a mesh with a broken corner', () {
+      final arrays = _ground();
+      // The second corner, of three of the triangles.
+      arrays.positions.fillRange(3, 6, double.nan);
+      for (final floor in [4.0, null]) {
+        final work = workOnMeshes(
+          MeshJob(
+            meshes: [WorkMesh(arrays: arrays, transform: _identity)],
+            cuts: [_square(x, y, 25, floor: floor)],
+            mercatorX: x,
+            mercatorY: y,
+            wantsHeights: true,
+          ),
+        );
+        final MeshArrays(:positions, :indices) = work.trimmed.single!.arrays;
+        final heights = [
+          for (final i in indices)
+            if (positions[i * 3].abs() < 12 && positions[i * 3 + 2].abs() < 12)
+              positions[i * 3 + 1],
+        ];
+        expect(heights, floor == null ? isEmpty : everyElement(lessThan(4.1)));
+        expect(_heightAt(work.trimmed.single!.arrays, 45, 45, 6), 10);
+        expect(work.heights!.low, 10);
+        expect(work.heights!.high, 10);
+      }
+    });
+
     test('tells the heights as they were before', () {
       final cut = _square(x, y, 20, floor: 0);
       final heights = workOnMeshes(
