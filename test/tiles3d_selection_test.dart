@@ -447,6 +447,32 @@ void main() {
       expect(chosen.ground, [massif]);
     });
 
+    test('it is found near the corner of a wide tile as well', () {
+      // A flat box 200 km wide, as Google's are: under its corner the ground
+      // lies 1.3 km below the level of its middle, and the middle of the box
+      // is 400 m below that level.
+      final root = tilesetAt(munich, {
+        ...tile(2000, uri: 'state.glb'),
+        'boundingVolume': {
+          'box': [0, 0, 0, 100000, 0, 0, 0, 100000, 0, 0, 0, 1000],
+        },
+        'children': [
+          {
+            ...tile(1, uri: 'village.glb'),
+            'boundingVolume': {
+              'box': [90000, 90000, -870, 500, 0, 0, 0, 500, 0, 0, 0, 300],
+            },
+          },
+        ],
+      }, height: -400);
+      load(root);
+      final village = root.children.single;
+      final (lat, lng) = (village.latitude, village.longitude);
+      final place = LatLng(lat * 180 / math.pi, lng * 180 / math.pi);
+      final chosen = choose(root, view(place, 17))..probe(root);
+      expect(chosen.requests.where((r) => r.first).single.tile, village);
+    });
+
     test('zoomed out, a coarse tile is fine enough', () {
       final root = mountain();
       load(root);

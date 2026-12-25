@@ -108,14 +108,8 @@ class TileSelection {
 
   void _probe(Tile3D tile) {
     final volume = tile.volume;
-    if (volume != null) {
-      // The place, at the height of the middle of the tile.
-      final (x, y, z) = Wgs84.toEcef(
-        _centerLatitude,
-        _centerLongitude,
-        tile.height,
-      );
-      if (volume.distanceTo(x, y, z) > 1) return;
+    if (volume != null && !volume.isAt(_centerLatitude, _centerLongitude)) {
+      return;
     }
     tile.lastUsedFrame = _frame;
     if (tile.isSubtreeRoot && tile.subtreeState != Tile3DState.ready) {
