@@ -35,6 +35,9 @@
   with `ADD`.
 * Fixed: on Windows a zoom with two fingers on a trackpad moved the map towards
   its lower right corner. It zooms about the mouse pointer.
+* Fixed: Google's 3D Tiles became a blur for a moment when the camera moved a
+  little. While a tile at the edge of the view loaded, a coarse one took the
+  place of all the sharp ones around it; now it fills the gap only.
 * Fixed: 3D Tiles that make room for a tileset above them had cracks along the
   outline of it, through which the background showed.
 * Fixed: credits that Cesium ion sends as pictures (its own and Google's) were

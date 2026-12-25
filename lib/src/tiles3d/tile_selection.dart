@@ -29,6 +29,21 @@ class TileRequest {
   final bool first;
 }
 
+/// Where the point ([x], [y], [z]) of the scene goes when it is moved along
+/// the line of sight to [times] its distance from the eye: it is seen in the
+/// same place, behind everything between the two.
+(double, double, double) movedBehind(
+  MapViewport viewport,
+  double x,
+  double y,
+  double z,
+  double times,
+) => (
+  viewport.eyeX + (x - viewport.eyeX) * times,
+  viewport.eyeY + (y - viewport.eyeY) * times,
+  viewport.eyeZ + (z - viewport.eyeZ) * times,
+);
+
 /// Chooses, for one view of the map, the tiles of a tileset to draw and the
 /// ones to download.
 class TileSelection {
@@ -38,6 +53,11 @@ class TileSelection {
 
   /// The tiles to draw, after [select].
   final List<Tile3D> visible = [];
+
+  /// Those of [visible] that are only there for what is missing of the finer
+  /// tiles in their place, which are drawn as well: they belong behind these,
+  /// at so many times their distance from the eye ([movedBehind]).
+  final Map<Tile3D, double> behind = {};
 
   /// What to download, after [select]; most wanted first after
   /// [sortRequests].
@@ -59,6 +79,7 @@ class TileSelection {
   double _heightOffset = 0;
   int _frame = 0;
   double _clock = 0;
+  bool Function(Tile3D tile)? _mayStandBehind;
 
   // The point the camera looks at and the eye, in ECEF meters, and how far
   // around the first anything is drawn: large tiles are chosen on the globe
@@ -71,26 +92,56 @@ class TileSelection {
   /// larger than [maximumScreenSpaceError] logical pixels on screen. Tiles
   /// in view are stamped with [frame]; failed ones are asked for again once
   /// [clock] has passed their `retryAt`.
+  ///
+  /// While finer tiles load, a coarse one is drawn in their place. The finer
+  /// ones that are there already are drawn with it when [mayStandBehind] says
+  /// that the coarse one can be put behind them (see [behind]), and wait for
+  /// the others when not.
   void begin(
     MapViewport viewport, {
     required double maximumScreenSpaceError,
     double heightOffset = 0,
     int frame = 0,
     double clock = 0,
+    bool Function(Tile3D tile)? mayStandBehind,
   }) {
     visible.clear();
+    behind.clear();
     requests.clear();
     _viewport = viewport;
     _maximumError = maximumScreenSpaceError;
     _heightOffset = heightOffset;
     _frame = frame;
     _clock = clock;
+    _mayStandBehind = mayStandBehind;
     _locate(viewport);
   }
 
   /// Chooses among the tiles under [root]. Returns whether everything the
   /// view asks for is loaded.
-  bool select(Tile3D root) => _select(root, double.infinity);
+  bool select(Tile3D root) {
+    final complete = _select(root, double.infinity);
+    if (behind.isNotEmpty) _spreadBehind();
+    return complete;
+  }
+
+  /// Gives the tiles of [behind] their distance: the coarser, the further. A
+  /// coarse surface may lie well above the fine one, so none is close behind,
+  /// and none so far that it would be beyond the far plane, which is half
+  /// again as far as the view reaches.
+  void _spreadBehind() {
+    final tiles = behind.keys.toList()
+      ..sort((a, b) => a.geometricError.compareTo(b.geometricError));
+    final errors = {for (final tile in tiles) tile.geometricError}.length;
+    const nearest = 1.15, furthest = 1.45;
+    var rank = 0;
+    for (final (index, tile) in tiles.indexed) {
+      if (index == 0 || tile.geometricError > tiles[index - 1].geometricError) {
+        rank++;
+      }
+      behind[tile] = nearest + (furthest - nearest) * rank / errors;
+    }
+  }
 
   /// Looks for the ground under the middle of the view: follows the tree
   /// under [root] straight down at that place, whatever the camera sees, to
@@ -357,7 +408,14 @@ class TileSelection {
       return true;
     }
     if (loaded) {
-      visible.length = mark;
+      if (tile.node == null || !(_mayStandBehind?.call(tile) ?? false)) {
+        for (var i = mark; i < visible.length; i++) {
+          behind.remove(visible[i]);
+        }
+        visible.length = mark;
+      } else if (visible.length > mark) {
+        behind[tile] = 1;
+      }
       if (tile.node != null) visible.add(tile);
       return true;
     }

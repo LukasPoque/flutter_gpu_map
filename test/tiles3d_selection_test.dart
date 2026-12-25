@@ -55,11 +55,21 @@ MapViewport view(LatLng center, double zoom, {double pitch = 0}) => MapViewport(
   const Size(800, 600),
 );
 
-TileSelection choose(Tile3D root, MapViewport viewport, {double clock = 0}) =>
-    TileSelection()
-      ..begin(viewport, maximumScreenSpaceError: 16, frame: 1, clock: clock)
-      ..select(root)
-      ..sortRequests();
+TileSelection choose(
+  Tile3D root,
+  MapViewport viewport, {
+  double clock = 0,
+  bool Function(Tile3D tile)? mayStandBehind,
+}) => TileSelection()
+  ..begin(
+    viewport,
+    maximumScreenSpaceError: 16,
+    frame: 1,
+    clock: clock,
+    mayStandBehind: mayStandBehind,
+  )
+  ..select(root)
+  ..sortRequests();
 
 void main() {
   group('missing tiles', () {
@@ -106,6 +116,122 @@ void main() {
       final chosen = choose(root, view(munich, 19));
       expect(chosen.visible, isEmpty);
       expect(chosen.requests, isEmpty);
+    });
+  });
+
+  group('while a tile is missing', () {
+    bool always(Tile3D _) => true;
+
+    // Two tiles of two each under a root.
+    Tile3D tree() => tilesetAt(
+      munich,
+      tile(
+        1600,
+        uri: 'root.glb',
+        children: [
+          for (final name in ['a', 'b'])
+            tile(
+              200,
+              uri: '$name.glb',
+              children: [
+                tile(0, uri: '${name}1.glb'),
+                tile(0, uri: '${name}2.glb'),
+              ],
+            ),
+        ],
+      ),
+    );
+
+    test('the finer ones beside it stay, the coarse one behind them', () {
+      final root = tree();
+      final [a, b] = root.children;
+      load(root);
+      a.children.forEach(load);
+      final chosen = choose(root, view(munich, 19), mayStandBehind: always);
+      expect(chosen.visible, unorderedEquals([...a.children, root]));
+      expect(chosen.behind.keys, [root]);
+      expect(chosen.behind[root], greaterThan(1));
+      expect(chosen.requests.map((r) => r.tile), containsAll(b.children));
+    });
+
+    test('a coarser tile is further behind', () {
+      final root = tree();
+      final [a, b] = root.children;
+      load(root);
+      load(a);
+      load(a.children.first);
+      final chosen = choose(root, view(munich, 19), mayStandBehind: always);
+      expect(chosen.visible, unorderedEquals([a.children.first, a, root]));
+      expect(chosen.behind.keys, unorderedEquals([a, root]));
+      expect(chosen.behind[a], greaterThan(1.1));
+      expect(chosen.behind[root], greaterThan(chosen.behind[a]! + 0.1));
+      // Not beyond the far plane, half again the far end of the view.
+      expect(chosen.behind[root], lessThan(1.5));
+      load(b);
+      final next = choose(root, view(munich, 19), mayStandBehind: always);
+      expect(next.behind.keys, [a], reason: 'b is there for its part');
+      expect(next.visible, unorderedEquals([a.children.first, a, b]));
+    });
+
+    test('a coarse tile alone is where it belongs', () {
+      final root = tree();
+      load(root);
+      final chosen = choose(root, view(munich, 19), mayStandBehind: always);
+      expect(chosen.visible, [root]);
+      expect(chosen.behind, isEmpty);
+    });
+
+    test('nothing is behind once all are there', () {
+      final root = tree();
+      load(root);
+      for (final child in root.children) {
+        child.children.forEach(load);
+      }
+      final selection = TileSelection();
+      for (final complete in [false, true]) {
+        final last = root.children.last.children.last;
+        last.state = complete ? Tile3DState.ready : Tile3DState.unloaded;
+        selection
+          ..begin(
+            view(munich, 19),
+            maximumScreenSpaceError: 16,
+            mayStandBehind: always,
+          )
+          ..select(root);
+        expect(selection.behind.keys, complete ? isEmpty : [root]);
+        expect(selection.visible, hasLength(4));
+      }
+    });
+
+    test('a tile that may not stand behind takes their place', () {
+      final root = tree();
+      load(root);
+      root.children.first.children.forEach(load);
+      final chosen = choose(
+        root,
+        view(munich, 19),
+        mayStandBehind: (tile) => tile != root,
+      );
+      expect(chosen.visible, [root]);
+      expect(chosen.behind, isEmpty);
+    });
+
+    test('moved behind, a point is seen in the same place', () {
+      final viewport = view(munich, 17, pitch: 55);
+      for (final (x, y, z) in [(0.0, 0.0, 0.0), (120.0, 30.0, 200.0)]) {
+        final (bx, by, bz) = movedBehind(viewport, x, y, z, 1.4);
+        final before = viewport.sceneToScreen(x, y, z)!;
+        final after = viewport.sceneToScreen(bx, by, bz)!;
+        expect((after - before).distance, lessThan(1e-6));
+        expect(
+          viewport.distanceTo(bx, by, bz),
+          closeTo(viewport.distanceTo(x, y, z) * 1.4, 1e-6),
+        );
+        final (fx, fy, fz) = movedBehind(viewport, bx, by, bz, 1 / 1.4);
+        expect(fx, closeTo(x, 1e-6));
+        expect(fy, closeTo(y, 1e-6));
+        expect(fz, closeTo(z, 1e-6));
+      }
     });
   });
 
