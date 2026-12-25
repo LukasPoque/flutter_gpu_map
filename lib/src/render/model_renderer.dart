@@ -22,7 +22,7 @@ import '../layers/map_layer.dart';
 import '../layers/model_layer.dart';
 import '../splats/gltf_splats.dart';
 import '../splats/splat_files.dart';
-import '../splats/splat_sort_wait.dart';
+import '../splats/splat_set.dart';
 import '../terrain/terrain_provider.dart';
 import '../tiles/tile_fetcher.dart';
 import '../tiles/url_privacy.dart' show shownUri;
@@ -209,7 +209,7 @@ class LoadedModel {
 
   /// The Gaussian splats of the model, drawn once per model from one copy
   /// of them.
-  GaussianSplats? get splats => shape.splats;
+  SplatSet? get splats => shape.splats;
 
   /// Whether the model draws triangles, and not splats alone.
   bool get hasMeshes => root != null || parts.isNotEmpty;
@@ -219,11 +219,7 @@ class LoadedModel {
 
   /// The parts and the shape of the model [root], as the glTF importer
   /// made it, and of its [splats], which the importer does not know.
-  factory LoadedModel.of(
-    Node root, {
-    String? copyright,
-    GaussianSplats? splats,
-  }) {
+  factory LoadedModel.of(Node root, {String? copyright, SplatSet? splats}) {
     final parts = <ModelPart>[];
     final shapes = <ModelShapePart>[];
     var instanced = true;
@@ -324,7 +320,7 @@ Future<LoadedModel> importModel(ModelSource source, http.Client client) async {
     ));
     return LoadedModel(shape: ModelShape(const [], splats: splats));
   }
-  Future<GaussianSplats?> read(GltfSplats? gltf) async => gltf == null
+  Future<SplatSet?> read(GltfSplats? gltf) async => gltf == null
       ? null
       : loadModelSplats((bytes: null, file: null, gltf: gltf));
 
@@ -374,12 +370,16 @@ class _Entry {
   /// The frame in which a model last used it.
   int lastUsed = 0;
 
-  void dispose() => timer?.cancel();
+  void dispose() {
+    timer?.cancel();
+    model?.splats?.dispose();
+  }
 }
 
 /// The copies of one model file on the map, drawn together.
 class _Group {
-  _Group(this.model) {
+  /// [onOrdered] is called when splats of the group are there in a new order.
+  _Group(this.model, {required this.onOrdered}) {
     node.renderOrder = ModelRenderer.renderOrder;
     for (final part in model.parts) {
       final mesh = InstancedMesh(
@@ -406,10 +406,15 @@ class _Group {
   }
 
   final LoadedModel model;
+  final void Function() onOrdered;
   final Node node = Node(name: 'model');
   final _meshes = <InstancedMesh>[];
   final _copies = <Node>[];
   final _splats = <Node>[];
+  final _orders = <OrderedSplats>[];
+
+  /// Whether splats are not in the order of this view yet.
+  bool get isOrdering => _orders.any((splats) => splats.isSorting);
 
   /// The places of the copies in `ModelLayer.models`.
   List<int> indices = const [];
@@ -422,11 +427,13 @@ class _Group {
     if (model.splats case final splats?) {
       while (_splats.length > indices.length) {
         node.remove(_splats.removeLast());
+        _orders.removeLast();
       }
       while (_splats.length < indices.length) {
-        final copy = Node(name: 'model splats')
-          ..renderOrder = ModelRenderer.renderOrder
-          ..addComponent(SplatComponent(splats));
+        final order = OrderedSplats(splats, onOrdered: onOrdered);
+        final copy = splatsNode(order, name: 'model splats')
+          ..renderOrder = ModelRenderer.renderOrder;
+        _orders.add(order);
         _splats.add(copy);
         node.add(copy);
       }
@@ -453,9 +460,25 @@ class _Group {
   }
 
   /// Puts the copies where [placements] say, one for each of [indices];
-  /// null hides a copy.
-  void place(List<ModelPlacement?> placements) {
+  /// null hides a copy. The view is along ([viewX], [viewY], [viewZ]).
+  void place(
+    List<ModelPlacement?> placements,
+    double viewX,
+    double viewY,
+    double viewZ,
+  ) {
     _placeNodes(_splats, placements);
+    for (var i = 0; i < _orders.length; i++) {
+      final m = placements[i]?.matrix.storage;
+      if (m == null) continue;
+      // The direction of the view in the coordinates of the model.
+      _orders[i].lookAlong(
+        m[0] * viewX + m[1] * viewY + m[2] * viewZ,
+        m[4] * viewX + m[5] * viewY + m[6] * viewZ,
+        m[8] * viewX + m[9] * viewY + m[10] * viewZ,
+      );
+      _splats[i].visible = _orders[i].isReady;
+    }
     if (model.root == null) {
       for (var p = 0; p < _meshes.length; p++) {
         final part = model.parts[p].transform;
@@ -559,7 +582,6 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
   final _groups = <ModelSource, _Group>{};
   bool _groupsDirty = true;
   bool _readyPending = true;
-  final _sortWait = SplatSortWait();
   int _frame = 0;
   _Held? _held;
 
@@ -601,7 +623,7 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
 
   @override
   bool get isLoading {
-    if (_sortWait.isWaiting) return true;
+    if (_groups.values.any((group) => group.isOrdering)) return true;
     for (final source in _used) {
       final entry = _entries[source];
       if (entry == null) return true;
@@ -746,6 +768,10 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
 
   /// Makes the groups of copies fit the models: one group per loaded file
   /// in use. Files no model uses are let go, but for a few.
+  void _requestFrame() {
+    if (isAttached) host.requestFrame();
+  }
+
   void _syncGroups() {
     _groupsDirty = false;
     final models = _models;
@@ -765,7 +791,7 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
       final model = _entries[source]?.model;
       if (model == null) continue;
       final group = _groups.putIfAbsent(source, () {
-        final group = _Group(model);
+        final group = _Group(model, onOrdered: _requestFrame);
         node.add(group.node);
         return group;
       });
@@ -825,35 +851,16 @@ class ModelRenderer extends MapLayerRenderer<ModelLayer> {
     final exaggeration = _exaggeration;
     for (final group in _groups.values) {
       final size = group.model.shape.size;
-      group.place([
-        for (final index in group.indices)
-          _place(viewport, index, size, exaggeration),
-      ]);
-    }
-
-    final turns = [
-      for (final group in _groups.values)
-        if (group.model.splats case final splats?)
+      group.place(
+        [
           for (final index in group.indices)
-            Object.hash(
-              splats,
-              _models[index].heading,
-              _models[index].pitch,
-              _models[index].roll,
-            ),
-    ];
-    _sortWait.frame(
-      turns.isEmpty
-          ? null
-          : (
-              viewport.viewX,
-              viewport.viewY,
-              viewport.viewZ,
-              Object.hashAll(turns),
-            ),
-      frame.deltaSeconds,
-    );
-    if (_sortWait.isWaiting) host.requestFrame();
+            _place(viewport, index, size, exaggeration),
+        ],
+        viewport.viewX,
+        viewport.viewY,
+        viewport.viewZ,
+      );
+    }
 
     if (_held case final held? when held.ended) {
       // The app did not take the new place: back to the old one.

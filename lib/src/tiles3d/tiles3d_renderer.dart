@@ -22,10 +22,10 @@ import '../render/globe_parameters.dart';
 import '../render/model_renderer.dart' show ModelRenderer;
 import '../render/retry.dart';
 import '../splats/gltf_splats.dart';
-import '../splats/packed_splats.dart';
 import '../splats/splat_ground.dart' show PlacedSplats;
 import '../splats/splat_hit.dart';
-import '../splats/splat_sort_wait.dart';
+import '../splats/splat_set.dart';
+import '../splats/splat_sorter.dart';
 import '../tiles/url_privacy.dart';
 import 'cesium_ion.dart';
 import 'cutout.dart';
@@ -82,7 +82,7 @@ class _TileContent {
 
   final Node holder;
   final copyrights = <String>{};
-  final splatSets = <(Uri, GaussianSplats)>[];
+  final splatSets = <(Uri, OrderedSplats)>[];
   final clouds = <(Node, PreprocessedMaterial)>[];
   var bentMaterials = const <PreprocessedMaterial>[];
   var untrimmed = const <(MeshPrimitive, Geometry)>[];
@@ -192,8 +192,10 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     super.layer, {
     DateTime Function() now = DateTime.now,
     Background? background,
+    SplatSorter? sorter,
   }) : _now = now,
        _background = background ?? Background.shared,
+       _sorter = sorter ?? SplatSorter.shared,
        _client = layer.httpClient ?? http.Client(),
        _ownsClient = layer.httpClient == null {
     node.name = '3d tiles';
@@ -280,7 +282,12 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   final _bentMaterials = <Tile3D, List<PreprocessedMaterial>>{};
 
   // The splats in loaded tiles, each with the file they came in.
-  final _splatSets = <Tile3D, List<(Uri, GaussianSplats)>>{};
+  final _splatSets = <Tile3D, List<(Uri, OrderedSplats)>>{};
+  static const _noSplats = <(Uri, OrderedSplats)>[];
+  final SplatSorter _sorter;
+
+  // The direction of the last view.
+  var _view = Vector3(0, -1, 0);
 
   // How many splats are kept in memory when they are not in view: a million
   // of them take about 350 MB.
@@ -295,8 +302,6 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   /// without multisampling, which costs them more than anything.
   @override
   bool get hasHardEdges => _hardEdges;
-
-  final _sortWait = SplatSortWait();
 
   // The material of point clouds, and the instances of it in loaded tiles.
   Future<FmatTemplate>? _pointTemplate;
@@ -421,6 +426,10 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       ..requestFrame();
   }
 
+  void _requestFrame() {
+    if (isAttached) host.requestFrame();
+  }
+
   void _reset() {
     _epoch++;
     for (final tile in _loaded) {
@@ -434,6 +443,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     _trimming.clear();
     _untrimmed.clear();
     _clouds.clear();
+    _splatSets.values.forEach(_disposeSplats);
     _splatSets.clear();
     _softTiles.clear();
     _bentMaterials.clear();
@@ -741,9 +751,8 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
         error = math.max(error, tile.geometricError);
         meshes.add((mesh: _workOf(each), dx: dx, dy: dy, dz: dz));
       }
-      for (final (_, set)
-          in _splatSets[tile] ?? const <(Uri, GaussianSplats)>[]) {
-        splats.add((splats: set.data, dx: dx, dy: dy, dz: dz));
+      for (final (_, set) in _splatSets[tile] ?? _noSplats) {
+        splats.add((splats: set.set.data, dx: dx, dy: dy, dz: dz));
       }
     }
     return (
@@ -1071,7 +1080,11 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     }
     final right = Vector3(viewport.rightX, 0, viewport.rightZ);
     final up = Vector3(viewport.upX, viewport.upY, viewport.upZ);
-    final view = Vector3(viewport.viewX, viewport.viewY, viewport.viewZ);
+    final view = _view = Vector3(
+      viewport.viewX,
+      viewport.viewY,
+      viewport.viewZ,
+    );
     final globe = viewport.globe;
     // Tiles are trimmed while they load; those that are loaded follow a
     // change of the layers above a few at a time, those in view first.
@@ -1170,26 +1183,19 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       }
       // The map is asked for a frame when one of them is done.
     }
-    final shownSplats = [
-      for (final tile in _visible)
-        if (_splatSets.containsKey(tile)) tile,
-    ];
-    _sortWait.frame(
-      shownSplats.isEmpty
-          ? null
-          : (
-              viewport.viewX,
-              viewport.viewY,
-              viewport.viewZ,
-              Object.hashAll(shownSplats),
-            ),
-      frame.deltaSeconds,
-    );
-    if (_sortWait.isWaiting) host.requestFrame();
+    // The splats have to be in the order of this view, which a sort has ready
+    // some frames later.
+    var isSorting = false;
+    for (final tile in _visible) {
+      for (final (_, splats) in _splatSets[tile] ?? _noSplats) {
+        splats.lookAlong(view.x, view.y, view.z);
+        isSorting |= splats.isSorting;
+      }
+    }
     _loading =
         trimmingLeft ||
         _outlineBusy ||
-        _sortWait.isWaiting ||
+        isSorting ||
         _activeLoads > 0 ||
         _requests.any(
           (request) =>
@@ -1298,11 +1304,17 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       }
 
       bool isStale() => !isAttached || epoch != _epoch;
-      final content = await _read(tile, isStale);
-      if (isStale()) return;
-      await _finish(tile, content, isStale);
-      if (isStale()) return;
-      _show(tile, content);
+      final content = _TileContent(
+        Node(name: tile.contentUris.first.pathSegments.lastOrNull ?? ''),
+      );
+      try {
+        await _read(tile, content, isStale);
+        if (!isStale()) await _finish(tile, content, isStale);
+        if (!isStale()) _show(tile, content);
+      } finally {
+        // Nobody shows it when the map went on or a part of it failed.
+        if (tile.node != content.holder) _disposeSplats(content.splatSets);
+      }
     } catch (error) {
       if (!isAttached || epoch != _epoch) return;
       tile.state = _noteFailure(
@@ -1346,24 +1358,24 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     _noteOutline(tile);
   }
 
-  /// Downloads the content files of [tile] and makes nodes of what is in
-  /// them.
-  Future<_TileContent> _read(Tile3D tile, bool Function() isStale) async {
-    final content = _TileContent(
-      Node(name: tile.contentUris.first.pathSegments.lastOrNull ?? ''),
-    );
+  /// Downloads the content files of [tile] and puts nodes of what is in them
+  /// into [content].
+  Future<void> _read(
+    Tile3D tile,
+    _TileContent content,
+    bool Function() isStale,
+  ) async {
     final frame = TileFrame(tile);
     for (final uri in tile.contentUris) {
       final bytes = await _get(uri);
-      if (isStale()) return content;
+      if (isStale()) return;
       if (uri.path.endsWith('.gltf')) {
         await _readGltf(uri, bytes, frame, content);
       } else {
         await _readFile(uri, bytes, frame, content);
       }
-      if (isStale()) return content;
+      if (isStale()) return;
     }
-    return content;
   }
 
   /// Adds a glTF model whose buffers and images are files of their own.
@@ -1383,7 +1395,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
         model: SplatModel(splats),
         frame: frame,
       ));
-      if (read != null) _addSplats(uri, read, content);
+      if (read != null) await _addSplats(uri, read, content);
       if (!splats.hasMeshes) return;
       bytes = utf8.encode(jsonEncode(splats.withoutSplats));
     }
@@ -1453,7 +1465,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       }
     }
     for (final splats in parts.splats) {
-      _addSplats(uri, splats, content);
+      await _addSplats(uri, splats, content);
     }
     if (parts.points.isEmpty) return;
     final template = await (_pointTemplate ??= FmatTemplate.load('points'));
@@ -1481,18 +1493,29 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     return placed;
   }
 
-  void _addSplats(Uri uri, TileSplats read, _TileContent content) {
-    final splats = drawableSplats(read.splats, colorSpace: read.colorSpace);
+  Future<void> _addSplats(
+    Uri uri,
+    TileSplats read,
+    _TileContent content,
+  ) async {
+    final splats = OrderedSplats(
+      SplatSet(read.splats, colorSpace: read.colorSpace, sorter: _sorter)
+        ..upload(),
+      onOrdered: _requestFrame,
+    );
     content
       ..credit(read.copyright)
       ..splatSets.add((uri, splats))
       ..holder.add(
-        Node(name: _splatsName)
+        splatsNode(splats, name: _splatsName)
           // Over the ground of all layers, which is see-through as well,
           // and under the labels.
-          ..renderOrder = ModelRenderer.renderOrder
-          ..addComponent(SplatComponent(splats)),
+          ..renderOrder = ModelRenderer.renderOrder,
       );
+    // A tile shows once its splats are in order. Until then the coarser one
+    // stands in for it.
+    splats.lookAlong(_view.x, _view.y, _view.z);
+    await splats.ready;
   }
 
   /// A node that draws [points].
@@ -1560,8 +1583,14 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     _loadRoot(refresh: true);
   }
 
-  static int _countSplats(List<(Uri, GaussianSplats)>? sets) =>
-      (sets ?? const []).fold(0, (sum, set) => sum + set.$2.count);
+  static void _disposeSplats(List<(Uri, OrderedSplats)>? sets) {
+    for (final (_, splats) in sets ?? _noSplats) {
+      splats.set.dispose();
+    }
+  }
+
+  static int _countSplats(List<(Uri, OrderedSplats)>? sets) =>
+      (sets ?? _noSplats).fold(0, (sum, set) => sum + set.$2.set.count);
 
   void _evict() {
     final excess = _loaded.length - layer.maxLoadedTiles;
@@ -1589,7 +1618,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       _loaded.remove(tile);
       _untrimmed.remove(tile);
       _clouds.remove(tile);
-      _splatSets.remove(tile);
+      _disposeSplats(_splatSets.remove(tile));
       _softTiles.remove(tile);
       _bentMaterials.remove(tile);
       _heights.remove(tile);
@@ -1739,14 +1768,14 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       final (x, y, z) = _scenePosition(tile, viewport);
       for (final (uri, splats) in sets) {
         final t = hitSplats(
-          splats.data,
+          splats.set.data,
           ray.x - x,
           ray.y - y,
           ray.z - z,
           ray.dx / length,
           ray.dy / length,
           ray.dz / length,
-          bounds: splats.bounds,
+          bounds: splats.set.bounds,
         );
         if (t == null || t >= (nearest?.distance ?? double.infinity)) continue;
         nearest = (

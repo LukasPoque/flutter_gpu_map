@@ -1,10 +1,10 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:flutter_scene/scene.dart' show GaussianSplats;
 import 'package:vector_math/vector_math_64.dart' as v64;
 
 import '../splats/splat_hit.dart';
+import '../splats/splat_set.dart';
 
 /// One mesh of a model, for finding what a line of sight hits: its
 /// triangles in its own coordinates and where it sits in the model.
@@ -109,7 +109,7 @@ class ModelShape {
   final List<ModelShapePart> parts;
 
   /// The Gaussian splats of the model, in its own coordinates.
-  final GaussianSplats? splats;
+  final SplatSet? splats;
 
   /// The box of the model, in its own coordinates.
   late final v64.Vector3 min, max;
