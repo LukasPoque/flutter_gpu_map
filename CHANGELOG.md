@@ -23,6 +23,8 @@
   moment, and two isolates sort all of them instead of one for each tile.
 * On Windows the graphics card gets the next picture before it is done with the
   last one, so it draws up to half as many pictures again.
+* Lines, circles, markers and labels are drawn up to two and a half times as fast
+  on graphics chips from Intel.
 * While the map moves, it is drawn without multisampling where the graphics chip
   is too slow for it and where that helps: a chip in the processor draws Gaussian
   splats three times as fast. A map at rest is drawn in full quality as before.

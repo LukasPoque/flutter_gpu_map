@@ -158,7 +158,8 @@ fragment {
     if (alpha < 0.004) {
       discard;
     }
-    material.base_color = vec4(LabelToLinear(texel.rgb / max(texel.a, 0.0001)), alpha);
+    // Just below 1 for the speed (see flat.fmat).
+    material.base_color = vec4(LabelToLinear(texel.rgb / max(texel.a, 0.0001)), min(alpha, 0.9999));
     PrepareMaterial(material);
   }
 }

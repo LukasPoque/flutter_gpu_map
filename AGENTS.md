@@ -80,7 +80,7 @@ State: version 0.2.0.
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 1403 tests, no GPU and no network needed |
+| Tests | `test/`, 1404 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 | Performance | `benchmark/`: the map measured beside flutter_map (6.12) |
@@ -4177,6 +4177,9 @@ Pass the file with `--dart-define-from-file=../.env`. Rules:
 * A new ground material needs the `globe` and `globe_center` parameters and
   the `GlobeBend` block, or it will not follow the globe. Copy them from
   `raster.fmat` and call `setGlobe` every frame.
+* A blended material writes `min(alpha, 0.9999)`, never an alpha of exactly 1:
+  an Intel UHD chip draws such pixels at less than half the speed (6.12).
+  `materials_test.dart` checks it.
 * A new parameter has to be declared in the `parameters` list of the
   material and set through the material instance; each tile has its own
   instance.
@@ -4306,6 +4309,12 @@ What to know before changing something for speed:
 * On a graphics chip in the processor the GPU is the limit: the pixels
   first (multisampling, 5.2), then the vertices. Count vertices before
   tuning Dart code.
+* What a pixel costs can depend on its value. An Intel UHD chip takes more than
+  twice as long to blend an alpha of exactly 1 than one of 0.9999, whatever the
+  shader does otherwise: 10 000 lines went from 30 to 74 pictures a second, 50 000
+  markers from 37 to 85. The reason is in the chip or its driver and not known;
+  it was found by changing one line of a material at a time. The RTX card draws
+  both alike.
 * A static layer costs the UI thread next to nothing. Keep it so: compare
   by identity first, write only what changed, upload only the streams that
   changed.
@@ -4639,9 +4648,7 @@ shortest complete example, and the store tests in
   metadata. Tiles have no size limit: a broken tile length in a directory
   makes a range request for it (only directories and metadata are limited,
   to 16 MiB). Metadata larger than 16 MiB makes the archive unreadable.
-* **Speed:** measured on Windows only (6.12). On a graphics chip in the processor
-  a thousand lines or a track of 100 000 points are slower than in flutter_map
-  (126 and 123 pictures a second against 165). A vector map with fills that
+* **Speed:** measured on Windows only (6.12). A vector map with fills that
   have no outline, buildings, terrain and the globe are drawn with
   multisampling, which a graphics chip in the processor feels. The first
   frame takes about a second on Windows, while the engine links its

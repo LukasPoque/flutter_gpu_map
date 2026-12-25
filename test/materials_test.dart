@@ -53,6 +53,31 @@ void main() {
     }
   });
 
+  // An Intel graphics chip blends a pixel with an alpha of exactly 1 at less
+  // than half the speed of one with a little less (see flat.fmat).
+  test('blended materials stay just below an alpha of 1', () {
+    final blended = {
+      for (final MapEntry(:key, :value) in _materials.entries)
+        if (value.contains('blending: alpha')) key: value,
+    };
+    expect(
+      blended.keys,
+      unorderedEquals(['flat.fmat', 'label.fmat', 'puck.fmat', 'raster.fmat']),
+    );
+    for (final MapEntry(:key, :value) in blended.entries) {
+      final outputs = RegExp(
+        r'material\.base_color = .*?;',
+        dotAll: true,
+      ).allMatches(value).map((match) => match.group(0));
+      expect(outputs, isNotEmpty, reason: key);
+      expect(
+        outputs,
+        everyElement(contains('min(alpha, 0.9999)')),
+        reason: key,
+      );
+    }
+  });
+
   // The varyings of a material arrive in the fragment stage as half floats
   // where the GPU has them, the texture coordinates of the engine in full.
   test('distances and atlas places reach the fragments in full floats', () {

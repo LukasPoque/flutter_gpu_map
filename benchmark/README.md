@@ -97,29 +97,30 @@ differ by more than 5 % in every run.
 
 | Scene | Count | pictures/s | flutter_map | p99 ms | flutter_map | MB | flutter_map |
 | --- | --: | --: | --: | --: | --: | --: | --: |
-| tiles |  | 170 | 165 | 7.5 | 7.2 | 340 | 247 |
-| markers | 1 000 | 173 | 178 | 7.8 | 7.8 | 347 | 255 |
-| markers | 10 000 | **106** | 55 | 21.6 | 32.6 | 397 | 339 |
-| markers | 50 000 | **39** | 10 | 64.9 | 163.1 | 514 | 628 |
-| circles | 1 000 | 174 | 167 | 7.7 | 7.6 | 351 | 254 |
-| circles | 10 000 | 132 | 122 | 16.6 | 10.5 | 390 | 279 |
-| circles | 50 000 | **57** | 30 | 45.4 | 50.4 | 566 | 365 |
-| moving | 1 000 | 165 | 167 | 7.5 | 7.6 | 351 | 254 |
-| moving | 10 000 | **103** | 47 | 19.3 | 35.6 | 432 | 333 |
-| lines | 100 | 159 | 165 | 12.4 | 7.2 | 355 | 249 |
-| lines | 1 000 | 126 | **165** | 15.6 | 7.8 | 430 | 271 |
-| track | 10 000 | 165 | 165 | 7.7 | 7.6 | 350 | 249 |
-| track | 100 000 | 123 | **165** | 13.5 | 7.8 | 406 | 273 |
-| polygons | 1 000 | **158** | 108 | 12.6 | 18.6 | 518 | 335 |
-| polygons | 10 000 | **45** | 12 | 55.2 | 145.6 | 2174 | 785 |
+| tiles |  | 165 | 167 | 7.6 | 7.3 | 345 | 248 |
+| markers | 1 000 | 165 | 166 | 8.5 | 7.7 | 347 | 280 |
+| markers | 10 000 | **154** | 50 | 12.6 | 35.2 | 389 | 345 |
+| markers | 50 000 | **85** | 10 | 24.8 | 175.9 | 533 | 667 |
+| circles | 1 000 | 164 | 166 | 11.7 | 7.1 | 351 | 253 |
+| circles | 10 000 | 162 | 109 | 12.5 | 12.2 | 384 | 274 |
+| circles | 50 000 | **107** | 37 | 18.0 | 39.6 | 542 | 371 |
+| moving | 1 000 | 165 | 166 | 10.8 | 7.7 | 350 | 255 |
+| moving | 10 000 | **146** | 49 | 12.9 | 36.8 | 432 | 352 |
+| lines | 100 | 164 | 171 | 9.5 | 7.3 | 359 | 251 |
+| lines | 1 000 | 162 | 163 | 12.5 | 7.7 | 440 | 270 |
+| track | 10 000 | 166 | 171 | 7.7 | 7.5 | 355 | 251 |
+| track | 100 000 | 160 | 167 | 12.2 | 8.0 | 400 | 279 |
+| polygons | 1 000 | **147** | 98 | 14.1 | 18.8 | 519 | 327 |
+| polygons | 10 000 | **49** | 11 | 60.3 | 139.8 | 2137 | 775 |
 
 Windows 11, Intel Core i9-11900H, its Intel UHD graphics, 2560 × 1440 pixels
 at 165 Hz (no map can be faster than that), Flutter 3.50.3, flutter_map 8.4.
 The numbers of two runs differ by a few percent, those of flutter_map with
-10 000 circles more: 122 and 163.
+10 000 circles more: between 109 and 163.
 
-Lines and long tracks are faster in flutter_map on this chip. The graphics chip
-is the limit of this map there, the UI thread needs a millisecond.
+With a thousand lines or a track of 100 000 points both maps are at the limit of
+the screen. This map misses one of its refreshes now and then, which is the p99
+of 12 ms.
 
 The numbers here were higher until December 2026. The app had counted frames
 that show the last picture again as new ones, and the second after the camera had
@@ -193,15 +194,15 @@ Everything in view, same computer:
 
 | Scene | Count | pictures/s |
 | --- | --: | --: |
-| markers | 100 000 | 24 |
-| markers | 200 000 | 14 |
-| markers, a tenth as dense (`spread` 10) | 100 000 | 128 |
-| markers in clusters | 100 000 | 176 |
-| moving | 50 000 | 36 |
-| circles | 200 000 | 22 |
-| lines | 10 000 (1 000 000 points) | 31 |
-| track | 1 000 000 | 31 |
-| polygons | 30 000 | 19 (5.1 GB) |
+| markers | 100 000 | 55 |
+| markers | 200 000 | 32 |
+| markers, a tenth as dense (`spread` 10) | 100 000 | 127 |
+| markers in clusters | 100 000 | 174 |
+| moving | 50 000 | 66 |
+| circles | 200 000 | 47 |
+| lines | 10 000 (1 000 000 points) | 74 |
+| track | 1 000 000 | 79 |
+| polygons | 30 000 | 20 (4.9 GB) |
 | splats | 100 000 | 78 |
 | splats | 500 000 | 53 |
 | splats | 1 000 000 | 36 |
