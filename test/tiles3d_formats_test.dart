@@ -3,11 +3,13 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
+import 'package:flutter_gpu_map/src/geometry/feature_query.dart'
+    show pointInPolygon;
 import 'package:flutter_gpu_map/src/tiles3d/cesium_ion.dart';
-import 'package:flutter_gpu_map/src/tiles3d/cutout.dart';
 import 'package:flutter_gpu_map/src/tiles3d/ecef.dart';
 import 'package:flutter_gpu_map/src/tiles3d/tile_content.dart';
 import 'package:flutter_gpu_map/src/tiles3d/tileset.dart';
+import 'package:flutter_gpu_map/src/tiles3d/trim.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -685,7 +687,7 @@ void main() {
       ]);
       final aroundFirst = Float64List.fromList([-1, -1, 3, -1, 3, 3, -1, 3]);
       final nowhere = Float64List.fromList([50, 50, 60, 50, 60, 60, 50, 60]);
-      CutMesh? cut(
+      MeshArrays? cut(
         List<Float64List> polygons, {
         List<int>? indices,
         Float64List? at,
@@ -769,7 +771,7 @@ void main() {
       const corners = [0, 1, 2, 0, 2, 3];
       final middle = Float64List.fromList([40, 40, 60, 40, 60, 60, 40, 60]);
 
-      double areaOf(CutMesh mesh) {
+      double areaOf(MeshArrays mesh) {
         var sum = 0.0;
         for (var i = 0; i < mesh.indices.length; i += 3) {
           final a = mesh.indices[i] * 3, b = mesh.indices[i + 1] * 3;

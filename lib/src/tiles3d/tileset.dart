@@ -682,53 +682,21 @@ class Tile3D {
     northUnitsPerMeter = WebMercator.earthRadius / (along * cosLat);
   }
 
-  // glTF is y-up, 3D Tiles is z-up: (x, y, z) -> (x, -z, y).
-  static final Float64List _yUpToZUp = Float64List(16)
-    ..[0] = 1
-    ..[6] = 1
-    ..[9] = -1
-    ..[15] = 1;
-
-  // The glTF importer mirrors z to enter the engine's left-handed space;
-  // this undoes it, because the tile matrix does the whole conversion.
-  static final Float64List _unmirror = Mat4d.identity()..[10] = -1;
-
-  /// The matrix that takes a model of this tile, as the glTF importer hands
-  /// it over (z mirrored), to the tile's local scene frame.
-  ///
-  /// [toLocal] is [ecefToLocalScene] when the caller has it already.
-  /// [rtcCenter] is the model's offset in the tile's coordinates, [instance]
-  /// the placement of one copy of an instanced model, and [gltfOffset] what was
-  /// taken off the model's root nodes (in its own coordinates). With
-  /// [mirrored] false the model is taken as its file has it.
-  ///
-  /// Everything is multiplied in double precision; the result holds small
-  /// numbers only, which 32 bits keep exactly enough.
+  /// The matrix that takes a model of this tile to its local scene frame; see
+  /// [TileFrame.modelToLocalScene]. [toLocal] is [ecefToLocalScene] when the
+  /// caller has it already.
   Float64List modelToLocalScene({
     Float64List? toLocal,
     List<double>? rtcCenter,
     Float64List? instance,
     List<double>? gltfOffset,
     bool mirrored = true,
-  }) {
-    var matrix = Mat4d.multiply(toLocal ?? ecefToLocalScene, transform);
-    if (rtcCenter != null) {
-      matrix = Mat4d.multiply(
-        matrix,
-        Mat4d.translation(rtcCenter[0], rtcCenter[1], rtcCenter[2]),
-      );
-    }
-    if (instance != null) matrix = Mat4d.multiply(matrix, instance);
-    if (!gltfIsZUp) matrix = Mat4d.multiply(matrix, _yUpToZUp);
-    if (gltfOffset != null) {
-      // What was taken off the model's root nodes, back in full precision.
-      matrix = Mat4d.multiply(
-        matrix,
-        Mat4d.translation(gltfOffset[0], gltfOffset[1], gltfOffset[2]),
-      );
-    }
-    return mirrored ? Mat4d.multiply(matrix, _unmirror) : matrix;
-  }
+  }) => TileFrame(this, toLocal: toLocal).modelToLocalScene(
+    rtcCenter: rtcCenter,
+    instance: instance,
+    gltfOffset: gltfOffset,
+    mirrored: mirrored,
+  );
 
   /// The matrix that takes ECEF meters to this tile's local scene frame:
   /// origin at the bounding-sphere center, `x` east, `y` up, `z` north,
@@ -783,6 +751,77 @@ Tile3D? parseTileset(
     parentAdditive: parentAdditive,
     parent: parent,
   ).._gltfIsZUp = upAxis == null ? null : '$upAxis'.toUpperCase() == 'Z';
+}
+
+/// How the content of a tile gets to its local scene frame. Numbers only, so
+/// it can go to another isolate.
+class TileFrame {
+  /// The way of the content of [tile]. [toLocal] is
+  /// [Tile3D.ecefToLocalScene] when the caller has it already.
+  TileFrame(Tile3D tile, {Float64List? toLocal})
+    : _toScene = Mat4d.multiply(
+        toLocal ?? tile.ecefToLocalScene,
+        tile.transform,
+      ),
+      _gltfIsZUp = tile.gltfIsZUp,
+      projection = tile.isProjected ? tile.projection : null;
+
+  final Float64List _toScene;
+  final bool _gltfIsZUp;
+
+  /// Puts every point where the map has it, for a tile that is
+  /// [Tile3D.isProjected]; null for others.
+  final LocalProjection? projection;
+
+  // glTF is y-up, 3D Tiles is z-up: (x, y, z) -> (x, -z, y).
+  static final Float64List _yUpToZUp = Float64List(16)
+    ..[0] = 1
+    ..[6] = 1
+    ..[9] = -1
+    ..[15] = 1;
+
+  // The glTF importer mirrors z to enter the engine's left-handed space;
+  // this undoes it, because the tile matrix does the whole conversion.
+  static final Float64List _unmirror = Mat4d.identity()..[10] = -1;
+
+  /// The matrix that takes the coordinates of the tile to its local scene
+  /// frame, moved by [rtcCenter] first.
+  Float64List contentToLocalScene({List<double>? rtcCenter}) =>
+      rtcCenter == null
+      ? _toScene
+      : Mat4d.multiply(
+          _toScene,
+          Mat4d.translation(rtcCenter[0], rtcCenter[1], rtcCenter[2]),
+        );
+
+  /// The matrix that takes a model of the tile, as the glTF importer hands
+  /// it over (z mirrored), to the tile's local scene frame.
+  ///
+  /// [rtcCenter] is the model's offset in the tile's coordinates, [instance]
+  /// the placement of one copy of an instanced model, and [gltfOffset] what was
+  /// taken off the model's root nodes (in its own coordinates). With
+  /// [mirrored] false the model is taken as its file has it.
+  ///
+  /// Everything is multiplied in double precision; the result holds small
+  /// numbers only, which 32 bits keep exactly enough.
+  Float64List modelToLocalScene({
+    List<double>? rtcCenter,
+    Float64List? instance,
+    List<double>? gltfOffset,
+    bool mirrored = true,
+  }) {
+    var matrix = contentToLocalScene(rtcCenter: rtcCenter);
+    if (instance != null) matrix = Mat4d.multiply(matrix, instance);
+    if (!_gltfIsZUp) matrix = Mat4d.multiply(matrix, _yUpToZUp);
+    if (gltfOffset != null) {
+      // What was taken off the model's root nodes, back in full precision.
+      matrix = Mat4d.multiply(
+        matrix,
+        Mat4d.translation(gltfOffset[0], gltfOffset[1], gltfOffset[2]),
+      );
+    }
+    return mirrored ? Mat4d.multiply(matrix, _unmirror) : matrix;
+  }
 }
 
 /// Puts points of a large tile where the map has them; see
