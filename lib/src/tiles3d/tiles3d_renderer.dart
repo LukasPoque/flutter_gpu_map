@@ -32,6 +32,7 @@ import 'cutout.dart';
 import 'ecef.dart';
 import 'implicit_tiling.dart';
 import 'mesh_work.dart';
+import 'point_geometry.dart';
 import 'surface.dart' show TileHeights;
 import 'tile_content.dart';
 import 'tile_features.dart';
@@ -82,7 +83,7 @@ class _TileContent {
   final Node holder;
   final copyrights = <String>{};
   final splatSets = <(Uri, GaussianSplats)>[];
-  final pointMaterials = <PreprocessedMaterial>[];
+  final clouds = <(Node, PreprocessedMaterial)>[];
   var bentMaterials = const <PreprocessedMaterial>[];
   var untrimmed = const <(MeshPrimitive, Geometry)>[];
   int cutVersion = -1;
@@ -299,7 +300,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
 
   // The material of point clouds, and the instances of it in loaded tiles.
   Future<FmatTemplate>? _pointTemplate;
-  final _pointMaterials = <Tile3D, List<PreprocessedMaterial>>{};
+  final _clouds = <Tile3D, List<(Node, PreprocessedMaterial)>>{};
 
   Tile3D? _root;
   String? _copyright;
@@ -432,7 +433,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     _schemas.clear();
     _trimming.clear();
     _untrimmed.clear();
-    _pointMaterials.clear();
+    _clouds.clear();
     _splatSets.clear();
     _softTiles.clear();
     _bentMaterials.clear();
@@ -1104,10 +1105,11 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       tile.node!
         ..visible = true
         ..position = Vector3(x, y, z);
-      final points = _pointMaterials[tile];
+      final points = _clouds[tile];
       if (points != null) {
-        for (final material in points) {
+        for (final (node, material) in points) {
           material.parameters
+            ..setMat4('cloud_transform', node.globalTransform)
             ..setFloat('point_size', layer.pointSize)
             ..setFloat('units_per_pixel', viewport.unitsPerPixel)
             ..setFloat('camera_distance', viewport.distance)
@@ -1330,8 +1332,8 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       ..lastUsedFrame = _frame;
     _loaded.add(tile);
     if (content.untrimmed.isNotEmpty) _untrimmed[tile] = content.untrimmed;
-    if (content.pointMaterials.isNotEmpty) {
-      _pointMaterials[tile] = content.pointMaterials;
+    if (content.clouds.isNotEmpty) {
+      _clouds[tile] = content.clouds;
     }
     if (content.bentMaterials.isNotEmpty) {
       _bentMaterials[tile] = content.bentMaterials;
@@ -1457,8 +1459,9 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     final template = await (_pointTemplate ??= FmatTemplate.load('points'));
     for (final points in parts.points) {
       final material = template.create();
-      content.pointMaterials.add(material);
-      content.holder.add(_pointsNode(points, material));
+      final node = _pointsNode(points, material);
+      content.clouds.add((node, material));
+      content.holder.add(node);
     }
   }
 
@@ -1493,7 +1496,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   }
 
   /// A node that draws [points].
-  static Node _pointsNode(PointMesh points, PreprocessedMaterial material) {
+  static Node _pointsNode(PackedPoints points, PreprocessedMaterial material) {
     final transform = points.transform;
     return Node(
         name: 'points',
@@ -1502,16 +1505,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
             : Matrix4.fromFloat32List(transform),
       )
       ..frustumCulled = false
-      ..mesh = Mesh(
-        MeshGeometry.fromArrays(
-          positions: points.positions,
-          normals: points.corners,
-          colors: points.colors,
-          indices: points.indices,
-          retainCpuData: false,
-        ),
-        material,
-      );
+      ..mesh = Mesh(PointGeometry(points.points), material);
   }
 
   /// Reports that [what] of [tile] failed with [error], the first time it
@@ -1594,7 +1588,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
         ..state = Tile3DState.unloaded;
       _loaded.remove(tile);
       _untrimmed.remove(tile);
-      _pointMaterials.remove(tile);
+      _clouds.remove(tile);
       _splatSets.remove(tile);
       _softTiles.remove(tile);
       _bentMaterials.remove(tile);
