@@ -147,7 +147,8 @@ fragment {
     if (alpha < 0.004) {
       discard;
     }
-    material.base_color = vec4(RasterToLinear(texel.rgb), alpha);
+    // Just below 1 for the speed (see flat.fmat).
+    material.base_color = vec4(RasterToLinear(texel.rgb), min(alpha, 0.9999));
     PrepareMaterial(material);
   }
 }
