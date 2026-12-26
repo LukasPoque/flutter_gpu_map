@@ -78,7 +78,7 @@ class _Slot {
   }
 
   final Node node = Node(name: 'image overlay tile');
-  final PreprocessedMaterial material;
+  final FmatMaterial material;
 
   /// The terrain surface the node's mesh follows; null for the flat quad.
   TerrainGrid? grid;

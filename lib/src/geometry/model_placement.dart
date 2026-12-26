@@ -9,10 +9,9 @@ import '../geo/web_mercator.dart';
 /// Where a 3D model stands in one view of the map, and how it is turned
 /// and sized: the transform from the model's own coordinates to the scene.
 ///
-/// The model's coordinates are those the glTF importer of `flutter_scene`
-/// hands over: meters, `+y` up, the front of the model (glTF's `+z`) at
-/// `-z`, because the importer mirrors `z` into the engine's left-handed
-/// space.
+/// The model's coordinates are those of glTF: meters, `+y` up, the front of
+/// the model at `+z` and its left at `+x`. That is a right-handed space and
+/// the scene of the map is not, so the transform mirrors.
 class ModelPlacement {
   ModelPlacement._({
     required this.matrix,
@@ -60,21 +59,21 @@ class ModelPlacement {
 
 /// The turn of a model: [heading] degrees clockwise from north, its front
 /// raised by [pitch] degrees and leaning [roll] degrees to its right, from
-/// the model's coordinates (front at `-z`) to the scene (`x` east, `y` up,
-/// `z` north).
+/// the model's coordinates (front at `+z`, left at `+x`) to the scene (`x`
+/// east, `y` up, `z` north).
 v64.Matrix3 modelOrientation({
   double heading = 0,
   double pitch = 0,
   double roll = 0,
 }) {
   const radians = math.pi / 180;
-  // Turned half around, the front faces north (+z), the right side east.
-  // Then, in the model's own axes: the roll about its front, the pitch
-  // about its right side, the heading about the vertical.
+  // The front faces north (+z); mirrored, the right side is east. Then, in
+  // the model's own axes: the roll about its front, the pitch about its
+  // right side, the heading about the vertical.
   return v64.Matrix3.rotationY(heading * radians)
     ..multiply(v64.Matrix3.rotationX(-pitch * radians))
     ..multiply(v64.Matrix3.rotationZ(-roll * radians))
-    ..multiply(v64.Matrix3.rotationY(math.pi));
+    ..multiply(v64.Matrix3.identity()..setEntry(0, 0, -1));
 }
 
 /// Where a model stands in [viewport]: the origin of the model at

@@ -68,10 +68,16 @@ vertex {
     return mix(p, on, t);
   }
 
+  // From the engine's world to the coordinates of the map, and back: they
+  // are mirror images of each other.
+  vec3 Mirrored(vec3 p) {
+    return vec3(p.xy, -p.z);
+  }
+
   void Vertex(inout VertexInputs vertex) {
     vec2 side;
-    vertex.world_position =
-        GlobeBend(vertex.world_position, vertex.camera_position, side);
+    vertex.world_position = Mirrored(GlobeBend(
+        Mirrored(vertex.world_position), Mirrored(vertex.camera_position), side));
     globe_side = side;
     vertex.world_normal = vec3(0.0, 1.0, 0.0);
     float distance_to_camera =

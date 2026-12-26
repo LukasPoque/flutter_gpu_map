@@ -82,14 +82,22 @@ vertex {
     return mix(p, on, t);
   }
 
+  // From the engine's world to the coordinates of the map, and back: they
+  // are mirror images of each other.
+  vec3 Mirrored(vec3 p) {
+    return vec3(p.xy, -p.z);
+  }
+
   void Vertex(inout VertexInputs vertex) {
     // The label stands where its place is on the globe.
     vec2 side;
-    vec3 anchor = GlobeBend(vertex.world_position, vertex.camera_position, side);
+    vec3 eye = Mirrored(vertex.camera_position);
+    vec3 anchor = GlobeBend(Mirrored(vertex.world_position), eye, side);
     globe_side = side;
     vec2 corner = vertex.normal.xy;
     float kind = vertex.normal.z;
     vec2 dir = vertex.tangent.xy;
+    vec3 corner_position;
     if (kind > 0.5 && kind < 1.5) {
       // On the ground, along the line, never upside down.
       vec3 along = vec3(dir.x, 0.0, dir.y);
@@ -97,7 +105,7 @@ vertex {
         along = -along;
       }
       vec3 across = vec3(-along.z, 0.0, along.x);
-      vertex.world_position = anchor +
+      corner_position = anchor +
           (along * corner.x + across * corner.y) * material_params.units_per_pixel;
     } else if (kind > 1.5 && (kind < 2.5 || kind > 3.5)) {
       // On the ground, turned with the map (2) or with the screen (4), as
@@ -108,12 +116,12 @@ vertex {
         top = right * dir.x + vec3(-right.z, 0.0, right.x) * dir.y;
       }
       vec3 side = vec3(top.z, 0.0, -top.x);
-      vertex.world_position = anchor +
+      corner_position = anchor +
           (side * corner.x + top * corner.y) * material_params.units_per_pixel;
     } else {
       // Facing the screen. Distant labels shrink half as fast as the map
       // around them, so they stay readable without crowding the horizon.
-      float depth = dot(anchor - vertex.camera_position, material_params.view_direction);
+      float depth = dot(anchor - eye, material_params.view_direction);
       float scale = material_params.units_per_pixel *
           (0.5 * depth / material_params.camera_distance + 0.5);
       vec2 up = dir;
@@ -128,10 +136,11 @@ vertex {
       }
       vec2 turned = vec2(corner.x * up.y + corner.y * up.x,
                          corner.y * up.y - corner.x * up.x);
-      vertex.world_position = anchor +
+      corner_position = anchor +
           (material_params.camera_right * turned.x +
            material_params.camera_up * turned.y) * scale;
     }
+    vertex.world_position = Mirrored(corner_position);
     vertex.world_normal = vec3(0.0, 1.0, 0.0);
   }
 }

@@ -75,12 +75,12 @@ State: version 0.2.0.
 
 | | |
 | --- | --- |
-| Flutter | 3.47 or newer (developed on 3.50.1 stable, Dart 3.14) |
-| Engine | `flutter_scene` ^0.24.6 |
+| Flutter | 3.47.6 or newer (developed on 3.50.1 stable, Dart 3.14) |
+| Engine | `flutter_scene` ^0.25.1, and its parts `scene3d` and `scene_core` for what it does not hand on |
 | Other dependencies | `http`, `path_provider`, `vector_math`, `hooks` |
 | Public API | `lib/flutter_gpu_map.dart` (exports from `lib/src/`) |
 | Shaders | `assets/materials/*.fmat`, compiled by `hook/build.dart` at build time |
-| Tests | `test/`, 1418 tests, no GPU and no network needed |
+| Tests | `test/`, 1423 tests, no GPU and no network needed |
 | CI, releases | `.github/workflows/`: checks on every push, the web demo, publishing a tag to pub.dev |
 | Example app | `example/` |
 | Performance | `benchmark/`: the map measured beside flutter_map (6.12) |
@@ -174,6 +174,7 @@ Where things are, by task:
 | Camera math, hit-testing, tile cover | `lib/src/camera/map_viewport.dart` |
 | Animations, `flyTo`, drag and zoom anchors | `lib/src/camera/map_controller.dart` |
 | Globe shape and bend | `lib/src/camera/map_globe.dart`, `GlobeBend` in the materials |
+| Between the coordinates of the map and the engine's world | `lib/src/render/world_space.dart`, `Mirrored` in the materials |
 | Sky and haze | `lib/src/widgets/map_sky.dart`, `_updateSky` in `gpu_map.dart` |
 | Heatmap | `lib/src/geometry/heatmap.dart`, `lib/src/layers/heatmap_layer.dart` |
 | Style documents as map layers | `readDocument` in `lib/src/style/style_json.dart` |
@@ -234,7 +235,7 @@ Where things are, by task:
 
 ### 4.1 Setup
 
-Requires Flutter 3.47 or newer.
+Requires Flutter 3.47.6 or newer.
 
 ```sh
 flutter pub add flutter_gpu_map
@@ -1234,6 +1235,12 @@ class _NodeRenderer extends MapLayerRenderer<NodeLayer> {
   }
 }
 ```
+
+`transformAt` puts a model made for flutter_scene on the map: a mesh, or an
+imported glTF file, with `+x` east, `+y` up and `+z` south at heading 0. The
+positions a renderer gives its nodes itself are those of the map's scene,
+where `+z` is north (5.1); a mesh made in them (corners from
+`latLngToScene`) needs no more than a position.
 
 What a renderer can use:
 
@@ -2642,6 +2649,13 @@ The callbacks get the model as the layer has it at the time.
   origin (a floating origin), which keeps coordinates small enough for
   32-bit floats at any zoom. Because the origin moves with the camera, every
   renderer sets the position of its nodes again in `frame`.
+* **The engine's world:** right-handed since flutter_scene 0.25, while scene
+  space is left-handed: north is `-z` there. All layers are under one node
+  that mirrors `z` (`mapRoot` in `render/world_space.dart`), so nothing in the
+  package but these has to know: the camera (`sceneCameraOf`), the sun, the
+  sky (`Scene.environmentTransform`), the line of sight cast through models
+  (`Tiles3DRenderer.hitTest`), the view-dependent colors of splats
+  (`placeSplats`) and the materials (6.7).
 * **Mercator stretch:** one scene unit is one Mercator meter, which is
   `1 / cos(latitude)` real meters. Heights and models built in real meters
   are scaled accordingly (`MapViewport.transformAt` does it).
@@ -3784,11 +3798,10 @@ on; `GltfResources` keeps the first failure and throws it after the
 import, so the model fails as a whole: reported once, and tried again
 with the growing delay when it was a download (an `http.ClientException`).
 The importer's warnings are not printed once a file failed.
-`LoadedModel.of` walks the node tree the importer made, from its root
-(which mirrors `z` into the engine's left-handed space), and takes for
-every mesh primitive its geometry, its material and its transform in the
-model, and the corners and triangles of its geometry for hits
-(`ModelShape`, `geometry/model_shape.dart`). A metal material (a
+`LoadedModel.of` walks the node tree the importer made, from its root,
+and takes for every mesh primitive its geometry, its material and its
+transform in the model, and the corners and triangles of its geometry for
+hits (`ModelShape`, `geometry/model_shape.dart`). A metal material (a
 `metallicFactor` above 0, as glTF has by default) gets flutter_scene's
 studio environment to reflect, because the map's even light has nothing
 to mirror and would leave metal black.
@@ -3824,9 +3837,9 @@ GPU) does the placing: the place in the scene (`latLngToScene`), the
 height of the ground there (`sceneHeightAt`, terrain or a 3D Tiles
 ground; 0 for `AltitudeMode.sea`) plus the altitude times the
 exaggeration, in scene units (`1 / metersPerUnit`), and the turn
-(`modelOrientation`): half a turn about `y` first, which puts the
-importer's front (`-z`) to the north, then roll about the front, pitch
-about the right side and heading about the vertical. The scale is the
+(`modelOrientation`): mirrored in `x` first, since glTF is right-handed and
+the scene is not, which leaves the front (`+z`) in the north, then roll about
+the front, pitch about the right side and heading about the vertical. The scale is the
 Mercator stretch times `scale`; with `minPixelSize` it grows until the
 model's longest side covers that many pixels at the depth of its origin
 (units per pixel grow with depth: `depth × unitsPerPixel / distance`). On
@@ -3877,7 +3890,8 @@ them on the map and sorts them from back to front:
   direction of the view (`splatHarmonics`) are turned with it.
 * `packed_splats.dart` packs the numbers for the GPU, drops splats that are NaN
   or infinite, and cuts the harmonics to what a texture holds, at most degree 2.
-  It and `splat_set.dart` are the only files that use internals of the engine.
+  It, `splat_set.dart` and `splat_sorter.dart` are the only files here that use
+  internals of the engine.
 * `splat_ground.dart` (`splatGround`) finds the ground of a scan, for the layers
   below it (5.9).
 * `splat_hit.dart` (`hitSplats`) casts a line of sight through the
@@ -3894,7 +3908,9 @@ them on the map and sorts them from back to front:
   a new order when that turned by about a degree. It draws nothing before the
   first order is there, and calls `onOrdered` when a new one is, which asks the
   map for a frame. A renderer whose splats wait for an order is `isLoading`, so
-  a map at rest shows the last order and `MapRendered` waits for it.
+  a map at rest shows the last order and `MapRendered` waits for it. The same
+  goes for splats that are still on their way to the GPU (`SplatSet.isOnGpu`):
+  the engine draws none of them before their textures have landed.
 
 In a tileset the splats of a tile are one node each, under the selection,
 stand-ins and eviction of 5.9; tiles out of view are dropped earlier when
@@ -3907,7 +3923,7 @@ turn the harmonics with a node, so their splats are read without them
 
 ### 6.1 Setup
 
-Install Flutter 3.47 or newer (stable works), then:
+Install Flutter 3.47.6 or newer (stable works), then:
 
 ```sh
 flutter pub get
@@ -4016,7 +4032,8 @@ Also: retries (`retry_test.dart`), what the renderers load and when they try
 again, with a fake server (`renderer_loading_test.dart`,
 `terrain_loading_test.dart`, `tiles3d_loading_test.dart`), addresses and the
 server a key goes to (`tile_uri_test.dart`), rules that hold for all
-materials (`materials_test.dart`), the points left out of own data and their
+materials (`materials_test.dart`), the mirror between the map and the engine
+(`world_space_test.dart`), the points left out of own data and their
 error (`simplified_data_test.dart`) and when the map is drawn with
 multisampling (`edge_smoothing_test.dart`, `motion_smoothing_test.dart`). The
 work on 3D tiles in isolates (`mesh_work_test.dart`), the layout of points
@@ -4184,7 +4201,10 @@ Pass the file with `--dart-define-from-file=../.env`. Rules:
 * Edit the `.fmat` file and run the example. Compile errors show in the
   output of `flutter run` / `flutter build`, not in `flutter test`.
 * A vertex stage may rewrite `vertex.world_position`; that is how lines get
-  their width, labels face the screen and the globe bends.
+  their width, labels face the screen and the globe bends. It gets the corner
+  and `vertex.camera_position` in the engine's world, where north is `-z`.
+  `Mirrored` takes them to the coordinates of the map and the result back; the
+  parameters are in those of the map. `materials_test.dart` checks it.
 * `depth_test` is a setting of the translucent pass only. An opaque material
   with it is rejected at build time.
 * Opaque draws are sorted by `Node.renderOrder`, translucent ones are drawn
@@ -4595,7 +4615,7 @@ shortest complete example, and the store tests in
   from an address, whether or not a model stands in the region.
 * **Gaussian splats:** a file or a tile holds at most 4 194 304 splats (one
   texture of the engine); a larger one fails with a `MapLoadError`. Flutter
-  GPU has no compute shaders, so splats are sorted on the CPU, and their order
+  GPU has no compute shaders up to Flutter 3.50, so splats are sorted on the CPU, and their order
   follows a turning view some frames late. SPZ version 4, compressed `.ply` files (of
   PlayCanvas), `.sog`, `.ksplat` and splat extensions of glTF other than the
   two in 4.8 are not read. `KHR_gaussian_splatting_compression_spz_2` is a
@@ -4673,8 +4693,8 @@ shortest complete example, and the store tests in
 * **Speed:** measured on Windows only (6.12). A vector map with fills that
   have no outline, buildings, terrain and the globe are drawn with
   multisampling, which a graphics chip in the processor feels. The first
-  frame takes about a second on Windows, while the engine links its
-  shaders. The map takes about 90 MB more memory than flutter_map.
+  frame takes about 0.6 seconds on Windows, while the engine links its
+  shaders (5.2). The map takes about 90 MB more memory than flutter_map.
 * **Buildings:** `ExtrusionStyle.opacity` only shows (above 0) or hides
   them. **Point clouds** are not cut by the tilesets above them.
 * **Not verified by hand:** pinch, twist and two-finger tilt with real

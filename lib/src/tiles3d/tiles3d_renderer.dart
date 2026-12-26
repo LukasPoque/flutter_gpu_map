@@ -22,6 +22,7 @@ import '../render/fmat_template.dart';
 import '../render/globe_parameters.dart';
 import '../render/model_renderer.dart' show ModelRenderer;
 import '../render/retry.dart';
+import '../render/world_space.dart';
 import '../splats/gltf_splats.dart';
 import '../splats/splat_ground.dart' show PlacedSplats;
 import '../splats/splat_hit.dart';
@@ -84,8 +85,8 @@ class _TileContent {
   final Node holder;
   final copyrights = <String>{};
   final splatSets = <(Uri, OrderedSplats)>[];
-  final clouds = <(Node, PreprocessedMaterial)>[];
-  var bentMaterials = const <PreprocessedMaterial>[];
+  final clouds = <(Node, FmatMaterial)>[];
+  var bentMaterials = const <FmatMaterial>[];
   var untrimmed = const <(MeshPrimitive, Geometry)>[];
   int cutVersion = -1;
   TileHeights? heights;
@@ -285,7 +286,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   // The material that bends large tiles onto the globe, and the instances
   // of it in loaded tiles.
   Future<FmatTemplate>? _globeTemplate;
-  final _bentMaterials = <Tile3D, List<PreprocessedMaterial>>{};
+  final _bentMaterials = <Tile3D, List<FmatMaterial>>{};
 
   // The splats in loaded tiles, each with the file they came in.
   final _splatSets = <Tile3D, List<(Uri, OrderedSplats)>>{};
@@ -316,7 +317,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
 
   // The material of point clouds, and the instances of it in loaded tiles.
   Future<FmatTemplate>? _pointTemplate;
-  final _clouds = <Tile3D, List<(Node, PreprocessedMaterial)>>{};
+  final _clouds = <Tile3D, List<(Node, FmatMaterial)>>{};
 
   Tile3D? _root;
   String? _copyright;
@@ -394,12 +395,17 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   bool get hasUnseen => _unseen.isNotEmpty;
 
   /// The nodes of models that were loaded while the layer [isHidden], about
-  /// [bytes] of them, at least one. Each is told once.
+  /// [bytes] of them, at least one. Each is told once, and splats only when
+  /// they have arrived on the GPU: they are not drawn before.
   List<Node> takeUnseen(int bytes) {
     final nodes = <Node>[];
     var sum = 0;
-    while (_unseen.isNotEmpty && sum < bytes) {
-      final tile = _unseen.removeLast();
+    for (var i = _unseen.length - 1; i >= 0 && sum < bytes; i--) {
+      final tile = _unseen[i];
+      if ((_splatSets[tile] ?? _noSplats).any((each) => !each.$2.set.isOnGpu)) {
+        continue;
+      }
+      _unseen.removeAt(i);
       final holder = tile.node;
       if (holder == null) continue;
       nodes.add(holder);
@@ -914,7 +920,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   Material _bendable(
     Material original,
     FmatTemplate template,
-    List<PreprocessedMaterial> bent,
+    List<FmatMaterial> bent,
   ) {
     if (original is! UnlitMaterial) return original;
     final material = template.create();
@@ -1297,8 +1303,8 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
       }
       // The map is asked for a frame when one of them is done.
     }
-    // The splats have to be in the order of this view, which a sort has ready
-    // some frames later.
+    // The splats have to be on the GPU and in the order of this view, which a
+    // sort has ready some frames later.
     var isSorting = false;
     for (final tile in _visible) {
       for (final (_, splats) in _splatSets[tile] ?? _noSplats) {
@@ -1309,6 +1315,10 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
           within: isHidden ? _hiddenView : null,
         );
         isSorting |= splats.isSorting;
+        if (!splats.set.isOnGpu) {
+          isSorting = true;
+          _requestFrame();
+        }
       }
     }
     _loading =
@@ -1648,7 +1658,7 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
   }
 
   /// A node that draws [points].
-  static Node _pointsNode(PackedPoints points, PreprocessedMaterial material) {
+  static Node _pointsNode(PackedPoints points, FmatMaterial material) {
     final transform = points.transform;
     return Node(
         name: 'points',
@@ -1801,8 +1811,8 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
     final hit = raycastNode(
       node,
       Ray.originDirection(
-        Vector3(ray.x, ray.y, ray.z),
-        Vector3(ray.dx, ray.dy, ray.dz),
+        toWorld(ray.x, ray.y, ray.z),
+        toWorld(ray.dx, ray.dy, ray.dz),
       ),
       // Points are corners without an area until the shader spreads them.
       where: (node) => !_isCloud(node),
@@ -1847,7 +1857,8 @@ class Tiles3DRenderer extends MapLayerRenderer<Tiles3DLayer> {
 
     // A tile behind finer ones is drawn further away than it is.
     final times = _selection.behind[tile] ?? 1;
-    final at = hit.worldPoint;
+    final Vector3(x: px, y: py, z: pz) = hit.worldPoint;
+    final at = toWorld(px, py, pz);
     final (x, y, z) = movedBehind(viewport, at.x, at.y, at.z, 1 / times);
     return _hitAt(
       viewport,

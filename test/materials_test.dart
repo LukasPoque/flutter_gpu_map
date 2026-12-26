@@ -45,6 +45,42 @@ void main() {
     }
   });
 
+  // Their arithmetic is in the coordinates of the map, where north is +z; the
+  // engine hands them its own world, where it is -z.
+  test('places are mirrored between the engine and the map', () {
+    for (final MapEntry(:key, :value) in _materials.entries) {
+      final stage = value.substring(value.indexOf('void Vertex('));
+      // It moves the corners up and down only.
+      if (key == 'extrusion.fmat') {
+        expect(stage, contains('vertex.world_position.y -='));
+        expect(stage, isNot(matches(r'world_position\.(x|z)')));
+        continue;
+      }
+      expect(value, contains('return vec3(p.xy, -p.z);'), reason: key);
+      final places = RegExp(r'vertex\.(world|camera)_position(?! =)')
+          .allMatches(stage)
+          .map((match) {
+            final from = match.start;
+            return stage.substring(from - 9, from);
+          });
+      for (final before in places) {
+        // A distance is the same in both.
+        expect(
+          before,
+          anyOf(endsWith('Mirrored('), endsWith('length('), endsWith(' - ')),
+          reason: key,
+        );
+      }
+      expect(
+        RegExp(
+          r'vertex\.world_position =\s*Mirrored\(',
+        ).allMatches(stage).length,
+        'vertex.world_position ='.allMatches(stage).length,
+        reason: key,
+      );
+    }
+  });
+
   test('every material lists its vertex streams', () {
     for (final MapEntry(:key, :value) in _materials.entries) {
       final head = value.substring(0, value.indexOf('material {'));

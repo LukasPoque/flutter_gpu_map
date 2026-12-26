@@ -490,9 +490,13 @@ class MapViewport {
     );
   }
 
-  /// The scene transform that puts a model built in meters, with `+y` up,
-  /// at [position]: [altitude] meters above the ground, turned [heading]
-  /// degrees clockwise and enlarged [scale] times.
+  /// The scene transform that puts a model built in meters at [position]:
+  /// [altitude] meters above the ground, turned [heading] degrees clockwise
+  /// and enlarged [scale] times.
+  ///
+  /// The model has `+x` east, `+y` up and `+z` south at heading 0. That is
+  /// the right-handed space of flutter_scene and of glTF files, whose front
+  /// (`+z`) so faces south.
   ///
   /// Scene units are Mercator meters, which are shorter than ground meters
   /// away from the equator; the transform compensates for that, so a 10 m
@@ -518,7 +522,7 @@ class MapViewport {
       ..scaleByDouble(
         scale * unitsPerMeter,
         scale * unitsPerMeter,
-        scale * unitsPerMeter,
+        -scale * unitsPerMeter,
         1,
       );
   }

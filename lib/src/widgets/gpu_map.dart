@@ -28,6 +28,7 @@ import '../layers/map_layer.dart';
 import '../render/color_space.dart';
 import '../render/fmat_template.dart';
 import '../render/globe_parameters.dart';
+import '../render/world_space.dart';
 import '../layers/vector_tile_layer.dart';
 import '../terrain/map_terrain.dart';
 import '../terrain/terrain_provider.dart';
@@ -268,11 +269,14 @@ class _GpuMapState extends State<GpuMap>
 
   // The body of the globe: the land of a vector map and the caps at the
   // poles. Shown while the map is bent.
+  /// What everything on the map is under, in the coordinates of the map.
+  final Node _root = mapRoot();
+
   final Node _globeNode = Node(name: 'globe')
     ..frustumCulled = false
     ..renderOrder = -1000000
     ..visible = false;
-  PreprocessedMaterial? _globeMaterial;
+  FmatMaterial? _globeMaterial;
 
   // The sky. The engine's gradient sky is the built-in one, and what a sky
   // of the app's own gives way to while the map turns into a globe.
@@ -343,7 +347,7 @@ class _GpuMapState extends State<GpuMap>
     var terrain = _terrain;
     if (wanted == null) {
       if (terrain == null) return;
-      scene.remove(terrain.node);
+      _root.remove(terrain.node);
       terrain.dispose();
       _terrain = null;
     } else if (terrain == null) {
@@ -355,7 +359,7 @@ class _GpuMapState extends State<GpuMap>
         },
         httpClient: widget.cache?.client,
       );
-      scene.add(terrain.node);
+      _root.add(terrain.node);
       terrain.load();
     } else {
       terrain.config = wanted;
@@ -403,7 +407,7 @@ class _GpuMapState extends State<GpuMap>
       }
       final terrain = _terrain;
       if (terrain != null) {
-        _scene?.remove(terrain.node);
+        _root.remove(terrain.node);
         terrain.dispose();
         _terrain = null;
       }
@@ -455,11 +459,14 @@ class _GpuMapState extends State<GpuMap>
     // shaded from, with ambient + sun adding up to the surface's own color.
     scene.environment = EnvironmentMap.constantDiffuse(Vector3.all(0.45));
     scene.directionalLight = DirectionalLight(
-      direction: Vector3(0.45, -0.75, 0.5),
+      direction: toWorld(0.45, -0.75, 0.5),
       intensity: 1.9,
     );
     _scene = scene;
-    scene.add(_globeNode);
+    // Skies are made with the north of the map.
+    scene.environmentTransform = skyTurn();
+    scene.add(_root);
+    _root.add(_globeNode);
     _loadGlobe();
   }
 
@@ -515,8 +522,8 @@ class _GpuMapState extends State<GpuMap>
       for (var i = 0; i < columns; i++) {
         final v = j * side + i;
         indices
-          ..addAll([v, v + 1, v + side + 1])
-          ..addAll([v, v + side + 1, v + side]);
+          ..addAll([v, v + side + 1, v + 1])
+          ..addAll([v, v + side, v + side + 1]);
       }
     }
     return MeshGeometry.fromArrays(
@@ -562,15 +569,15 @@ class _GpuMapState extends State<GpuMap>
       _remove(_renderers.removeLast());
     }
     // Scene order follows layer order.
-    _inScene.forEach(scene.remove);
+    _inScene.forEach(_root.remove);
     _inScene
       ..clear()
       ..addAll(_renderers.map((r) => r.node));
-    _inScene.forEach(scene.add);
+    _inScene.forEach(_root.add);
   }
 
   void _remove(MapLayerRenderer renderer) {
-    if (_inScene.remove(renderer.node)) _scene?.remove(renderer.node);
+    if (_inScene.remove(renderer.node)) _root.remove(renderer.node);
     renderer.dispose();
   }
 

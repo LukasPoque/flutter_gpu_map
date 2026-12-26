@@ -65,8 +65,8 @@ class _Slot {
 
   final Node node = Node(name: 'contours');
   final Node labelNode = Node(name: 'contour heights');
-  final PreprocessedMaterial material;
-  final PreprocessedMaterial labelMaterial;
+  final FmatMaterial material;
+  final FmatMaterial labelMaterial;
   final Vector4 clip = Vector4(0, 0, 1, 1);
 
   /// The heights [labelNode] draws.

@@ -2,9 +2,10 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 import 'package:flutter_gpu_map/src/camera/scene_camera.dart';
+import 'package:flutter_gpu_map/src/render/world_space.dart';
+import 'package:flutter_scene/scene.dart' show Size2D;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:vector_math/vector_math.dart' show Vector3;
 
 void main() {
   const size = Size(800, 600);
@@ -151,19 +152,19 @@ void main() {
         );
         final camera = sceneCameraOf(viewport, near: 1, far: 1e6);
         final center = camera.worldToScreen(
-          Vector3(0, viewport.centerElevation, 0),
-          size,
+          toWorld(0, viewport.centerElevation, 0),
+          Size2D(size.width, size.height),
         )!;
-        expect(center.dx, closeTo(middle.dx, 1e-3));
-        expect(center.dy, closeTo(middle.dy, 1e-3));
+        expect(center.x, closeTo(middle.dx, 1e-3));
+        expect(center.y, closeTo(middle.dy, 1e-3));
         // Any other ground point too.
         final ground = viewport.screenToScene(const Offset(700, 80))!;
         final drawn = camera.worldToScreen(
-          Vector3(ground.x, ground.y, ground.z),
-          size,
+          toWorld(ground.x, ground.y, ground.z),
+          Size2D(size.width, size.height),
         )!;
-        expect(drawn.dx, closeTo(700, 1e-3));
-        expect(drawn.dy, closeTo(80, 1e-3));
+        expect(drawn.x, closeTo(700, 1e-3));
+        expect(drawn.y, closeTo(80, 1e-3));
       }
     });
   });

@@ -6,9 +6,11 @@ import 'package:flutter_scene/scene.dart';
 // them here instead of a file they loaded themselves is not all in the public
 // API. This file is the only place that reaches for it.
 // ignore_for_file: implementation_imports, invalid_use_of_internal_member
-import 'package:flutter_scene/src/geometry/splat_geometry.dart';
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu;
-import 'package:flutter_scene/src/material/splat_material.dart';
+import 'package:scene3d/src/geometry/splat_geometry.dart';
+import 'package:scene3d/src/material/splat_material.dart';
+import 'package:scene3d/src/render/frame_transients.dart'
+    show markUpload, uploadHasLanded;
+import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:vector_math/vector_math.dart' show Aabb3, Vector3;
 
 import 'packed_splats.dart';
@@ -53,6 +55,11 @@ class SplatSet {
   void upload() {
     if (_hasGpu) _textures.upload();
   }
+
+  /// Whether the splats have arrived on the GPU, to which they are given if
+  /// they were not yet. The engine draws none of them before, so a map that
+  /// waits for them has to ask for another frame.
+  bool get isOnGpu => !_hasGpu || _textures.texturesLanded;
 
   static final bool _hasGpu = () {
     try {
@@ -186,7 +193,7 @@ class OrderedSplats extends SplatGeometry {
 
   @override
   void draw(pass, {instanceCount = 1}) {
-    if (_orders[_shown] == null) return;
+    if (_orders[_shown] == null || !set._textures.texturesLanded) return;
     pass.drawIndexed(6, instanceCount: isWarmingUp ? 1 : set.count);
   }
 }
@@ -236,6 +243,15 @@ class _Textures implements GaussianSplats {
     return _harmonics;
   }
 
+  // What tells whether the graphics card has the textures.
+  int _upload = 0;
+
+  @override
+  bool get texturesLanded {
+    upload();
+    return uploadHasLanded(_upload);
+  }
+
   void upload() {
     final packed = _packed;
     if (packed == null) return;
@@ -254,6 +270,7 @@ class _Textures implements GaussianSplats {
       );
     }
     _packed = null;
+    _upload = markUpload();
   }
 
   static gpu.Texture _texture(

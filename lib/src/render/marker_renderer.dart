@@ -48,7 +48,7 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
   final MarkerSet _set = MarkerSet();
   final LayerLabels _labels = LayerLabels();
 
-  PreprocessedMaterial? _material;
+  FmatMaterial? _material;
   bool _materialFailed = false;
   MeshGeometry? _geometry;
 
@@ -415,7 +415,7 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
 
   /// Gives [material] the picture of [atlas], made into a texture the first
   /// time.
-  void _bind(PreprocessedMaterial material, MarkerAtlas atlas) {
+  void _bind(FmatMaterial material, MarkerAtlas atlas) {
     if (_texture case (final bound, _) when identical(bound, atlas)) return;
     final texture = Texture2D.fromPixels(
       atlas.pixels,
@@ -438,7 +438,7 @@ class MarkerRenderer extends MapLayerRenderer<MarkerLayer> {
   }
 
   /// Sends what changed in the set to the GPU.
-  void _upload(PreprocessedMaterial material) {
+  void _upload(FmatMaterial material) {
     final set = _set;
     final quads = set.quads;
     final geometry = _geometry;

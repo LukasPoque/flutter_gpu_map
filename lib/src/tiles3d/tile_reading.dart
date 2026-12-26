@@ -64,7 +64,6 @@ Future<TileSplats?> readSplats(
     frame.modelToLocalScene(
       rtcCenter: model.rtcCenter,
       gltfOffset: model.gltfOffset,
-      mirrored: false,
     ),
     project: frame.projection?.project,
   );

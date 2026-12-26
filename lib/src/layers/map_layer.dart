@@ -150,6 +150,12 @@ class MapFrame {
 /// Mercator meters. Use [MapViewport.latLngToScene] to place content, and
 /// update positions in [frame], because they change whenever the camera
 /// moves.
+///
+/// That is a left-handed space, while the world of flutter_scene is
+/// right-handed: the map draws [node] mirrored, with north at `-z` of the
+/// engine's world. A model or a mesh made for flutter_scene gets its place
+/// from [MapViewport.transformAt], which mirrors it back. A material that
+/// moves its vertices gets them, and the eye, in the engine's world.
 abstract class MapLayerRenderer<T extends MapLayer> {
   /// Creates the renderer of [layer].
   MapLayerRenderer(T layer) : _layer = layer;

@@ -39,14 +39,22 @@ vertex {
     return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
   }
 
+  // From the engine's world to the coordinates of the map, and back: they
+  // are mirror images of each other.
+  vec3 Mirrored(vec3 p) {
+    return vec3(p.xy, -p.z);
+  }
+
   void Vertex(inout VertexInputs vertex) {
-    vec3 center = (material_params.cloud_transform * vec4(vertex.position, 1.0)).xyz;
-    float depth = dot(center - vertex.camera_position, material_params.view_direction);
+    vec3 center =
+        Mirrored((material_params.cloud_transform * vec4(vertex.position, 1.0)).xyz);
+    float depth = dot(
+        center - Mirrored(vertex.camera_position), material_params.view_direction);
     float half_side = 0.5 * material_params.point_size * material_params.units_per_pixel *
         depth / material_params.camera_distance;
-    vertex.world_position = center +
+    vertex.world_position = Mirrored(center +
         (material_params.camera_right * vertex.normal.x +
-         material_params.camera_up * vertex.normal.y) * half_side;
+         material_params.camera_up * vertex.normal.y) * half_side);
     vertex.world_normal = vec3(0.0, 1.0, 0.0);
     vertex.color = vec4(PointColor(vertex.color.r), 1.0);
   }

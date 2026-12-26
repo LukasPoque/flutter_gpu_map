@@ -6,7 +6,7 @@ import 'package:flutter_scene/scene.dart' show SplatData;
 // them. The public way to do it (GaussianSplats.fromData) does it on the UI
 // thread; this file is the only place that reaches for the parts of it.
 // ignore: implementation_imports
-import 'package:flutter_scene/src/splats/splat_codec.dart'
+import 'package:scene3d/src/splats/splat_codec.dart'
     show SplatDecodeOptions, packSplats, parseSplatFile, parseSplatPly;
 import 'package:vector_math/vector_math.dart' show Aabb3;
 

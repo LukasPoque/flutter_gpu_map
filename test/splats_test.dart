@@ -536,7 +536,8 @@ void main() {
               after,
               m[0] * x + m[4] * y + m[8] * z,
               m[1] * x + m[5] * y + m[9] * z,
-              m[2] * x + m[6] * y + m[10] * z,
+              // The engine looks it up in its world, where north is -z.
+              -(m[2] * x + m[6] * y + m[10] * z),
             ),
             closeTo(color(before, x, y, z), 1e-5),
           );
@@ -705,7 +706,8 @@ void main() {
       expect(
         [for (var c = 0; c < 8; c++) data.sh![c * 3]],
         [
-          for (final v in [10, 11, 12, 20, 21, 22, 23, 24])
+          // Those that change with z are mirrored into the engine's world.
+          for (final v in [10, -11, 12, 20, -21, 22, -23, 24])
             closeTo(v.toDouble(), 1e-3),
         ],
       );
@@ -1049,8 +1051,7 @@ void main() {
       };
       for (final MapEntry(key: name, value: job) in jobs.entries) {
         final (packed, space) = (await readModelSplats(job))!;
-        // The importer hands models over with z mirrored.
-        _expectNear(packed.data.positions, [1, 2, -3], 1e-3);
+        _expectNear(packed.data.positions, [1, 2, 3], 1e-3);
         _expectNear(packed.data.scales, scale, 0.01);
         expect(packed.data.shDegree, 0, reason: name);
         expect(space, SplatColorSpace.displayReferred, reason: name);

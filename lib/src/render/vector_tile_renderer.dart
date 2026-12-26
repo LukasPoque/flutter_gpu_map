@@ -98,9 +98,9 @@ class _Slot {
   final Node flatNode = Node(name: 'tile');
   final Node extrusionNode = Node(name: 'tile buildings');
   final Node labelNode = Node(name: 'tile labels');
-  final PreprocessedMaterial flatMaterial;
-  final PreprocessedMaterial extrusionMaterial;
-  final PreprocessedMaterial labelMaterial;
+  final FmatMaterial flatMaterial;
+  final FmatMaterial extrusionMaterial;
+  final FmatMaterial labelMaterial;
   final Vector4 clip = Vector4(0, 0, 1, 1);
 
   /// The labels [labelNode] currently draws.

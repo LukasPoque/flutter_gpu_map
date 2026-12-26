@@ -134,15 +134,18 @@ void main() {
       expect(top.y, closeTo(30, 1e-6));
       expect(top.z, closeTo(0, 1e-9));
 
-      // North of the center is +z, and a heading of 90 degrees turns the
-      // model's north to the east.
+      // North of the center is +z. In the model it is -z, as in the engine,
+      // and a heading of 90 degrees turns it to the east.
       final north = viewport.transformAt(const LatLng(60.001, 25), heading: 90);
       final origin = north.transformed3(Vector3.zero());
       expect(origin.z, greaterThan(100));
       expect(origin.x, closeTo(0, 1e-6));
-      final nose = north.transformed3(Vector3(0, 0, 1)) - origin;
+      final nose = north.transformed3(Vector3(0, 0, -1)) - origin;
       expect(nose.x, closeTo(2, 1e-3));
       expect(nose.z, closeTo(0, 1e-3));
+      final right = north.transformed3(Vector3(1, 0, 0)) - origin;
+      expect(right.x, closeTo(0, 1e-3));
+      expect(right.z, closeTo(-2, 1e-3));
     });
 
     test('the world repeats across the antimeridian', () {

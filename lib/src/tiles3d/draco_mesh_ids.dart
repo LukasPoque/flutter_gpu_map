@@ -5,7 +5,7 @@ import 'dart:typed_data';
 // for it, and everything here fails softly (no feature ids) when it is not
 // what it was.
 // ignore: implementation_imports
-import 'package:flutter_scene/src/importer/src/gltf/draco/mesh_decoder.dart'
+import 'package:scene3d/src/importer/src/gltf/draco/mesh_decoder.dart'
     show decodeDracoMesh;
 
 /// One whole number per point of the Draco-compressed mesh [payload], from
