@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_gpu_map/flutter_gpu_map.dart';
 
@@ -45,8 +47,10 @@ class GpuMapScene extends StatefulWidget {
 }
 
 class _GpuMapSceneState extends State<GpuMapScene> {
-  // Splats are for tilted views, and are sorted anew when the view turns.
-  MapCamera _camera(Pose pose) => widget.data.scene == 'splats'
+  // Splats and models are for tilted views, and splats are sorted anew when the
+  // view turns.
+  MapCamera _camera(Pose pose) =>
+      const {'splats', 'models'}.contains(widget.data.scene)
       ? MapCamera(
           center: LatLng(middle.lat, middle.lng),
           zoom: pose.zoom + 1.5,
@@ -149,6 +153,19 @@ class _GpuMapSceneState extends State<GpuMapScene> {
               source: ModelSource.bytes(data.splats),
               position: LatLng(middle.lat, middle.lng),
             ),
+          ],
+        ),
+      ],
+      'models' => [
+        ModelLayer(
+          models: [
+            for (final place in data.places())
+              MapModel(
+                source: ModelSource.bytes(data.ball),
+                position: _at(place),
+                // Few or many, they cover the view alike.
+                scale: math.sqrt(1000 / data.count),
+              ),
           ],
         ),
       ],

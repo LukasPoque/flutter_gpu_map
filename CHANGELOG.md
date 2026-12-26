@@ -13,6 +13,10 @@
     layer, are in the world of `flutter_scene`: `-z` is north.
   * A material of your own that moves its vertices gets `world_position` and
     `camera_position` in that world.
+* New: an application can leave out the shaders of `flutter_scene` that the map
+  does not use, and get smaller ones for lit 3D models. The application for
+  Windows is 15 MB smaller, and the first lit model appears without a third of
+  the wait. See "Installation" in the README.
 * New: Gaussian splats. A `Tiles3DLayer` streams them from 3D Tiles whose glTF
   files use `KHR_gaussian_splatting`, also compressed as SPZ
   (`KHR_gaussian_splatting_compression_spz_2`), as Cesium ion makes them. A

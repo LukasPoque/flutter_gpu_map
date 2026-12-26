@@ -249,6 +249,9 @@ class _GpuMapScope extends InheritedWidget {
       oldWidget.controller != controller || oldWidget.size != size;
 }
 
+/// The map has a sun and an even light, and no shadows or further lights.
+final _sceneFeatures = SceneFeatures.define(const {});
+
 class _GpuMapState extends State<GpuMap>
     with SingleTickerProviderStateMixin
     implements MapLayerHost {
@@ -462,6 +465,7 @@ class _GpuMapState extends State<GpuMap>
       direction: toWorld(0.45, -0.75, 0.5),
       intensity: 1.9,
     );
+    scene.features = _sceneFeatures;
     _scene = scene;
     // Skies are made with the north of the map.
     scene.environmentTransform = skyTurn();

@@ -257,6 +257,41 @@ Flutter 3.47.6 or a later version is necessary.
 
    The fast GPU uses more battery power on a laptop.
 
+5. Optional: make the application smaller, and show the first 3D model
+   faster. The 3D engine contains shaders that the map does not use. Create
+   the folder `flutter_scene_generated` beside `pubspec.yaml`. Create the file
+   `.gitignore` in it, with the two lines `*` and `!.gitignore`. Then add
+   these lines to `pubspec.yaml`:
+
+   ```yaml
+   flutter:
+     assets:
+       - flutter_scene_generated/
+
+   hooks:
+     user_defines:
+       flutter_scene:
+         material_features:
+           canvas: false
+           parallax_occlusion: false
+         lighting_features:
+           advanced_ambient_occlusion: false
+           ambient_occlusion: false
+           bilinear_shadows: false
+           environment_blending: false
+           irradiance_field: false
+           parallax_reflection: false
+           pcss_shadows: false
+           point_shadows: false
+           rect_area_lights: false
+           shadow_transmission: false
+           spot_shadows: false
+           variance_shadows: false
+   ```
+
+   Do not turn off a function that your application uses in its own
+   `flutter_scene` scenes, for example `canvas` for 2D drawings.
+
 A build hook compiles the shaders of the map during the build of your
 application. If Flutter GPU is not available, the widget shows its
 background color and a short note.
