@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -23,7 +24,7 @@ class SceneData {
   SceneData._(this.scene, this.count, this.spread, this.tiles, this.icon);
 
   /// `tiles`, `markers`, `circles`, `moving`, `lines`, `track`, `polygons`,
-  /// `splats`.
+  /// `splats`, `models`.
   final String scene;
   final int count;
   final double spread;
@@ -131,6 +132,118 @@ class SceneData {
         ..setUint32(i * bytes + 28, 0x808080ff, Endian.little);
     }
     return Uint8List.sublistView(out);
+  }();
+
+  /// A ball with a lit material, 600 m wide, as a glTF file.
+  late final Uint8List ball = () {
+    const around = 32, up = 16, radius = 300.0;
+    final corners = <double>[], normals = <double>[], indices = <int>[];
+    for (var i = 0; i <= up; i++) {
+      for (var k = 0; k <= around; k++) {
+        final tilt = i * math.pi / up, turn = k * 2 * math.pi / around;
+        final normal = [
+          math.sin(tilt) * math.cos(turn),
+          math.cos(tilt),
+          math.sin(tilt) * math.sin(turn),
+        ];
+        normals.addAll(normal);
+        corners.addAll([for (final each in normal) each * radius]);
+        if (i == up || k == around) continue;
+        final at = i * (around + 1) + k, below = at + around + 1;
+        indices.addAll([at, at + 1, below, at + 1, below + 1, below]);
+      }
+    }
+    final numbers = Float32List.fromList([...corners, ...normals]);
+    final triangles = Uint16List.fromList(indices);
+    final half = numbers.lengthInBytes ~/ 2, count = corners.length ~/ 3;
+    final binary = [
+      ...numbers.buffer.asUint8List(),
+      ...triangles.buffer.asUint8List(),
+    ];
+    final json = utf8.encode(
+      jsonEncode({
+        'asset': {'version': '2.0'},
+        'scenes': [
+          {
+            'nodes': [0],
+          },
+        ],
+        'nodes': [
+          {'mesh': 0},
+        ],
+        'meshes': [
+          {
+            'primitives': [
+              {
+                'attributes': {'POSITION': 0, 'NORMAL': 1},
+                'indices': 2,
+                'material': 0,
+              },
+            ],
+          },
+        ],
+        'materials': [
+          {
+            'pbrMetallicRoughness': {
+              'baseColorFactor': [0.7, 0.3, 0.2, 1],
+              'metallicFactor': 0,
+              'roughnessFactor': 0.6,
+            },
+          },
+        ],
+        'accessors': [
+          {
+            'bufferView': 0,
+            'componentType': 5126,
+            'count': count,
+            'type': 'VEC3',
+            'min': [-radius, -radius, -radius],
+            'max': [radius, radius, radius],
+          },
+          {
+            'bufferView': 1,
+            'componentType': 5126,
+            'count': count,
+            'type': 'VEC3',
+          },
+          {
+            'bufferView': 2,
+            'componentType': 5123,
+            'count': triangles.length,
+            'type': 'SCALAR',
+          },
+        ],
+        'bufferViews': [
+          {'buffer': 0, 'byteOffset': 0, 'byteLength': half},
+          {'buffer': 0, 'byteOffset': half, 'byteLength': half},
+          {
+            'buffer': 0,
+            'byteOffset': half * 2,
+            'byteLength': triangles.lengthInBytes,
+          },
+        ],
+        'buffers': [
+          {'byteLength': binary.length},
+        ],
+      }),
+    );
+    List<int> chunk(int type, List<int> bytes, int fill) {
+      final padded = [...bytes, ...List.filled(-bytes.length % 4, fill)];
+      return [
+        ...Uint32List.fromList([padded.length, type]).buffer.asUint8List(),
+        ...padded,
+      ];
+    }
+
+    final chunks = [
+      ...chunk(0x4E4F534A, json, 0x20),
+      ...chunk(0x004E4942, binary, 0),
+    ];
+    return Uint8List.fromList([
+      ...Uint32List.fromList([0x46546C67, 2, 12 + chunks.length]).buffer
+          .asUint8List(),
+      ...chunks,
+    ]);
   }();
 
   static double _reach(int corner) => corner.isEven ? 1 : 0.7;

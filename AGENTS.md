@@ -266,6 +266,52 @@ one in the processor. To take the graphics card, as the example does, add
 after `set_enable_flutter_gpu` in `windows/runner/main.cpp`. It uses more of
 the battery of a laptop.
 
+**Smaller shaders.** The engine brings shaders for much that the map does not
+do: shadows, global illumination, 2D drawing. An app can leave them out in its
+`pubspec.yaml`, as the example does:
+
+```yaml
+flutter:
+  assets:
+    - flutter_scene_generated/
+
+hooks:
+  user_defines:
+    flutter_scene:
+      material_features:
+        canvas: false
+        parallax_occlusion: false
+      lighting_features:
+        advanced_ambient_occlusion: false
+        ambient_occlusion: false
+        bilinear_shadows: false
+        environment_blending: false
+        irradiance_field: false
+        parallax_reflection: false
+        pcss_shadows: false
+        point_shadows: false
+        rect_area_lights: false
+        shadow_transmission: false
+        spot_shadows: false
+        variance_shadows: false
+```
+
+* `flutter_scene_generated/` is a folder of the app that has to exist, with a
+  `.gitignore` that keeps all but itself out of git. A profile or release build
+  puts lit shaders made for the app there. The map declares that it has
+  a sun and no shadows or further lights (`_sceneFeatures` in `gpu_map.dart`),
+  so they are small: the first lit 3D model or tile holds the map up for 0.27
+  instead of 0.42 seconds on Windows, on both graphics chips of a laptop. The
+  number of pictures a second stays the same.
+* `material_features` and `lighting_features` take the unused ones out of the
+  engine's own shaders: the app for Windows is 15 MB smaller (unpacked).
+
+A layer of the app's own that adds lights or shadows is still drawn right, with
+the engine's general shaders, as long as their feature is not turned off here.
+`dart run flutter_scene:shaders` lists what the last build made.
+A profile build prints once that it could not make a shader for everything the
+app draws: it cannot know the models an app loads at run time.
+
 Where Flutter GPU is not available, `GpuMap` does not throw. It shows its
 background color, its `children` and a short note, and the controller and
 gestures keep working. That is the case in `flutter test`, so screens that
@@ -2728,6 +2774,12 @@ for that. A layer that changes with the camera at rest, as a time slider does,
 counts as moving (`MapLayerRenderer.isPlaying`, internal). A lower resolution
 in motion was measured too: with Gaussian splats and point clouds it saves
 little beside this, since their vertices are the limit.
+
+**Shaders on their first use.** The engine links a shader when it is first
+drawn with, on the UI thread: about 0.6 seconds for the first picture of a map
+on Windows, and once more for the first lit model (4.1 makes that shorter).
+`Scene.prepare` does not help there: it was measured, and links the same shader
+for as long, only between two frames.
 
 **Frames in flight.** While the graphics card is `Scene.maxGpuFramesInFlight`
 frames behind, flutter_scene shows the last picture again. The map sets 2 on

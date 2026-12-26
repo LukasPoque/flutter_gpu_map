@@ -36,6 +36,7 @@ process of its own, warms up for three seconds and is measured after that.
 | `track` | One line with that many points |
 | `polygons` | That many areas with an outline |
 | `splats` | A hill of that many Gaussian splats in a tilted view that turns (`gpu` only) |
+| `models` | That many lit glTF models, larger the fewer there are, in a tilted view that turns (`gpu` only) |
 
 The app itself takes the same words (`map=gpu scene=lines n=1000`), and
 `picture=file.png` for a picture of the last frame, `still=1` for a camera

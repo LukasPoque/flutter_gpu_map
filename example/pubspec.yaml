@@ -25,3 +25,26 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - flutter_scene_generated/
+
+# Smaller shaders for the 3D engine, see 4.1 of AGENTS.md.
+hooks:
+  user_defines:
+    flutter_scene:
+      material_features:
+        canvas: false
+        parallax_occlusion: false
+      lighting_features:
+        advanced_ambient_occlusion: false
+        ambient_occlusion: false
+        bilinear_shadows: false
+        environment_blending: false
+        irradiance_field: false
+        parallax_reflection: false
+        pcss_shadows: false
+        point_shadows: false
+        rect_area_lights: false
+        shadow_transmission: false
+        spot_shadows: false
+        variance_shadows: false
