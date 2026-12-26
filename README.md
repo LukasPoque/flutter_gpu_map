@@ -224,7 +224,7 @@ The captures show the Mud Creek landslide. The data is from the
 
 ## Installation
 
-Flutter 3.47 or a later version is necessary.
+Flutter 3.47.6 or a later version is necessary.
 
 1. Add the package to your application:
 

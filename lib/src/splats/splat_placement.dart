@@ -3,14 +3,17 @@ import 'dart:typed_data';
 
 import 'package:flutter_scene/scene.dart' show SplatData;
 
+import '../render/world_space.dart';
+
 /// Puts [splats] where [matrix] (column by column) takes them, for good:
 /// their middles, their shapes and the directions their colors depend on.
 /// Changes the lists of [splats].
 ///
 /// The splats are drawn with their colors looked up by the direction of the
-/// view in the scene, so they have to be turned with the splats. [matrix]
-/// may mirror (the scene is left-handed) and stretch unevenly. [project]
-/// moves each middle once more, after [matrix].
+/// view in the engine's world, so they have to be turned with the splats, and
+/// mirrored from the scene of the map into that world ([toWorld]). [matrix]
+/// may mirror (the scene of the map is left-handed) and stretch unevenly.
+/// [project] moves each middle once more, after [matrix].
 void placeSplats(
   SplatData splats,
   Float64List matrix, {
@@ -46,6 +49,9 @@ void placeSplats(
     _turnShapes(splats, turn, (lengths[0] + lengths[1] + lengths[2]) / 3);
   } else {
     _stretchShapes(splats, m);
+  }
+  for (var c = 0; c < 3; c++) {
+    turn[c * 3 + 2] = -turn[c * 3 + 2];
   }
   _turnColors(splats, turn);
 }

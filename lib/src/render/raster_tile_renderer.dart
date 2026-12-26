@@ -107,7 +107,7 @@ class _Slot {
   _Slot(FmatTemplate template) : material = template.create();
 
   final Node node = Node(name: 'raster tile');
-  final PreprocessedMaterial material;
+  final FmatMaterial material;
   final Vector4 uvRect = Vector4(0, 0, 1, 1);
 
   /// The terrain surface the node's mesh follows; null for the flat quad.

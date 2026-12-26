@@ -22,18 +22,22 @@ platforms:
 
 environment:
   sdk: ^3.10.0
-  # flutter_scene needs the Flutter GPU support that first shipped in 3.47.
-  flutter: ">=3.47.0"
+  # The oldest Flutter that flutter_scene supports.
+  flutter: ">=3.47.6"
 
 dependencies:
   flutter:
     sdk: flutter
-  flutter_scene: ^0.24.6
+  flutter_scene: ^0.25.1
   # Compiles this package's map materials (assets/materials/*.fmat) for the
   # engine of whatever app is being built. See hook/build.dart.
   hooks: ^2.0.0
   http: ^1.2.0
   path_provider: ^2.1.6
+  # Parts of flutter_scene that its own library does not hand on: the splat
+  # and Draco decoders, and the buffers of the GPU.
+  scene3d: ^0.25.0
+  scene_core: ^0.25.0
   vector_math: ^2.2.0
 
 dev_dependencies:

@@ -214,32 +214,31 @@ void main() {
     });
 
     test('faces its front (glTF +z) north at heading 0, clockwise after', () {
-      // The importer hands the front over at -z and glTF's left at +x.
+      // The front of a glTF model is at +z, its left at +x.
       final north = placeModel(viewport, position: berlin)!;
-      expectVector(axis(north, 0, 0, -1), [0, 0, 1]);
+      expectVector(axis(north, 0, 0, 1), [0, 0, 1]);
       expectVector(axis(north, -1, 0, 0), [1, 0, 0], 1e-9); // right: east
       expectVector(axis(north, 0, 1, 0), [0, 1, 0]);
       final east = placeModel(viewport, position: berlin, heading: 90)!;
-      expectVector(axis(east, 0, 0, -1), [1, 0, 0]);
+      expectVector(axis(east, 0, 0, 1), [1, 0, 0]);
       final south = placeModel(viewport, position: berlin, heading: 180)!;
-      expectVector(axis(south, 0, 0, -1), [0, 0, -1]);
+      expectVector(axis(south, 0, 0, 1), [0, 0, -1]);
       final west = placeModel(viewport, position: berlin, heading: -90)!;
-      expectVector(axis(west, 0, 0, -1), [-1, 0, 0]);
-      // A turn and a size: the importer's mirror into the engine's space
-      // stays in its root node.
-      expect(north.matrix.getRotation().determinant(), greaterThan(0));
+      expectVector(axis(west, 0, 0, 1), [-1, 0, 0]);
+      // The scene of the map is left-handed, glTF is not.
+      expect(north.matrix.getRotation().determinant(), lessThan(0));
     });
 
     test('raises its nose with pitch and leans right with roll', () {
       final up = placeModel(viewport, position: berlin, pitch: 30)!;
-      expectVector(axis(up, 0, 0, -1), [0, 0.5, math.sqrt(3) / 2]);
+      expectVector(axis(up, 0, 0, 1), [0, 0.5, math.sqrt(3) / 2]);
       final down = placeModel(viewport, position: berlin, pitch: -30)!;
-      expectVector(axis(down, 0, 0, -1), [0, -0.5, math.sqrt(3) / 2]);
+      expectVector(axis(down, 0, 0, 1), [0, -0.5, math.sqrt(3) / 2]);
       final banked = placeModel(viewport, position: berlin, roll: 20)!;
       final r = 20 * math.pi / 180;
       expectVector(axis(banked, -1, 0, 0), [math.cos(r), -math.sin(r), 0]);
       // The front stays where it is.
-      expectVector(axis(banked, 0, 0, -1), [0, 0, 1]);
+      expectVector(axis(banked, 0, 0, 1), [0, 0, 1]);
       // Pitch and roll turn with the model: nose up toward the east.
       final climbing = placeModel(
         viewport,
@@ -247,7 +246,7 @@ void main() {
         heading: 90,
         pitch: 30,
       )!;
-      expectVector(axis(climbing, 0, 0, -1), [math.sqrt(3) / 2, 0.5, 0]);
+      expectVector(axis(climbing, 0, 0, 1), [math.sqrt(3) / 2, 0.5, 0]);
       final both = placeModel(
         viewport,
         position: berlin,
@@ -260,7 +259,7 @@ void main() {
       final right = axis(both, -1, 0, 0);
       expect(right.z, lessThan(0));
       expect(right.y, closeTo(-math.sin(r) * math.sqrt(3) / 2, 1e-9));
-      expect(right.dot(axis(both, 0, 0, -1)), closeTo(0, 1e-9));
+      expect(right.dot(axis(both, 0, 0, 1)), closeTo(0, 1e-9));
     });
 
     test('has its size in meters, stretched as the map is there', () {
@@ -408,7 +407,7 @@ void main() {
       expectVector(axis(placement, 0, 1, 0), [east, up, north], 1e-6);
       // Its front points along the ground to the north.
       expect(
-        axis(placement, 0, 0, -1).dot(v64.Vector3(east, up, north)),
+        axis(placement, 0, 0, 1).dot(v64.Vector3(east, up, north)),
         closeTo(0, 1e-6),
       );
       // What is drawn there stands for the place on the flat map.

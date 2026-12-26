@@ -1,6 +1,6 @@
 import 'package:flutter_scene/scene.dart';
-import 'package:vector_math/vector_math.dart' show Vector3;
 
+import '../render/world_space.dart';
 import 'map_viewport.dart';
 
 /// The flutter_scene camera that draws [viewport]: the eye, the point it
@@ -9,14 +9,15 @@ import 'map_viewport.dart';
 ///
 /// With padding the camera center is not drawn in the middle of the
 /// widget, so the picture is that of a lens whose axis lies off center.
+/// The camera is in the engine's world ([toWorld]).
 Camera sceneCameraOf(
   MapViewport viewport, {
   required double near,
   required double far,
 }) {
-  final position = Vector3(viewport.eyeX, viewport.eyeY, viewport.eyeZ);
-  final target = Vector3(0, viewport.centerElevation, 0);
-  final up = Vector3(viewport.upX, viewport.upY, viewport.upZ);
+  final position = toWorld(viewport.eyeX, viewport.eyeY, viewport.eyeZ);
+  final target = toWorld(0, viewport.centerElevation, 0);
+  final up = toWorld(viewport.upX, viewport.upY, viewport.upZ);
   final edges = viewport.frustum;
   if (edges.left == -edges.right && edges.down == -edges.up) {
     return PerspectiveCamera(

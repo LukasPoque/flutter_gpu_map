@@ -772,12 +772,10 @@ class Tile3D {
     List<double>? rtcCenter,
     Float64List? instance,
     List<double>? gltfOffset,
-    bool mirrored = true,
   }) => TileFrame(this, toLocal: toLocal).modelToLocalScene(
     rtcCenter: rtcCenter,
     instance: instance,
     gltfOffset: gltfOffset,
-    mirrored: mirrored,
   );
 
   /// The matrix that takes ECEF meters to this tile's local scene frame:
@@ -862,10 +860,6 @@ class TileFrame {
     ..[9] = -1
     ..[15] = 1;
 
-  // The glTF importer mirrors z to enter the engine's left-handed space;
-  // this undoes it, because the tile matrix does the whole conversion.
-  static final Float64List _unmirror = Mat4d.identity()..[10] = -1;
-
   /// The matrix that takes the coordinates of the tile to its local scene
   /// frame, moved by [rtcCenter] first.
   Float64List contentToLocalScene({List<double>? rtcCenter}) =>
@@ -876,13 +870,12 @@ class TileFrame {
           Mat4d.translation(rtcCenter[0], rtcCenter[1], rtcCenter[2]),
         );
 
-  /// The matrix that takes a model of the tile, as the glTF importer hands
-  /// it over (z mirrored), to the tile's local scene frame.
+  /// The matrix that takes a glTF model of the tile to the tile's local scene
+  /// frame. It mirrors: glTF is right-handed, the scene of the map is not.
   ///
   /// [rtcCenter] is the model's offset in the tile's coordinates, [instance]
   /// the placement of one copy of an instanced model, and [gltfOffset] what was
-  /// taken off the model's root nodes (in its own coordinates). With
-  /// [mirrored] false the model is taken as its file has it.
+  /// taken off the model's root nodes (in its own coordinates).
   ///
   /// Everything is multiplied in double precision; the result holds small
   /// numbers only, which 32 bits keep exactly enough.
@@ -890,7 +883,6 @@ class TileFrame {
     List<double>? rtcCenter,
     Float64List? instance,
     List<double>? gltfOffset,
-    bool mirrored = true,
   }) {
     var matrix = contentToLocalScene(rtcCenter: rtcCenter);
     if (instance != null) matrix = Mat4d.multiply(matrix, instance);
@@ -902,7 +894,7 @@ class TileFrame {
         Mat4d.translation(gltfOffset[0], gltfOffset[1], gltfOffset[2]),
       );
     }
-    return mirrored ? Mat4d.multiply(matrix, _unmirror) : matrix;
+    return matrix;
   }
 }
 

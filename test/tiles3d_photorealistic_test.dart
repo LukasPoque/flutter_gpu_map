@@ -222,12 +222,11 @@ void main() {
       // The model's origin is the middle of the tile.
       var (x, y, z) = Mat4d.transformPoint(matrix, 0, 0, 0);
       expect(x.abs() + y.abs() + z.abs(), lessThan(1e-3));
-      // 10 m straight up from there. ECEF (x, y, z) is (x, z, -y) in glTF,
-      // and the importer mirrors z.
+      // 10 m straight up from there. ECEF (x, y, z) is (x, z, -y) in glTF.
       const lat = 48.137 * d, lon = 11.575 * d;
       final ux = math.cos(lat) * math.cos(lon);
       final uy = math.cos(lat) * math.sin(lon), uz = math.sin(lat);
-      (x, y, z) = Mat4d.transformPoint(matrix, 10 * ux, 10 * uz, 10 * uy);
+      (x, y, z) = Mat4d.transformPoint(matrix, 10 * ux, 10 * uz, -10 * uy);
       expect(x.abs() + z.abs(), lessThan(1e-3));
       expect(y, closeTo(10 * tile.unitsPerMeter, 1e-3));
       // Read as 32-bit numbers, the same place is off by decimeters: this

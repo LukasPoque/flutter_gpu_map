@@ -125,6 +125,12 @@ vertex {
     return vec2(high, code - high * 4096.0);
   }
 
+  // From the engine's world to the coordinates of the map, and back: they
+  // are mirror images of each other.
+  vec3 Mirrored(vec3 p) {
+    return vec3(p.xy, -p.z);
+  }
+
   void Vertex(inout VertexInputs vertex) {
     float t = clamp(material_params.zoom_t, -1.0, 2.0);
     float width_px = max(mix(vertex.uv.x, vertex.uv.y, t), 0.0);
@@ -167,14 +173,15 @@ vertex {
     vec2 offset = (vertex.normal.xz * reach_px * (1.0 - is_fill_pattern) +
         vertex.uv1 * offset_px) * material_params.units_per_pixel;
 
-    vertex.world_position.x += offset.x;
-    vertex.world_position.z += offset.y;
+    vec3 place = Mirrored(vertex.world_position);
+    place.x += offset.x;
+    place.z += offset.y;
     // The edges of a stroke follow the ground the line lies on; a line with
     // an offset lies at the height of the ground where it was built.
-    vertex.world_position.y += dot(offset, vertex.uv1) * (1.0 - has_offset);
+    place.y += dot(offset, vertex.uv1) * (1.0 - has_offset);
     vec2 globe;
     vertex.world_position =
-        GlobeBend(vertex.world_position, vertex.camera_position, globe);
+        Mirrored(GlobeBend(place, Mirrored(vertex.camera_position), globe));
     globe_side = globe;
     vertex.world_normal = vec3(0.0, 1.0, 0.0);
 

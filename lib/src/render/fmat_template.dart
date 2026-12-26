@@ -28,7 +28,7 @@ class FmatTemplate {
   }
 
   /// A new material instance with default parameters.
-  PreprocessedMaterial create() => PreprocessedMaterial(
+  FmatMaterial create() => FmatMaterial.loaded(
     fragmentShader: _fragmentShader,
     metadata: _metadata,
     vertexShaders: _vertexShaders,

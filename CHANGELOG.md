@@ -1,5 +1,18 @@
 ## Unreleased
 
+* **Breaking:** the package uses `flutter_scene` 0.25 and needs Flutter 3.47.6.
+  An application with `flutter_scene` in its own dependencies needs `^0.25.1`.
+  The world of `flutter_scene` is right-handed now. The map takes care of that:
+  the positions that a custom layer gives its nodes stay as they were, with
+  `+z` north. These change for custom layers:
+  * `MapViewport.transformAt` has `+z` in the south, as `flutter_scene` and glTF
+    have it. An imported model looks as before. A mesh that you made with `+z`
+    in the north has to change the sign of its `z`, or multiply the transform
+    with `Matrix4.diagonal3Values(1, 1, -1)`.
+  * Nodes that you add to `host.scene` yourself, not under the node of the
+    layer, are in the world of `flutter_scene`: `-z` is north.
+  * A material of your own that moves its vertices gets `world_position` and
+    `camera_position` in that world.
 * New: Gaussian splats. A `Tiles3DLayer` streams them from 3D Tiles whose glTF
   files use `KHR_gaussian_splatting`, also compressed as SPZ
   (`KHR_gaussian_splatting_compression_spz_2`), as Cesium ion makes them. A

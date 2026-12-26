@@ -4,7 +4,7 @@ import 'dart:typed_data';
 // with a tileset of splats has hundreds of them, so they are sorted here,
 // with the engine's own sort.
 // ignore: implementation_imports
-import 'package:flutter_scene/src/splats/splat_sorter.dart'
+import 'package:scene3d/src/splats/splat_sorter.dart'
     show sortSplatsBackToFront;
 
 import 'splat_sorter_stub.dart'

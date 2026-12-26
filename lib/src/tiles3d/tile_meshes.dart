@@ -1,11 +1,7 @@
 import 'dart:typed_data';
 
+import 'package:flutter_scene/gpu.dart' as gpu show IndexType;
 import 'package:flutter_scene/scene.dart';
-// The public way to read a mesh back (Geometry.extractMeshData) takes its
-// vertices apart one by one on the UI thread. This file is the only place that
-// reaches for them as they are, for an isolate to take apart.
-// ignore: implementation_imports
-import 'package:flutter_scene/src/gpu/gpu.dart' as gpu show IndexType;
 import 'package:vector_math/vector_math.dart';
 
 import '../splats/splat_set.dart';
@@ -92,6 +88,9 @@ WorkMesh workMeshOf(
 }) {
   final matrix = Float64List.fromList(transform.storage);
   final mirrored = transform.determinant() < 0;
+  // The public way to read a mesh back (Geometry.extractMeshData) takes its
+  // vertices apart one by one on the UI thread. This file is the only place
+  // that reaches for them as they are, for an isolate to take apart.
   // ignore: invalid_use_of_internal_member
   final raw = geometry.cpuMeshData;
   final vertices = raw.vertices;

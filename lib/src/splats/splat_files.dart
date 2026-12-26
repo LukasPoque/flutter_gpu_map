@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_scene/scene.dart' show SplatColorSpace, SplatData;
 
+import '../tiles3d/ecef.dart' show Mat4d;
 import 'gltf_splats.dart';
 import 'packed_splats.dart';
 import 'splat_placement.dart';
@@ -80,21 +81,17 @@ typedef ModelSplatsJob = ({
 });
 
 /// Reads the splats of a model and lays them out for the GPU, in the
-/// coordinates in which the glTF importer hands models over: `+y` up and
-/// the front at `-z`. Null when there is nothing to see. For an isolate.
+/// coordinates of glTF: `+y` up and the front at `+z`. Null when there is
+/// nothing to see. For an isolate.
 ///
 /// Without view-dependent color: it is looked up by the direction in the
 /// scene, and models turn in it.
 Future<(PackedSplats, SplatColorSpace)?> readModelSplats(
   ModelSplatsJob job,
 ) async {
-  final mirror = Float64List(16)
-    ..[0] = 1
-    ..[5] = 1
-    ..[10] = -1
-    ..[15] = 1;
+  final turn = Mat4d.identity();
   if (job.gltf case final gltf?) {
-    final found = await readGltfSplats(gltf, mirror, maxShDegree: 0);
+    final found = await readGltfSplats(gltf, turn, maxShDegree: 0);
     return found == null ? null : (packForGpu(found.$1), found.$2);
   }
   final data = await readSplatFile(job.bytes!, job.file!, maxShDegree: 0);
@@ -102,11 +99,11 @@ Future<(PackedSplats, SplatColorSpace)?> readModelSplats(
   if (job.file != SplatFile.spz) {
     // The files of the training have y down and z to the back: half a turn
     // about x.
-    mirror
+    turn
       ..[5] = -1
-      ..[10] = 1;
+      ..[10] = -1;
   }
-  placeSplats(data, mirror);
+  placeSplats(data, turn);
   return (packForGpu(data), SplatColorSpace.displayReferred);
 }
 

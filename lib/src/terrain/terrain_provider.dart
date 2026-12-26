@@ -102,7 +102,7 @@ class _Slot {
   _Slot(FmatTemplate template) : material = template.create();
 
   final Node node = Node(name: 'terrain tile');
-  final PreprocessedMaterial material;
+  final FmatMaterial material;
   TerrainGrid? grid;
 }
 

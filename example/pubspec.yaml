@@ -5,14 +5,14 @@ version: 1.0.0+1
 
 environment:
   sdk: ^3.10.0
-  flutter: ">=3.47.0"
+  flutter: ">=3.47.6"
 
 dependencies:
   flutter:
     sdk: flutter
   flutter_gpu_map:
     path: ../
-  flutter_scene: ^0.24.6
+  flutter_scene: ^0.25.1
   material_ui: ^1.1.0
   vector_math: ^2.4.4
 

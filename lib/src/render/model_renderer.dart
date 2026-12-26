@@ -378,7 +378,8 @@ class _Entry {
 
 /// The copies of one model file on the map, drawn together.
 class _Group {
-  /// [onOrdered] is called when splats of the group are there in a new order.
+  /// [onOrdered] is called when splats of the group are there in a new order,
+  /// and while they are on their way to the GPU: when it takes another frame.
   _Group(this.model, {required this.onOrdered}) {
     node.renderOrder = ModelRenderer.renderOrder;
     for (final part in model.parts) {
@@ -413,8 +414,10 @@ class _Group {
   final _splats = <Node>[];
   final _orders = <OrderedSplats>[];
 
-  /// Whether splats are not in the order of this view yet.
-  bool get isOrdering => _orders.any((splats) => splats.isSorting);
+  /// Whether splats are not in the order of this view yet, or not on the GPU.
+  bool get isOrdering =>
+      _isUploading || _orders.any((splats) => splats.isSorting);
+  bool _isUploading = false;
 
   /// The places of the copies in `ModelLayer.models`.
   List<int> indices = const [];
@@ -468,6 +471,10 @@ class _Group {
     double viewZ,
   ) {
     _placeNodes(_splats, placements);
+    _isUploading =
+        placements.any((placement) => placement != null) &&
+        !(model.splats?.isOnGpu ?? true);
+    if (_isUploading) onOrdered();
     for (var i = 0; i < _orders.length; i++) {
       final m = placements[i]?.matrix.storage;
       if (m == null) continue;

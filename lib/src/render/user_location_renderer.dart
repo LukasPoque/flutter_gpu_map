@@ -26,7 +26,7 @@ class UserLocationRenderer extends MapLayerRenderer<UserLocationLayer> {
   }
 
   final Node _node = Node();
-  PreprocessedMaterial? _material;
+  FmatMaterial? _material;
   bool _materialFailed = false;
 
   // Where the dot is drawn: it glides toward the location it was given.
